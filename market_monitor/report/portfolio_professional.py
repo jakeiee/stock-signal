@@ -431,14 +431,14 @@ class ProfessionalETFReportGenerator:
 
     def _calculate_position_manager(self) -> dict:
         """
-        计算仓位管理建议。
-
-        实时获取各市场的实际估值百分位，由 PositionManager 计算仓位配置。
-        同时计算当前实际持仓分布用于对比。
+        计算仓位管理建议（结果缓存，避免报告+卡片重复3次API调用）。
 
         Returns:
             包含详细系数计算的仓位管理结果
         """
+        if hasattr(self, '_pm_cached'):
+            return self._pm_cached
+        
         if not self.results:
             return {"error": "无持仓数据"}
 
@@ -572,10 +572,12 @@ class ProfessionalETFReportGenerator:
                 "overall_trend": overall_trend,
             }
             
+            self._pm_cached = result
             return result
         except Exception as e:
             import traceback
             traceback.print_exc()
+            self._pm_cached = {"error": str(e)}
             return {"error": str(e)}
 
     @classmethod
@@ -1707,46 +1709,39 @@ class ProfessionalETFReportGenerator:
         return cls._make_rich_text_block(parts)
 
     def build_feishu_card(self, doc_url: str = None) -> dict:
-        """构建飞书卡片消息 - 按五级知行信号分类"""
-        # 分类
-        buy_list = [r for r in self.results if r.get('signal') == 'BUY']
-        bull_list = [r for r in self.results if r.get('signal') == 'HOLD_BULL']
-        neutral_list = [r for r in self.results if r.get('signal') == 'HOLD_NEUTRAL']
-        bear_list = [r for r in self.results if r.get('signal') == 'HOLD_BEAR']
+        """构建飞书卡片消息 v2 — 精简单列表（信号+名称+评估+盈亏+建议）"""
+        # 分类统计
+        buy_count = sum(1 for r in self.results if r.get('signal') == 'BUY')
+        bull_count = sum(1 for r in self.results if r.get('signal') == 'HOLD_BULL')
+        neutral_count = sum(1 for r in self.results if r.get('signal') == 'HOLD_NEUTRAL')
+        bear_count = sum(1 for r in self.results if r.get('signal') == 'HOLD_BEAR')
         
-        # 构建消息内容
-        content_lines = []
-        content_lines.append(f"**持仓概览** | {len(self.results)}只ETF | 🟢金叉{len(buy_list)} | 🟡多头{len(bull_list)} | ⚪中性{len(neutral_list)} | 🔴空头{len(bear_list)}")
-        content_lines.append("")
+        # 整体盈亏
+        total_cost = sum(r.get('cost_value', 0) for r in self.results)
+        total_mv = sum(r.get('market_value', 0) for r in self.results)
+        total_pct = (total_mv - total_cost) / total_cost * 100 if total_cost > 0 else 0
+        pnl_emoji = "🔴" if total_pct < 0 else "🟢"
         
-        # 🟢 金叉买入
-        if buy_list:
-            content_lines.append("**🟢 金叉买入（短期上穿长期）**")
-            for r in buy_list:
-                rsi = r.get('rsi14', 50)
-                rsi_status = "超买" if rsi > 70 else ("超卖" if rsi < 30 else "中性")
-                content_lines.append(f"• {r.get('etf_name', '')} | RSI={rsi:.0f} {rsi_status}")
-            content_lines.append("")
+        # 概览行
+        overview = f"**持仓 {len(self.results)}只** | 🟢{buy_count} 🟡{bull_count} ⚪{neutral_count} 🔴{bear_count} | {pnl_emoji} {total_pct:+.1f}%"
         
-        # 🟡 多头持有
-        if bull_list:
-            content_lines.append("**🟡 多头持有（短期>长期，收在线下）**")
-            for r in bull_list:
-                rsi = r.get('rsi14', 50)
-                pos = r.get('price_pos_60d', 50)
-                pos_status = "低位" if pos < 30 else ("高位" if pos > 70 else "中性")
-                content_lines.append(f"• {r.get('etf_name', '')} | RSI={rsi:.0f} | {pos_status}")
-            content_lines.append("")
+        # 核心列表：每只ETF一行
+        sig_emoji_map = {"BUY": "🟢", "HOLD_BULL": "🟡", "HOLD_NEUTRAL": "⚪", "HOLD_BEAR": "🔴", "SELL": "🛑"}
+        sorted_results = sorted(self.results, key=lambda x: x.get('market_value', 0), reverse=True)
         
-        # 🔴 空头持有
-        if bear_list:
-            content_lines.append("**🔴 空头持有（短期<长期）**")
-            for r in bear_list:
-                pos = r.get('price_pos_60d', 50)
-                pos_status = "低位" if pos < 30 else ("高位" if pos > 70 else "中性")
-                content_lines.append(f"• {r.get('etf_name', '')} | {pos_status}")
+        list_lines = ["**▼ 持仓明细**", ""]
+        for r in sorted_results:
+            sig = r.get('signal', '')
+            emoji = sig_emoji_map.get(sig, "⚪")
+            name = r.get('etf_name', r.get('index_name', '')[:12])
+            pnl = r.get('profit_pct', 0)
+            pnl_str = f"{pnl:+.1f}%"
+            action = self._get_action(r)
+            summary = r.get('summary', '')[:20] or f"评分{r.get('pattern_score',0):.0f}"
+            
+            list_lines.append(f"• {emoji} **{name}** | {summary} | {pnl_str} | {action}")
         
-        content = "\n".join(content_lines)
+        content = overview + "\n\n" + "\n".join(list_lines)
         
         # 构建卡片
         elements = [
@@ -1754,41 +1749,13 @@ class ProfessionalETFReportGenerator:
             {'tag': 'div', 'text': {'tag': 'lark_md', 'content': content}}
         ]
         
-        # ── 仓位管理区块 ────────────────────────────────────────────────────────
+        # ── 仓位管理区块（精简版） ──────────────────────────────────────
         pm_result = self._calculate_position_manager()
         if pm_result and "error" not in pm_result:
-            pm_block = self._build_pm_feishu_block(pm_result, style=self.pm_style)
+            pm_block = self._build_pm_feishu_block(pm_result, style="compact")
             if pm_block:
                 elements.append({'tag': 'hr'})
                 elements.append({'tag': 'div', 'text': {'tag': 'lark_md', 'content': pm_block}})
-        
-        # ── 信号变化速览 ────────────────────────────────────────────────────────
-        try:
-            from market_monitor.data.portfolio_db import get_db
-            db = get_db()
-            changes = db.get_signal_changes(self.report_date)
-            if changes:
-                ch_lines = ["**📈 信号变化（vs上期）**", ""]
-                for c in changes[:5]:
-                    ch_lines.append(
-                        f"• {c['etf_name']}: {c['prev_signal']} → **{c['curr_signal']}** "
-                        f"({c['score_change']:+.0f})"
-                    )
-                elements.append({'tag': 'hr'})
-                elements.append({'tag': 'div', 'text': {'tag': 'lark_md', 'content': '\n'.join(ch_lines)}})
-        except Exception:
-            pass
-        
-        # ── 选股追踪 ──────────────────────────────────────────────────────────────
-        try:
-            from market_monitor.report.selection_tracker import SelectionTracker
-            tracker = SelectionTracker()
-            tracking_text = tracker.get_tracking_summary_text()
-            if tracking_text and "暂无" not in tracking_text:
-                elements.append({'tag': 'hr'})
-                elements.append({'tag': 'div', 'text': {'tag': 'lark_md', 'content': tracking_text}})
-        except Exception:
-            pass
         
         # 添加文档链接按钮
         if doc_url:
@@ -1813,7 +1780,7 @@ class ProfessionalETFReportGenerator:
                 'config': {'wide_screen_mode': True},
                 'header': {
                     'title': {'tag': 'plain_text', 'content': '📊 ETF持仓分析报告'},
-                    'subtitle': {'tag': 'plain_text', 'content': f'{self.report_date} | 知行信号分类'},
+                    'subtitle': {'tag': 'plain_text', 'content': f'{self.report_date}'},
                     'template': 'blue'
                 },
                 'elements': elements
