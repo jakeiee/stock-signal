@@ -724,7 +724,7 @@ class ProfessionalETFReportGenerator:
                 signal_count[s] = signal_count.get(s, 0) + 1
             
             # ── 构建XML ───────────────────────────────────────────────────
-            section_parts.append(f'<h1>六、选股推荐</h1>')
+            section_parts.append(f'<h1>四、选股推荐</h1>')
             section_parts.append(f'<p>筛选条件：KDJ&lt;0, 规模&gt;5000万, trend_diff&gt;-8%, 排除放量下跌</p>')
             stats_text = f'<p>初筛：<b>{total_count}</b> 只 → 新建仓候选：<b>{len(new_etfs)}</b> 只 → 指标过滤后：<b>{len(analyses)}</b> 只'
             if skipped_no_map:
@@ -945,7 +945,7 @@ class ProfessionalETFReportGenerator:
         # ── 样式1: 简洁总览 ─────────────────────────────────────────────────────
         if style == "compact":
             xml = f"""
-<h1>五、仓位管理建议</h1>
+<h2>仓位管理建议</h2>
 
 <table>
   <thead><tr><th>指标</th><th>当前</th><th>建议</th><th>调整</th></tr></thead>
@@ -977,7 +977,7 @@ class ProfessionalETFReportGenerator:
         # ── 样式2: 市场明细对比 ───────────────────────────────────────────────
         elif style == "market":
             xml = f"""
-<h1>五、仓位管理建议</h1>
+<h2>仓位管理建议</h2>
 
 <h2>📊 各市场仓位对比</h2>
 <table>
@@ -1011,7 +1011,7 @@ class ProfessionalETFReportGenerator:
         # ── 样式3: 行动聚焦 ───────────────────────────────────────────────────
         else:  # action
             xml = f"""
-<h1>五、仓位调整建议</h1>
+<h2>仓位调整建议</h2>
 
 <table>
   <thead><tr><th>市场</th><th>当前仓位</th><th>目标仓位</th><th>调整比例</th><th>操作建议</th></tr></thead>
@@ -1244,12 +1244,11 @@ class ProfessionalETFReportGenerator:
             
             position_rows += f"""<tr>
   <td>{r.get('etf_code', '')}</td>
-  <td>{self._escape(r.get('index_name', ''))}</td>
+  <td>{self._escape(r.get('etf_name', ''))}</td>
   <td>{zx_emoji}</td>
-  <td>{self._escape(summary_text[:40])}</td>
+  <td>{self._escape(summary_text[:35])}</td>
   <td>{rsi_str}</td>
   <td>{kdj_str}</td>
-  <td>{macd_str}</td>
   <td>{profit_str}</td>
   <td>{action}</td>
 </tr>"""
@@ -1285,16 +1284,7 @@ class ProfessionalETFReportGenerator:
         # 选股推荐（可选）
         selection_section = self._generate_selection_section()
 
-        # 历史对比
-        history_section = self._generate_history_section()
-
-        # 组合分析
-        portfolio_analysis_section = self._generate_portfolio_analysis_section()
-
-        # 选股追踪统计
-        tracking_section = self._generate_tracking_section()
-
-        # 生成XML
+        # 生成XML — 5章精简结构
         xml = f"""<title>ETF持仓分析报告 {self.report_date}</title>
 
 <h1>一、持仓概览</h1>
@@ -1308,51 +1298,48 @@ class ProfessionalETFReportGenerator:
   </tbody>
 </table>
 
-<h2>信号分布（五级知行信号）</h2>
+<h2>信号分布</h2>
 <table>
   <thead><tr><th>信号</th><th>数量</th><th>占比</th></tr></thead>
   <tbody>
-    <tr><td>🟢 金叉买入 (BUY)</td><td>{buy_count} 只</td><td>{buy_pct:.0f}%</td></tr>
-    <tr><td>🟡 多头持有 (HOLD_BULL)</td><td>{bull_count} 只</td><td>{bull_pct:.0f}%</td></tr>
-    <tr><td>⚪ 中性观望 (HOLD_NEUTRAL)</td><td>{neutral_count} 只</td><td>{neutral_pct:.0f}%</td></tr>
-    <tr><td>🔴 空头持有 (HOLD_BEAR)</td><td>{bear_count} 只</td><td>{bear_pct:.0f}%</td></tr>
+    <tr><td>🟢 金叉买入</td><td>{buy_count} 只</td><td>{buy_pct:.0f}%</td></tr>
+    <tr><td>🟡 多头持有</td><td>{bull_count} 只</td><td>{bull_pct:.0f}%</td></tr>
+    <tr><td>⚪ 中性观望</td><td>{neutral_count} 只</td><td>{neutral_pct:.0f}%</td></tr>
+    <tr><td>🔴 空头持有</td><td>{bear_count} 只</td><td>{bear_pct:.0f}%</td></tr>
   </tbody>
 </table>
 
-<h1>二、持仓明细（按市值降序）</h1>
+<h1>二、持仓明细</h1>
 <table>
   <thead><tr>
     <th>代码</th>
-    <th>跟踪指数</th>
-    <th>知行信号</th>
+    <th>名称</th>
+    <th>信号</th>
     <th>评估</th>
     <th>RSI</th>
     <th>KDJ</th>
-    <th>MACD</th>
     <th>盈亏</th>
     <th>建议</th>
   </tr></thead>
   <tbody>{position_rows}</tbody>
 </table>
 
-<h1>三、操作建议</h1>
+<h1>三、操作与仓位</h1>
+
+<h2>操作建议</h2>
 {advice_content}
 
-{history_section}
-
-{portfolio_analysis_section}
-
-<h1>四、风险提示</h1>
+<h2>风险提示</h2>
 <p>{risk_content}</p>
 {pm_block}
+
 {selection_section}
-{tracking_section}
 
 <callout emoji="⚠️" background-color="light-yellow" border-color="yellow">
   <p>本报告仅供参考，不构成投资建议。市场有风险，投资需谨慎。</p>
 </callout>
 
-<h1>八、AI 解读</h1>
+<h1>五、AI 解读</h1>
 <p>{self._escape(self._llm_text) if self._llm_text else "（未启用 AI 解读，使用 --llm 参数启用）"}</p>
 
 <p>报告时间：{self.report_time} 北京时间</p>"""
