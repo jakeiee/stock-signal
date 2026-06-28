@@ -134,6 +134,9 @@ def analyze_etf(etf_code: str, etf_name: str, index_code: str, index_name: str) 
     # 综合评分
     score_result = _comprehensive_score(df)
     pattern_score = score_result.get("total_score", 0)
+    summary = score_result.get("summary", "")
+    reversal_score = score_result.get("reversal_score", 0)
+    reversal_detail = score_result.get("reversal_detail", "")
 
     # 知行趋势线
     short_trend = latest.get("zx_short", 0)
@@ -200,6 +203,9 @@ def analyze_etf(etf_code: str, etf_name: str, index_code: str, index_name: str) 
         "signal": signal,
         "position": position,
         "pattern_score": pattern_score,
+        "summary": summary,
+        "reversal_score": reversal_score,
+        "reversal_detail": reversal_detail,
         "abnormal_signals": abnormal,
         "close_pct_short": close_pct_short,
         "close_pct_long": close_pct_long,
@@ -1116,11 +1122,16 @@ class ProfessionalETFReportGenerator:
         # 权重
         total_weight = sum(r.get('weight', 0) for r in self.results)
         
-        # 健康评级
-        health = "优秀" if avg_score >= 70 else "良好" if avg_score >= 50 else "一般" if avg_score >= 30 else "较差"
-        health_emoji = "🟢" if avg_score >= 50 else "🟡" if avg_score >= 30 else "🔴"
-        
+        # 整体评估（v2：描述性，不再显示 -12/100 这种无意义的数字）
         status = "整体偏弱" if bear_count > buy_count else "整体偏强" if buy_count > bear_count else "分化明显"
+        
+        # 反转信号统计
+        reversal_etfs = [r for r in self.results if r.get('reversal_score', 0) >= 10]
+        if reversal_etfs:
+            reversal_names = "、".join([r.get('etf_name', '') for r in reversal_etfs[:3]])
+            reversal_note = f"；{len(reversal_etfs)}只ETF出现底部信号（{reversal_names}）"
+        else:
+            reversal_note = ""
 
         # 计算总盈亏
         total_market_value = sum(r.get('market_value', 0) for r in self.results)
@@ -1147,11 +1158,17 @@ class ProfessionalETFReportGenerator:
             # 格式化盈亏：仅显示比例
             profit_str = ("🟢 " if profit_pct >= 0 else "🔴 ") + f"{profit_pct:+.2f}%"
             
+            # 评估摘要（v2：描述性替代数字评分）
+            summary_text = r.get('summary', '')
+            if not summary_text:
+                score = r.get('pattern_score', 0)
+                summary_text = f"评分{score:.0f}" if score > 0 else f"评分{score:.0f}"
+            
             position_rows += f"""<tr>
   <td>{r.get('etf_code', '')}</td>
   <td>{self._escape(r.get('index_name', ''))}</td>
   <td>{zx_emoji}</td>
-  <td><b>{r.get('pattern_score', 0):.0f}</b></td>
+  <td>{self._escape(summary_text[:40])}</td>
   <td>{rsi_str}</td>
   <td>{kdj_str}</td>
   <td>{macd_str}</td>
@@ -1163,8 +1180,8 @@ class ProfessionalETFReportGenerator:
         risk_items = []
         if bear_count > total // 2:
             risk_items.append(f"多数标的处于空头信号（{bear_count}只，{bear_pct:.0f}%）")
-        if avg_score < 40:
-            risk_items.append("整体评分偏低，技术面偏弱")
+        if reversal_etfs:
+            risk_items.append(f"底部信号标的：{len(reversal_etfs)}只（关注反转机会）")
         if any(r.get('rsi14', 0) > 70 for r in self.results):
             risk_items.append("部分标的RSI超买，注意回调风险")
         if any(r.get('rsi14', 0) < 30 for r in self.results):
@@ -1208,9 +1225,8 @@ class ProfessionalETFReportGenerator:
   <thead><tr><th>指标</th><th>数值</th></tr></thead>
   <tbody>
     <tr><td>持仓数量</td><td>{total} 只ETF</td></tr>
-    <tr><td>综合评分</td><td>{health_emoji} {avg_score:.0f}/100（{health}）</td></tr>
     <tr><td>整体盈亏</td><td>{self._fmt_profit(total_profit_pct)}</td></tr>
-    <tr><td>状态</td><td>{status}，{health}</td></tr>
+    <tr><td>信号状态</td><td>{status}{reversal_note}</td></tr>
   </tbody>
 </table>
 
@@ -1231,7 +1247,7 @@ class ProfessionalETFReportGenerator:
     <th>代码</th>
     <th>跟踪指数</th>
     <th>知行信号</th>
-    <th>评分</th>
+    <th>评估</th>
     <th>RSI</th>
     <th>KDJ</th>
     <th>MACD</th>

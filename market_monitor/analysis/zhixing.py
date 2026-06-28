@@ -811,29 +811,29 @@ if __name__ == "__main__":
 
 def comprehensive_score(df: pd.DataFrame) -> Dict:
     """
-    计算持仓ETF综合评分（基于Z哥战法）。
+    计算持仓ETF综合评分（v2 重写）。
     
     评分维度：
-    1. 趋势（40%）：金叉+40，死叉-30，多头排列+20
-    2. KDJ位置（30%）：J<-10超卖+30，J<0超卖+15，J>80超买-10
-    3. 回踩白线（20%）：-3%~0%回踩附近+20，跌破-10
-    4. 趋势强度（10%）：trend_diff_pct>5%+10，<0%-10
+    1. 趋势健康度（梯级化）：金叉/死叉 + trend_diff 梯级 → -25~+30
+    2. 反转信号：KDJ超卖 + RSI超卖 + 底背离 + 缩量止跌 → 0~+40
+    3. 趋势强度：trend_diff → -5~+10
+    
+    总分范围：-30（深度死叉无反转） ~ +80（金叉+超跌启动）
     
     Args:
         df: 包含知行趋势线指标的DataFrame
     
     Returns:
         {
-            "total_score": int,           # 总分 (0-100)
-            "rating": str,                # 评级 BUY_STRONG/BUY/HOLD/SELL
-            "trend_score": int,           # 趋势得分
-            "kdj_score": int,             # KDJ得分
-            "pullback_score": int,        # 回踩得分
-            "strength_score": int,         # 强度得分
-            "trend_detail": str,           # 趋势详情
-            "kdj_detail": str,            # KDJ详情
-            "pullback_detail": str,        # 回踩详情
-            "strength_detail": str,        # 强度详情
+            "total_score": int,           # 总分
+            "rating": str,                # 描述性评估
+            "trend_score": int,           # 趋势健康度
+            "reversal_score": int,        # 反转信号强度
+            "strength_score": int,        # 趋势强度
+            "trend_detail": str,          # 趋势详情
+            "reversal_detail": str,       # 反转信号详情
+            "strength_detail": str,       # 强度详情
+            "summary": str,               # 一句话评估
         }
     """
     if df is None or len(df) < 10:
@@ -844,128 +844,127 @@ def comprehensive_score(df: pd.DataFrame) -> Dict:
         return {"total_score": 0, "rating": "计算失败", "error": "计算失败"}
     
     latest = result.iloc[-1]
-    prev = result.iloc[-2] if len(result) >= 2 else latest
     
-    # ── 1. 趋势得分 (40%) ────────────────────────────────────────────────
-    signal = generate_signal(df)
+    # ── 1. 趋势健康度（梯级化，取代一刀切 +20/-20/0）───────────────────
     golden_cross, dead_cross = detect_crossover(result["short_trend"], result["long_trend"])
+    trend_diff_pct = latest["trend_diff_pct"]  # 白线-黄线 差异%
     
     trend_score = 0
     trend_detail = ""
     
     if golden_cross.iloc[-1]:
-        trend_score = 40
-        trend_detail = "✅ 金叉买入信号"
+        trend_score = 30
+        trend_detail = f"✅ 金叉买入（偏离{trend_diff_pct:+.2f}%）"
     elif dead_cross.iloc[-1]:
-        trend_score = -30
-        trend_detail = "⚠️ 死叉卖出信号"
-    elif "多头排列" in latest.get("position", ""):
+        trend_score = -25
+        trend_detail = f"⚠️ 死叉卖出（偏离{trend_diff_pct:+.2f}%）"
+    elif trend_diff_pct > 5:
         trend_score = 20
-        trend_detail = f"📈 多头排列（差值{latest['trend_diff_pct']:.2f}%）"
-    elif "空头排列" in latest.get("position", ""):
-        trend_score = -20
-        trend_detail = "📉 空头排列"
-    else:
+        trend_detail = f"📈 强势多头（偏离+{trend_diff_pct:.1f}%）"
+    elif trend_diff_pct > 0:
+        trend_score = 10
+        trend_detail = f"↗ 温和多头（偏离+{trend_diff_pct:.1f}%）"
+    elif trend_diff_pct > -3:
         trend_score = 0
-        trend_detail = "⚪ 纠缠整理"
+        trend_detail = f"⚪ 纠缠整理（偏离{trend_diff_pct:+.1f}%）"
+    elif trend_diff_pct > -7:
+        trend_score = -10
+        trend_detail = f"↘ 温和空头（偏离{trend_diff_pct:.1f}%）"
+    elif trend_diff_pct > -15:
+        trend_score = -20
+        trend_detail = f"📉 中度空头（偏离{trend_diff_pct:.1f}%）"
+    else:
+        trend_score = -25
+        trend_detail = f"🔻 深度空头（偏离{trend_diff_pct:.1f}%）"
     
-    # ── 2. KDJ得分 (30%) ─────────────────────────────────────────────────
+    # ── 2. 反转信号强度（替代无用的回踩分）──────────────────────────────
+    reversal_score = 0
+    reversal_items = []
+    
+    # KDJ 极端超卖
     j_value = latest["kdj_j"]
+    if j_value < -15:
+        reversal_score += 15
+        reversal_items.append(f"🔥 J={j_value:.0f} 极度超卖")
+    elif j_value < -5:
+        reversal_score += 8
+        reversal_items.append(f"📉 J={j_value:.0f} 超卖")
     
-    kdj_score = 0
-    kdj_detail = ""
+    # RSI 超卖
+    rsi = latest.get("rsi14", 50)
+    if rsi < 25:
+        reversal_score += 12
+        reversal_items.append(f"🟢 RSI={rsi:.0f} 超卖")
+    elif rsi < 35:
+        reversal_score += 6
+        reversal_items.append(f"🟠 RSI={rsi:.0f} 偏弱")
     
-    if j_value < -10:
-        kdj_score = 30
-        kdj_detail = f"🔥 严重超卖（J={j_value:.1f}）"
-    elif j_value < 0:
-        kdj_score = 15
-        kdj_detail = f"📉 超卖区间（J={j_value:.1f}）"
-    elif j_value > 80:
-        kdj_score = -10
-        kdj_detail = f"📈 超买区间（J={j_value:.1f}）"
-    else:
-        kdj_score = 0
-        kdj_detail = f"中性区间（J={j_value:.1f}）"
+    # 量价背离（价跌量缩 = 抛压衰竭）
+    vol_ratio = latest.get("vol_ratio", 1)
+    price_change = latest.get("price_change", 0) or 0
+    if price_change < 0 and vol_ratio < 0.8:
+        reversal_score += 10
+        reversal_items.append("📊 缩量下跌（抛压衰竭）")
+    elif price_change < 0 and vol_ratio < 1.0:
+        reversal_score += 5
+        reversal_items.append("📊 缩量下跌")
     
-    # ── 3. 回踩白线得分 (20%) ─────────────────────────────────────────────
-    # 前提：白线必须在黄线之上（多头排列），回踩才有意义
-    is_bullish = "多头排列" in latest.get("position", "")
+    # MACD 底背离形态（柱状图缩窄 = 动能减弱）
+    macd_hist = latest.get("macd_hist", 0)
+    prev_hist = result.iloc[-2].get("macd_hist", 0) if len(result) >= 2 else 0
+    if macd_hist < 0 and macd_hist > prev_hist:
+        reversal_score += 8
+        reversal_items.append("🔧 MACD绿柱缩窄（动能减弱中）")
     
-    # 白线 = 短期趋势线 (short_trend)
-    white_line = latest["short_trend"]
-    price = latest["close"]
-    diff_pct = (price - white_line) / white_line * 100
+    reversal_detail = " | ".join(reversal_items) if reversal_items else "暂无反转信号"
     
-    pullback_score = 0
-    pullback_detail = ""
-    
-    if is_bullish:
-        # 白线在黄线之上（多头排列），回踩白线有效
-        if -3 <= diff_pct <= 0:
-            pullback_score = 20
-            pullback_detail = f"✅ 多头回踩白线（{diff_pct:.2f}%）"
-        elif diff_pct < -3:
-            pullback_score = -10
-            pullback_detail = f"⚠️ 跌破白线（{diff_pct:.2f}%）"
-        else:
-            pullback_score = 5
-            pullback_detail = f"📈 远离白线（+{diff_pct:.2f}%）"
-    else:
-        # 白线在黄线之下（空头排列/纠缠），回踩白线无效
-        pullback_score = -5
-        pullback_detail = f"⚠️ 白线在黄线之下，回踩无效（{diff_pct:.2f}%）"
-    
-    # ── 4. 趋势强度得分 (10%) ─────────────────────────────────────────────
-    trend_diff_pct = latest["trend_diff_pct"]
-    
+    # ── 3. 趋势强度（简化）──────────────────────────────────────────────
     strength_score = 0
     strength_detail = ""
     
-    if trend_diff_pct > 5:
+    if trend_diff_pct > 8:
         strength_score = 10
-        strength_detail = f"💪 强势多头（{trend_diff_pct:.2f}%）"
-    elif trend_diff_pct > 2:
+        strength_detail = f"💪 极强势（{trend_diff_pct:.1f}%）"
+    elif trend_diff_pct > 3:
         strength_score = 5
-        strength_detail = f"📈 偏强（{trend_diff_pct:.2f}%）"
-    elif trend_diff_pct < 0:
-        strength_score = -10
-        strength_detail = f"📉 趋势走弱（{trend_diff_pct:.2f}%）"
+        strength_detail = f"📈 偏强（{trend_diff_pct:.1f}%）"
+    elif trend_diff_pct < -12:
+        strength_score = -5
+        strength_detail = f"🔻 极弱势（{trend_diff_pct:.1f}%）"
     else:
         strength_score = 0
-        strength_detail = f"中性（{trend_diff_pct:.2f}%）"
+        strength_detail = f"⚪ 中性（{trend_diff_pct:.1f}%）"
     
-    # ── 综合评分 ──────────────────────────────────────────────────────────
-    total_score = trend_score + kdj_score + pullback_score + strength_score
+    # ── 综合评分 ──────────────────────────────────────────────────────
+    total_score = trend_score + reversal_score + strength_score
+    total_score = max(-30, min(80, total_score))
     
-    # 限制在合理范围
-    total_score = max(-50, min(100, total_score))
-    
-    # 评级判定
-    if total_score >= 70:
-        rating = "🟢 强烈买入"
-        rating_code = "BUY_STRONG"
-    elif total_score >= 40:
-        rating = "🟡 买入"
-        rating_code = "BUY"
-    elif total_score >= 0:
-        rating = "⚪ 持有"
-        rating_code = "HOLD"
+    # ── 评估描述（替代数字评级）────────────────────────────────────────
+    if trend_diff_pct > 0:
+        if total_score >= 30:
+            summary = "🟢 多头强势，可持有或加仓"
+        elif reversal_score >= 10:
+            summary = "🟡 多头但有超买风险"
+        else:
+            summary = "🟡 偏多，趋势温和"
     else:
-        rating = "🔴 减仓/止损"
-        rating_code = "SELL"
+        if reversal_score >= 15:
+            summary = f"🔴 空头但底部信号强（J={j_value:.0f} RSI={rsi:.0f}），关注反转"
+        elif reversal_score >= 8:
+            summary = f"🔴 空头，出现部分底部信号，等待确认"
+        elif trend_diff_pct < -10:
+            summary = f"🔴 深度空头（偏离{trend_diff_pct:.1f}%），继续观望"
+        else:
+            summary = f"🔴 空头排列，暂无明确反转信号"
     
     return {
         "total_score": total_score,
-        "rating": rating,
-        "rating_code": rating_code,
+        "summary": summary,
         "trend_score": trend_score,
-        "kdj_score": kdj_score,
-        "pullback_score": pullback_score,
+        "reversal_score": reversal_score,
         "strength_score": strength_score,
         "trend_detail": trend_detail,
-        "kdj_detail": kdj_detail,
-        "pullback_detail": pullback_detail,
+        "reversal_detail": reversal_detail,
         "strength_detail": strength_detail,
     }
 
