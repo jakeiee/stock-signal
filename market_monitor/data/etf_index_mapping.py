@@ -18,24 +18,27 @@ from typing import Optional, Dict, List
 # 键: etf_code, 值: {name, index_name, xa_code}
 
 ETF_CODE_MAP: Dict[str, dict] = {
-    "159202": {"name": "恒生互联网ETF",       "index_name": "恒生互联网科技业指数", "xa_code": "HKHSIII"},
-    "159217": {"name": "港股通创新药ETF",      "index_name": "恒生医疗保健指数",     "xa_code": "GZ987018"},
-    "159852": {"name": "软件ETF嘉实",          "index_name": "中证软件服务指数",     "xa_code": "ZZ930601"},
-    "159869": {"name": "游戏ETF华夏",          "index_name": "中证游戏产业指数",     "xa_code": "ZZ930901"},
-    "513090": {"name": "香港证券ETF易方达",    "index_name": "中证香港证券指数",     "xa_code": "ZZ930709"},
-    "562500": {"name": "机器人ETF华夏",        "index_name": "中证机器人指数",       "xa_code": "ZZH30590"},
-    "513180": {"name": "恒生科技ETF华夏",      "index_name": "恒生科技指数",         "xa_code": "HKHSTECH"},
-    "512890": {"name": "红利低波ETF华泰柏瑞",   "index_name": "中证红利低波指数",     "xa_code": "ZZ930740"},
-    "560860": {"name": "工业有色ETF",          "index_name": "中证工业有色指数",     "xa_code": "ZZH11059"},
-    "506008": {"name": "科创板长城",            "index_name": "科创50指数",           "xa_code": "SH000688"},
-    "513130": {"name": "恒生互联网ETF",        "index_name": "恒生互联网科技业指数", "xa_code": "HKHSIII"},
-    "159890": {"name": "软件ETF嘉实",          "index_name": "中证软件服务指数",     "xa_code": "ZZ930601"},
-    "588260": {"name": "科创板50ETF",          "index_name": "科创50指数",           "xa_code": "SH000688"},
-    "562800": {"name": "机器人ETF华夏",        "index_name": "中证机器人指数",       "xa_code": "ZZH30590"},
-    "159567": {"name": "港股通创新药ETF",      "index_name": "恒生医疗保健指数",     "xa_code": "GZ987018"},
-    "516010": {"name": "游戏ETF华夏",          "index_name": "深圳游戏产业指数",     "xa_code": "ZZ930901"},
-    "513020": {"name": "港股通科技ETF",        "index_name": "恒生科技指数",         "xa_code": "HKHSTECH"},
+    "159202": {"name": "恒生互联网ETF",       "index_code": "HSIII",   "index_name": "恒生互联网科技业指数",   "xa_code": "HKHSIII"},
+    "159217": {"name": "港股通创新药ETF",      "index_code": "987018",  "index_name": "国证港股通创新药指数",     "xa_code": "GZ987018"},
+    "159852": {"name": "软件ETF嘉实",          "index_code": "930601",  "index_name": "中证软件服务指数",         "xa_code": "ZZ930601"},
+    "159869": {"name": "游戏ETF华夏",          "index_code": "930901",  "index_name": "中证游戏产业指数",         "xa_code": "ZZ930901"},
+    "159915": {"name": "创业板ETF易方达",      "index_code": "399006",  "index_name": "创业板指数",               "xa_code": "SZ399006"},
+    "513090": {"name": "香港证券ETF易方达",    "index_code": "930709",  "index_name": "中证香港证券投资主题指数", "xa_code": "ZZ930709"},
+    "562500": {"name": "机器人ETF华夏",        "index_code": "H30590",  "index_name": "中证机器人指数",           "xa_code": "ZZH30590"},
+    "513180": {"name": "恒生科技ETF华夏",      "index_code": "HSTECH",  "index_name": "恒生科技指数",             "xa_code": "HKHSTECH"},
+    "512890": {"name": "红利低波ETF华泰柏瑞",  "index_code": "930740",  "index_name": "中证红利低波指数",         "xa_code": "ZZ930740"},
+    "560860": {"name": "工业有色ETF",          "index_code": "H11059",  "index_name": "中证工业有色金属主题指数", "xa_code": "ZZH11059"},
+    "506008": {"name": "科创板长城",           "index_code": "000688",  "index_name": "科创50指数",               "xa_code": "SH000688"},
+    "513130": {"name": "恒生互联网ETF",        "index_code": "HSIII",   "index_name": "恒生互联网科技业指数",   "xa_code": "HKHSIII"},
+    "159890": {"name": "软件ETF嘉实",          "index_code": "930601",  "index_name": "中证软件服务指数",         "xa_code": "ZZ930601"},
+    "588260": {"name": "科创板50ETF",          "index_code": "000688",  "index_name": "科创50指数",               "xa_code": "SH000688"},
+    "562800": {"name": "机器人ETF华夏",        "index_code": "H30590",  "index_name": "中证机器人指数",           "xa_code": "ZZH30590"},
+    "159567": {"name": "港股通创新药ETF",      "index_code": "987018",  "index_name": "国证港股通创新药指数",     "xa_code": "GZ987018"},
+    "516010": {"name": "游戏ETF华夏",          "index_code": "930901",  "index_name": "中证游戏产业指数",         "xa_code": "ZZ930901"},
+    "513020": {"name": "港股通科技ETF",        "index_code": "HSTECH",  "index_name": "恒生科技指数",             "xa_code": "HKHSTECH"},
 }
+
+HK_INDEX_CODES = {"HSIII", "987018", "930709", "HSTECH"}
 
 # ── 表2: 东方财富选股API INDEX_NAME_ABBR → xalpha 代码 ────────────────────────
 # 用于：选股筛选后的知行分析指数映射
@@ -120,7 +123,7 @@ def lookup_by_etf_code(etf_code: str) -> Optional[dict]:
         etf_code: ETF代码，如 "513180"
     
     Returns:
-        {"name": ..., "index_name": ..., "xa_code": ...}，未找到返回 None
+        {"name": ..., "index_code": ..., "index_name": ..., "xa_code": ...}，未找到返回 None
     """
     return ETF_CODE_MAP.get(etf_code)
 
@@ -129,6 +132,14 @@ def get_xa_code(etf_code: str) -> Optional[str]:
     """根据 ETF 代码直接获取 xalpha 指数代码（快捷方法）。"""
     info = ETF_CODE_MAP.get(etf_code)
     return info["xa_code"] if info else None
+
+
+def get_market(etf_code: str) -> Optional[str]:
+    """根据跟踪指数判断 ETF 属于 A 股还是港股资产。"""
+    info = ETF_CODE_MAP.get(etf_code)
+    if info is None:
+        return None
+    return "hk_stock" if info["index_code"] in HK_INDEX_CODES else "a_stock"
 
 
 def is_unsupported_index(index_name: str) -> bool:
