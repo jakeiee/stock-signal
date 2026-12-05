@@ -7,55 +7,81 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+.venv/
 .pytest_cache/
 .mypy_cache/
+.coverage
+htmlcov/
 
-### 保护：重要备份文件（不提交到git） ###
-protected_data_sources/
+### JavaScript ###
+node_modules/
 
-### 个人数据（不提交） ###
+### OS and editor ###
+.DS_Store
+.vscode/
+
+### Secrets and private account data ###
+.env
+.env.*
+!.env.example
 trading_log.json
 trading_log.csv
+data/private/
 data/positions.json
 
-### 数据缓存（不提交） ###
-*.csv
-*.json
-!requirements.txt
-!market_monitor/positions.json
+### Runtime data and reproducible caches ###
+cache_data/
+data/history/
+data/csi_tr_cache/
+data/fund_nav_cache/
+data/fund_scale_cache/
+data/*_cache.json
+data/dashboard_latest.json
+data/positions_analysis_temp.json
+data/blogger_current_holdings.json
+data/korea_ic_feasibility.json
+data/korea_regime_health.json
+data/margin_ic_feasibility.json
+data/margin_revisit.json
+data/weakest_accel_regime.json
+data/weread_articles.json
+downloads/
+var/
+dividend_monitor/valuation_cache.json
+*.db
 
-### 飞书报告临时文件（不提交） ###
+### Private sessions and local automation state ###
+config/holdings.json
+data/weread_cookie.json
+data/weread_session.json
+.workbuddy/
+.codebuddy/plans/
+.llm_prompt_temp.txt
+
+### Generated reports and browser artifacts ###
+.playwright-cli/
 feishu_doc_*.xml
 feishu_portfolio_report*.xml
 feishu_professional_report.xml
 portfolio_report_*.md
-dividend_report.md
+dividend_report*.md
+market_report_*.md
+llm_interpretation_*.md
+market_monitor/report/temp_*.md
+outputs/
+market_monitor/data/global_valuation_*.png
+*.log
 
-### SQLite历史数据库（不提交） ###
-*.db
-
-### 截图和图表（不提交） ###
-*.png
+### Local source backups ###
+protected_data_sources/
 
 ### AL ###
-#Template for AL projects for Dynamics 365 Business Central
-#launch.json folder
-.vscode/
-#Cache folder
 .alcache/
-#Symbols folder
 .alpackages/
-#Snapshots folder
 .snapshots/
-#Testing Output folder
 .output/
-#Extension App-file
 *.app
-#Rapid Application Development File
 rad.json
-#Translation Base-file
 *.g.xlf
-#License-file
 *.flf
-#Test results file
 TestResults.xml
