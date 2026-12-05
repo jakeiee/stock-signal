@@ -64,6 +64,7 @@
 """
 
 import sys
+from pathlib import Path
 from typing import Optional
 
 from .data_sources import capital, valuation, policy, global_mkt, fundamental as fundamental_mod
@@ -71,10 +72,14 @@ from .analysis import signal as signal_mod
 from .report import terminal, feishu as feishu_mod, macro_report
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
 def _parse_args() -> dict:
     """解析命令行参数，返回配置字典。"""
     args = sys.argv[1:]
     cfg: dict = {
+        "check":           False,
         "feishu":          False,
         "macro":           False,  # 生成宏观交易分析报告（HTML）
         "new_accounts":    None,   # float|None
@@ -83,7 +88,9 @@ def _parse_args() -> dict:
     }
     i = 0
     while i < len(args):
-        if args[i] == "--feishu":
+        if args[i] == "--check":
+            cfg["check"] = True
+        elif args[i] == "--feishu":
             cfg["feishu"] = True
         elif args[i] == "--new-accounts" and i + 1 < len(args):
             try:
@@ -132,6 +139,17 @@ def _parse_args() -> dict:
 
 def main() -> None:
     cfg = _parse_args()
+    if cfg["check"]:
+        required = (
+            PROJECT_ROOT / "config" / "position_config.json",
+            PROJECT_ROOT / "market_monitor" / "data" / "etf_index_mapping.csv",
+        )
+        missing = [str(path.relative_to(PROJECT_ROOT)) for path in required if not path.exists()]
+        if missing:
+            raise RuntimeError(f"缺少运行文件: {', '.join(missing)}")
+        print("market_monitor check passed")
+        return
+
     send_to_feishu = cfg["feishu"]
 
     print("\n⏳ 正在采集各维度数据...\n")

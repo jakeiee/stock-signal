@@ -15,11 +15,14 @@
 
 import sys
 import os
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 # 加载 .env 文件（确保 CODEBUDDY_API_KEY 等变量可用）
 def _load_env():
-    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '.env')
+    env_path = PROJECT_ROOT / '.env'
     if not os.path.exists(env_path):
         return
     try:
@@ -1833,8 +1836,29 @@ def main():
                         choices=["compact", "market", "action", "all"],
                         default="action",
                         help="仓位展示样式: compact=简洁总览, market=市场明细, action=行动聚焦(默认), all=全部样式")
+    parser.add_argument("--check", action="store_true", help="仅检查依赖和本地配置")
     args = parser.parse_args()
-    
+
+    if args.check:
+        positions_path = Path(args.positions)
+        if not positions_path.is_absolute():
+            positions_path = PROJECT_ROOT / positions_path
+        required = (
+            positions_path,
+            PROJECT_ROOT / "config" / "position_config.json",
+            PROJECT_ROOT / "config" / "signal_weights.json",
+            PROJECT_ROOT / "market_monitor" / "data" / "etf_index_mapping.csv",
+        )
+        missing = [
+            str(path.relative_to(PROJECT_ROOT)) if path.is_relative_to(PROJECT_ROOT) else str(path)
+            for path in required
+            if not path.exists()
+        ]
+        if missing:
+            raise RuntimeError(f"缺少运行文件: {', '.join(missing)}")
+        print("portfolio_professional check passed")
+        return
+
     print(f"\n{'='*60}")
     print(f"📊 ETF持仓专业分析报告")
     print(f"{'='*60}\n")
