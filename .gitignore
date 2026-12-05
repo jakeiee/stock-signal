@@ -56,6 +56,9 @@ data/weread_cookie.json
 data/weread_session.json
 .workbuddy/
 .codebuddy/plans/
+.codebuddy/automations/*/memory.md
+.learnings/ERRORS.md
+.learnings/LEARNINGS.md
 .llm_prompt_temp.txt
 
 ### Generated reports and browser artifacts ###
