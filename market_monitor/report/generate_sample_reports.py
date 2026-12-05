@@ -7,6 +7,9 @@ from datetime import datetime
 from pathlib import Path
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
 def generate_scheme_a_simple():
     """方案A：简洁版示例"""
     lines = []
@@ -158,7 +161,7 @@ def generate_scheme_d_visual():
 
 def main():
     """主函数 - 生成所有方案的示例文档"""
-    output_dir = Path("/Users/liuyi/WorkBuddy/stock-signal/market_monitor/report")
+    output_dir = PROJECT_ROOT / "market_monitor" / "report"
     output_dir.mkdir(parents=True, exist_ok=True)
     
     schemes = {

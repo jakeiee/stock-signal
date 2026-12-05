@@ -5,10 +5,10 @@
 """
 
 import sys
-import os
+from pathlib import Path
 
-# 添加项目路径
-sys.path.insert(0, "/Users/liuyi/WorkBuddy/stock-signal")
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 print("=" * 60)
 print("全套改进方案集成测试")
@@ -22,9 +22,7 @@ try:
     # 检查核心原则文件是否存在
     from pathlib import Path
 
-    core_principles = Path(
-        "/Users/liuyi/WorkBuddy/stock-signal/.codebuddy/rules/00-CORE-PRINCIPLES.md"
-    )
+    core_principles = PROJECT_ROOT / ".codebuddy" / "rules" / "00-CORE-PRINCIPLES.md"
     if core_principles.exists():
         print("  ✓ 00-CORE-PRINCIPLES.md 存在")
         content = core_principles.read_text(encoding="utf-8")
@@ -56,9 +54,7 @@ print("-" * 60)
 try:
     from tools.memory_refiner import find_duplicate_summaries, find_promotable_records
 
-    learnings_file = Path(
-        "/Users/liuyi/WorkBuddy/stock-signal/.learnings/LEARNINGS.md"
-    )
+    learnings_file = PROJECT_ROOT / ".learnings" / "LEARNINGS.md"
     if learnings_file.exists():
         content = learnings_file.read_text(encoding="utf-8")
 
@@ -117,7 +113,7 @@ try:
 
     # 创建分析器
     analyzer = ImpactAnalyzer(
-        project_root="/Users/liuyi/WorkBuddy/stock-signal"
+        project_root=str(PROJECT_ROOT)
     )
     print("  ✓ ImpactAnalyzer 创建成功")
 

@@ -4,12 +4,13 @@ Harness 适配层 - dividend_monitor
 使用 Harness 框架重写的股息指数监控执行流程。
 """
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import sys
 import traceback
 
-# 添加项目路径
-sys.path.insert(0, "/Users/liuyi/WorkBuddy/stock-signal")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from tools.harness import Harness, Step, StepConfig, ExecutionContext
 from tools.harness.steps import FetchXalphaDataStep, ReportStep, MarkdownReportStep
@@ -38,7 +39,7 @@ class FetchBondYieldStep(Step):
 
         try:
             # 优先从 Wind APP 估值缓存获取
-            cache_path = Path("/Users/liuyi/WorkBuddy/stock-signal/dividend_monitor/valuation_cache.json")
+            cache_path = PROJECT_ROOT / "dividend_monitor" / "valuation_cache.json"
             if cache_path.exists():
                 with open(cache_path, 'r', encoding='utf-8') as f:
                     cache = json.load(f)
@@ -84,7 +85,7 @@ class ValuationDataStep(Step):
         from pathlib import Path
 
         try:
-            cache_path = Path("/Users/liuyi/WorkBuddy/stock-signal/valuation_cache.csv")
+            cache_path = PROJECT_ROOT / "valuation_cache.csv"
 
             if cache_path.exists():
                 df = pd.read_csv(cache_path)
@@ -170,7 +171,7 @@ class LiquidityAnalysisStep(Step):
 
         try:
             # 读取成交额数据
-            liquidity_path = Path("/Users/liuyi/WorkBuddy/stock-signal/market_monitor/data/liquidity.csv")
+            liquidity_path = PROJECT_ROOT / "market_monitor" / "data" / "liquidity.csv"
 
             if liquidity_path.exists():
                 df = pd.read_csv(liquidity_path)
@@ -326,7 +327,7 @@ def create_dividend_harness() -> Harness:
 
     harness.add_step(
         MarkdownReportStep(
-            output_path="/Users/liuyi/WorkBuddy/stock-signal/dividend_report.md",
+            output_path=str(PROJECT_ROOT / "dividend_report.md"),
             title="股息指数监控报告",
         )
     )
@@ -368,71 +369,3 @@ def run_dividend_monitor():
 
 if __name__ == "__main__":
     run_dividend_monitor()
-
-
-# ═══════════════════════════════════════════════════════════════════════
-# BaseModule 实现
-# ═══════════════════════════════════════════════════════════════════════
-
-from tools.harness.module_interface import BaseModule, ModuleMetadata
-
-
-class DividendModule(BaseModule):
-    """股息指数监控模块 - 实现BaseModule接口"""
-
-    def __init__(self, feishu: bool = False):
-        self.feishu = feishu
-        self.metadata = ModuleMetadata(
-            name="dividend_monitor",
-            version="1.0.0",
-            description="股息指数监控：KDJ信号 + 流动性分析 + 仓位建议",
-            author="CodeBuddy",
-            dependencies=["dividend_monitor"],
-            tags=["finance", "dividend", "monitoring"]
-        )
-
-    def get_metadata(self) -> ModuleMetadata:
-        """获取模块元数据"""
-        return self.metadata
-
-    def get_steps(self) -> List[Step]:
-        """获取模块步骤列表"""
-        return [
-            FetchBondYieldStep(StepConfig(metadata={"data_key": "bond_yield"})),
-            FetchXalphaDataStep(
-                index_code="HKHSTECH",
-                data_key="price_data",
-                config=StepConfig(metadata={"description": "获取恒生科技指数数据"})
-            ),
-            ValuationDataStep(StepConfig(metadata={"data_key": "valuation_data"})),
-            KDJSignalStep(StepConfig(metadata={"output_key": "kdj_signal"})),
-            LiquidityAnalysisStep(StepConfig(metadata={"output_key": "liquidity_signal"})),
-            PositionRecommendationStep(StepConfig(metadata={"output_key": "position_recommendation"})),
-            MarkdownReportStep(
-                output_path="/Users/liuyi/WorkBuddy/stock-signal/dividend_report.md",
-                title="股息指数监控报告",
-            ),
-        ]
-
-    def validate_config(self) -> bool:
-        """验证模块配置"""
-        return True
-
-    def run(self, context: Dict[str, Any]) -> Dict[str, Any]:
-        """运行模块"""
-        harness = create_dividend_harness()
-        return harness.execute()
-
-    def health_check(self) -> bool:
-        """健康检查"""
-        try:
-            from pathlib import Path
-            cache_path = Path("/Users/liuyi/WorkBuddy/stock-signal/dividend_monitor/valuation_cache.json")
-            return cache_path.exists()
-        except Exception:
-            return False
-
-
-# 自注册
-from tools.harness.module_registry import register_module
-register_module(DividendModule())
