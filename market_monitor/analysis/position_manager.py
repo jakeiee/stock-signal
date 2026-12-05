@@ -33,6 +33,7 @@ import json
 import os
 from datetime import datetime
 from enum import Enum
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 
@@ -169,11 +170,8 @@ class AllocationSummary:
 
 # ── 默认配置 ──────────────────────────────────────────────────────────────────
 
-# 配置文件路径
-CONFIG_FILE_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "position_config.json"
-)
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CONFIG_FILE_PATH = PROJECT_ROOT / "config" / "position_config.json"
 
 # 全局配置缓存
 _config_cache: Dict = {}

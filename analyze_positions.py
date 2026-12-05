@@ -13,6 +13,7 @@ from market_monitor.analysis.position_manager import (
 )
 from market_monitor.data_sources import valuation as val_module
 from market_monitor.analysis.zhixing import analyze_stock
+from market_monitor.data.etf_index_mapping import get_market, lookup_by_etf_code
 
 # 读取持仓
 with open("data/positions.json", "r") as f:
@@ -32,19 +33,6 @@ pm.print_coefficients()
 print("\n" + "=" * 80)
 print("📈 市场估值数据")
 print("=" * 80)
-
-# ETF对应的指数估值映射
-ETF_INDEX_MAPPING = {
-    # A股ETF
-    "159852": {"index": "H30269", "name": "软件指数"},  # 软件ETF嘉实
-    "159869": {"index": "931446", "name": "动漫游戏指数"},  # 游戏ETF华夏
-    "562500": {"index": "931468", "name": "机器人指数"},  # 机器人ETF华夏
-    # 港股ETF
-    "513180": {"index": "HSTECH", "name": "恒生科技"},  # 恒生科技ETF华夏
-    "159202": {"index": "HSTECH", "name": "恒生科技"},  # 恒生互联网ETF
-    "159217": {"index": "HSTECH", "name": "恒生科技"},  # 港股通创新药ETF
-    "513090": {"index": "HSTECH", "name": "恒生科技"},  # 香港证券ETF易方达
-}
 
 # A股估值（万得全A除金融石油石化 881003.WI）
 a_stock_val = val_module.fetch_index_valuation("881003.WI")
@@ -191,7 +179,7 @@ for pos in positions_raw:
     current_value = cost_value * 0.94
     loss_pct = (current_value - cost_value) / cost_value
     
-    market = "hk_stock" if code.startswith("5") else "a_stock"
+    market = get_market(code) or "a_stock"
     
     positions_for_analysis.append({
         "code": code,
@@ -209,28 +197,28 @@ for pos in positions_for_analysis:
     code = pos["code"]
     if pos["market"] == "a_stock":
         # 尝试获取ETF对应的指数估值
-        index_info = ETF_INDEX_MAPPING.get(code)
+        index_info = lookup_by_etf_code(code)
         if index_info:
-            index_val = val_module.fetch_index_valuation(index_info["index"])
+            index_val = val_module.fetch_index_valuation(index_info["index_code"])
             if index_val.get("data"):
                 pe_pct = index_val["data"].get("pe_pct", a_pe_pct)
                 pe = index_val["data"].get("pe", 0)
                 date = index_val["data"].get("date", "")
                 val_for_rebalance[code] = {"percentile": pe_pct, "metric": "pe"}
-                etf_valuation_details[code] = {"pe": pe, "pe_pct": pe_pct, "date": date, "index_name": index_info["name"]}
+                etf_valuation_details[code] = {"pe": pe, "pe_pct": pe_pct, "date": date, "index_name": index_info["index_name"]}
                 continue
         val_for_rebalance[code] = {"percentile": a_pe_pct, "metric": "pe"}
     else:
         # 尝试获取ETF对应的指数估值
-        index_info = ETF_INDEX_MAPPING.get(code)
+        index_info = lookup_by_etf_code(code)
         if index_info:
-            index_val = val_module.fetch_index_valuation(index_info["index"])
+            index_val = val_module.fetch_index_valuation(index_info["index_code"])
             if index_val.get("data"):
                 pe_pct = index_val["data"].get("pe_pct", hk_pe_pct)
                 pe = index_val["data"].get("pe", 0)
                 date = index_val["data"].get("date", "")
                 val_for_rebalance[code] = {"percentile": pe_pct, "metric": "pe"}
-                etf_valuation_details[code] = {"pe": pe, "pe_pct": pe_pct, "date": date, "index_name": index_info["name"]}
+                etf_valuation_details[code] = {"pe": pe, "pe_pct": pe_pct, "date": date, "index_name": index_info["index_name"]}
                 continue
         val_for_rebalance[code] = {"percentile": hk_pe_pct, "metric": "pe"}
 
