@@ -1424,6 +1424,10 @@ def send_portfolio_etf_md(etf_analysis: list, webhook: str = FEISHU_WEBHOOK) -> 
         }
     }
 
+    if not webhook:
+        print("  跳过飞书推送：未配置 FEISHU_WEBHOOK")
+        return False
+
     try:
         import requests
         r = requests.post(webhook, json=payload, timeout=15)
@@ -1662,6 +1666,10 @@ def build_cards(report_data: dict) -> list:
 
 def send(payload: dict, webhook: str = FEISHU_WEBHOOK) -> bool:
     """发送飞书消息，成功返回 True。"""
+    if not webhook:
+        print("  跳过飞书推送：未配置 FEISHU_WEBHOOK")
+        return False
+
     try:
         r    = requests.post(webhook, json=payload, timeout=15)
         resp = r.json()
@@ -1676,6 +1684,10 @@ def send(payload: dict, webhook: str = FEISHU_WEBHOOK) -> bool:
 
 def send_cards(cards: list, webhook: str = FEISHU_WEBHOOK) -> bool:
     """发送多张飞书卡片消息，成功返回 True。"""
+    if not webhook:
+        print("  跳过飞书推送：未配置 FEISHU_WEBHOOK")
+        return False
+
     try:
         for i, card in enumerate(cards):
             r = requests.post(webhook, json=card, timeout=15)

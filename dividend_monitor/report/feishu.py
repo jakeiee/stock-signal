@@ -236,6 +236,10 @@ def send(payload: dict, webhook: str = FEISHU_WEBHOOK) -> bool:
     Returns:
         True 表示发送成功，False 表示失败。
     """
+    if not webhook:
+        print("  跳过飞书推送：未配置 FEISHU_WEBHOOK")
+        return False
+
     try:
         r    = requests.post(webhook, json=payload, timeout=15)
         resp = r.json()
