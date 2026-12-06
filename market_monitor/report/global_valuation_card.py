@@ -19,6 +19,20 @@ from data_access.market.hk_tech_valuation import fetch_hk_tech_for_global
 from data_access.market.shiller_api import fetch_us_cape_valuation
 from .feishu_image import upload_image_to_feishu
 
+# ── 估值分位的适用性说明（2026-12-06 阶段 1-3 实证结论）──────────────
+# 实证依据（标普500 CAPE，1881-2026，1752 个月）：
+#   1. 分位与未来收益的秩相关随期限单调增强：1年 −0.012（不显著）、
+#      3年 +0.066（反向）、5年 +0.020（不显著）、10年 −0.094（年代不稳）、
+#      15年 −0.356、20年 −0.509。
+#   2. 均值每年上移约 0.0855 倍，固定阈值会被时间淘汰，必须用滚动窗口。
+#   3. 半衰期 3.5–6 年，回归是多年尺度，不能用于择时。
+# 结论：估值分位只对 15 年以上持有期有参考意义，1–5 年无预测力。
+VALUATION_APPLICABILITY_NOTE = (
+    "⚠️ 分位仅对15年以上持有期有参考意义；1-5年无预测力（3年期实证反向）。"
+    "分位窗口越短越滞后于均值上移，勿用于择时。"
+)
+VALUATION_WINDOW_NOTE = "分位窗口：近10年滚动（均值每年上移约0.09倍，固定阈值不适用）"
+
 
 def _get_valuation_level_icon(pct: Optional[float]) -> str:
     """根据百分位返回估值等级图标"""
@@ -382,6 +396,20 @@ def generate_compact_table_card(valuation_data: Dict[str, Any]) -> Dict[str, Any
                 }
             },
             {
+                "tag": "div",
+                "text": {
+                    "tag": "lark_md",
+                    "content": f"**{VALUATION_WINDOW_NOTE}**"
+                }
+            },
+            {
+                "tag": "div",
+                "text": {
+                    "tag": "lark_md",
+                    "content": VALUATION_APPLICABILITY_NOTE
+                }
+            },
+            {
                 "tag": "hr"
             },
             {
@@ -480,6 +508,22 @@ def generate_country_group_card(valuation_data: Dict[str, Any]) -> Dict[str, Any
         "text": {
             "tag": "lark_md",
             "content": "**估值等级：** 🟢🟢有吸引力(0-20%) 🟢低估(21-40%) 🟡合理(41-60%) 🟠高估(61-80%) 🔴昂贵(81-100%)"
+        }
+    })
+
+    elements.append({
+        "tag": "div",
+        "text": {
+            "tag": "lark_md",
+            "content": f"**{VALUATION_WINDOW_NOTE}**"
+        }
+    })
+
+    elements.append({
+        "tag": "div",
+        "text": {
+            "tag": "lark_md",
+            "content": VALUATION_APPLICABILITY_NOTE
         }
     })
     
@@ -606,6 +650,20 @@ def generate_heatmap_card(valuation_data: Dict[str, Any]) -> Dict[str, Any]:
                 "text": {
                     "tag": "lark_md",
                     "content": "**图例：** 🟦有吸引力(0-20%) 🟩低估(21-40%) 🟨合理(41-60%) 🟧高估(61-80%) 🟥昂贵(81-100%)"
+                }
+            },
+            {
+                "tag": "div",
+                "text": {
+                    "tag": "lark_md",
+                    "content": f"**{VALUATION_WINDOW_NOTE}**"
+                }
+            },
+            {
+                "tag": "div",
+                "text": {
+                    "tag": "lark_md",
+                    "content": VALUATION_APPLICABILITY_NOTE
                 }
             },
             {

@@ -1,7 +1,20 @@
 """仓位管理结果的 XML 与飞书区块渲染。
 
 从 ProfessionalETFReportGenerator 拆出的 mixin，方法仍通过 self 协作。
+
+估值分位的适用性说明（2026-12-06 阶段 1-3 实证）：
+  标普500 CAPE 1881-2026（1752 个月）实证显示，分位与未来收益的秩相关
+  随期限单调增强：1年 −0.012（不显著）、3年 +0.066（反向）、
+  5年 +0.020（不显著）、10年 −0.094（年代不稳）、15年 −0.356、
+  20年 −0.509。均值每年上移约 0.0855 倍，半衰期 3.5–6 年。
+  → 估值分位只对 15 年以上持有期有参考意义，不可用于短期择时。
 """
+
+# 渲染到报告中的估值适用性提示
+VALUATION_APPLICABILITY_NOTE = (
+    "⚠️ 估值分位仅对15年以上持有期有参考意义；1-5年无预测力（3年期实证反向）。"
+    "均值每年上移约0.09倍，固定阈值不适用，勿用于择时。"
+)
 
 
 class PortfolioPositionBlocksMixin:
@@ -118,6 +131,8 @@ class PortfolioPositionBlocksMixin:
 """
             xml += f"""  </tbody>
 </table>
+
+<p><b>{VALUATION_APPLICABILITY_NOTE}</b></p>
 
 <h2>📌 目标仓位总览</h2>
 <table>
@@ -257,6 +272,8 @@ class PortfolioPositionBlocksMixin:
                 lines.append(
                     f"| {m['name']} | {m['val_label']} | {m['trend_icon']} | {m['current_w']:.1f}% | **{m['target_w']:.1f}%** | {diff_str} |"
                 )
+            lines.append("")
+            lines.append(VALUATION_APPLICABILITY_NOTE)
             return "\n".join(lines)
 
         # ── 样式3: 行动聚焦（默认）──────────────────────────────────────────────
