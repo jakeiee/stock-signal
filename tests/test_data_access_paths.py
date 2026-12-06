@@ -16,16 +16,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 EXPECTED_DATA_FILES = [
     "turnover.csv",
-    "northbound.csv",
+    # northbound.csv 已于 2026-12-06 归档为 northbound.csv.deprecated-20260417：
+    # 交易所自 2024-08 起停止实时披露沪深港通资金流向，接口永久废弃，
+    # 保留 2026-04-17 的单行缓存会让陈旧值被误当作当前资金面信号。
     "margin.csv",
     "new_accounts.csv",
     "znz_active_cap.csv",
     "gdp.csv",
     "supply_demand.csv",
     "liquidity.csv",
-    "pmi_interpretation.csv",
-    "cpi_ppi_interpretation.csv",
-    "gdp_interpretation.csv",
+    # 官方解读 CSV 已于 2026-12-06 归档到 data/deprecated/：
+    # 统计局网页抓取全部 404，且 title 混入页面导航文本、key_points 为
+    # 正则截断残片。解读改为 .codebuddy/skills/macro-interpretation 技能。
     "wind_mags_pe_history.csv",
     "wind_techk_pe_history.csv",
     "wind_a_ex_fin_oil_pe.csv",

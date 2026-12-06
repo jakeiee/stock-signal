@@ -59,6 +59,23 @@ outputs
 
 当前仍有少量历史分析、报告和 Harness Step 直接调用 AkShare、xalpha 或 HTTP 接口。这些是待迁移遗留，不代表新的接入规范；新增市场数据必须先在 `data_access` 中定义稳定接口。飞书 Webhook 等输出接口属于报告传输，不属于市场数据接入。
 
+### 数据源治理
+
+数据源元数据（状态、优先级、覆盖范围、时效）统一登记在 `data_access/source_registry.py`，取数链路由 `data_access/source_scheduler.py` 按优先级调度与降级。
+
+```bash
+# 查看注册表静态状态与数据新鲜度（不联网）
+PYTHONPATH=. .venv/bin/python -m tools.source_healthcheck --offline
+
+# 运行期可用性探测（联网，约 1-2 分钟）
+PYTHONPATH=. .venv/bin/python -m tools.source_healthcheck
+
+# 只查指定指标
+PYTHONPATH=. .venv/bin/python -m tools.source_healthcheck -m cn_10y -m hsi_valuation
+```
+
+新增、调整、删除数据源的完整流程，以及运行机制与常见陷阱，见 `docs/data-source-governance.md`。CI 每个交易日自动执行健康检查（`.github/workflows/source-healthcheck.yml`）。
+
 ## 回测系统
 
 ### 组合回测

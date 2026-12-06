@@ -274,9 +274,7 @@ class VolumePivotTracker:
             "state_change": state_change,
             "prev_state": self._prev_state,
             "source": {
-                "blogger_rule": "成交量分水岭",
-                "blogger_date": state_info["source"]["date"],
-                "blogger_quote": state_info["source"]["quote"],
+                "rule": "成交量分水岭",
                 "threshold_evolution": THRESHOLD_EVOLUTION,
             },
             "prediction": {
@@ -351,8 +349,7 @@ if __name__ == "__main__":
         print(f"⚠️ 状态变化: {result['state_change']}")
 
     if result.get("source"):
-        print(f"\n博主溯源: {result['source']['blogger_date']}")
-        print(f"  \"{result['source']['blogger_quote']}\"")
+        print(f"\n规则: {result['source']['rule']}")
     print(f"\n阈值演进:")
     for t in THRESHOLD_EVOLUTION:
         print(f"  {t['date']} [{t['stage']}] {t['threshold']}")

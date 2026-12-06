@@ -21,8 +21,19 @@ else:
 # ─────────────────────────── 妙想API封装 ───────────────────────────
 
 API_BASE = "https://mkapi2.dfcfs.com/finskillshub/api/claw"
-APIKEY   = os.environ.get("MX_APIKEY", "mkt_HeEVfE9lWxYWMJpYsdLfU4-rWvXyKj5xU0mvS0giDOA")
-MX_HEADERS = {"Content-Type": "application/json", "apikey": APIKEY}
+# API Key 只能来自环境变量，不得写入代码（项目安全规则）。
+# 未配置时 mx_query 会明确报错，由调用方降级到中证官网自算。
+APIKEY = os.environ.get("MX_APIKEY", "").strip()
+
+
+def _mx_headers() -> dict:
+    """构造妙想请求头；未配置 API Key 时抛出明确错误。"""
+    if not APIKEY:
+        raise RuntimeError(
+            "未配置 MX_APIKEY 环境变量，妙想 API 不可用；"
+            "请设置后重试，或使用中证官网自算 KDJ"
+        )
+    return {"Content-Type": "application/json", "apikey": APIKEY}
 
 
 def mx_query(question: str, timeout: int = 30) -> list:
@@ -44,7 +55,7 @@ def mx_query(question: str, timeout: int = 30) -> list:
     }
 
     try:
-        resp = requests.post(API_BASE, headers=MX_HEADERS, json=payload, timeout=timeout)
+        resp = requests.post(API_BASE, headers=_mx_headers(), json=payload, timeout=timeout)
         data = resp.json()
 
         status = data.get("status", "")

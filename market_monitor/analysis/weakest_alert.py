@@ -24,8 +24,8 @@ def fetch_concept_snapshot() -> List[Dict]:
     """获取概念板块当日快照（复用 lone_survivor 的数据源）。
 
     取数下沉到 data_access.market.sector_spot；噪声过滤属业务规则，保留在此。
-    注意：data_access.market.sector.fetch_all_sector_data 返回 dict 且语义不同，
-    故本函数改名为 fetch_concept_snapshot 以避免同名混淆。
+    注意：原 data_access.market.sector（同花顺概念板块）已于 2026-12-06 删除，
+    因其接口不稳定且无生产调用方；本函数统一走东财板块快照。
     """
     from data_access.market.sector_spot import fetch_board_change_snapshot
     from market_monitor.analysis.lone_survivor import _is_concept_noise

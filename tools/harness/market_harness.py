@@ -114,10 +114,6 @@ class FetchFundamentalDataStep(Step):
     def execute(self, context: ExecutionContext) -> Dict[str, Any]:
         """采集基本面数据"""
         from data_access.market import fundamental as fundamental_mod
-        from data_access.market.pmi_interpretation import fetch_pmi_with_interpretation
-        from data_access.market.cpi_ppi_interpretation import fetch_cpi_ppi_with_interpretation
-        from data_access.market.gdp_interpretation import fetch_gdp_with_interpretation
-        from data_access.market.income_interpretation import fetch_income_with_interpretation
 
         context.info("采集基本面数据...")
 
@@ -135,21 +131,15 @@ class FetchFundamentalDataStep(Step):
         # 2.4 M2/国债
         liq_result = fundamental_mod.fetch_macro_liquidity()
 
-        # 2.5 官方解读
-        pmi_interp = fetch_pmi_with_interpretation()
-        cpi_ppi_interp = fetch_cpi_ppi_with_interpretation()
-        gdp_interp = fetch_gdp_with_interpretation()
-        income_interp = fetch_income_with_interpretation()
+        # 官方解读已从数据层移除：原统计局网页抓取全部 404 且 CSV 存在
+        # 导航文本污染，改为 .codebuddy/skills/macro-interpretation 技能
+        # 按需获取，不落库、不参与信号计算。
 
         data = {
             "gdp": gdp_result,
             "disposable_income": di_result,
             "supply_demand": sd_result,
             "liquidity": liq_result,
-            "pmi_interpretation": pmi_interp if "error" not in pmi_interp else None,
-            "cpi_ppi_interpretation": cpi_ppi_interp if "error" not in cpi_ppi_interp else None,
-            "gdp_interpretation": gdp_interp if "error" not in gdp_interp else None,
-            "income_interpretation": income_interp if "error" not in income_interp else None,
         }
 
         context.set(self.data_key, data)

@@ -44,7 +44,7 @@ def _read_gdp_csv() -> dict:
                 "p3_pct_yoy_delta": _safe_float(row.get("p3_pct_yoy_delta")),
                 "source":           row.get("source", ""),
             }
-    return {"data": result, "error": None}
+    return result
 
 def _write_gdp_csv(records: dict) -> None:
     """将 {period: row_dict} 写入 GDP CSV，按 period 升序。"""

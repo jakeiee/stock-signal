@@ -2,7 +2,6 @@ import json
 import unittest
 from pathlib import Path
 
-from market_monitor import blogger_backtest
 from market_monitor.analysis import position_manager as allocation_manager
 from signals import snapshot_evaluator
 from signals.l3 import position_manager as signal_position_manager
@@ -26,7 +25,6 @@ class ProjectPathTest(unittest.TestCase):
         outputs = PROJECT_ROOT / "outputs"
 
         self.assertEqual(snapshot_evaluator._OUTPUTS_DIR, outputs)
-        self.assertEqual(blogger_backtest.OUTPUTS_DIR, outputs)
         self.assertFalse((PROJECT_ROOT / "data" / "backtest_results.json").exists())
         self.assertFalse((PROJECT_ROOT / "data" / "opt_weights.json").exists())
 

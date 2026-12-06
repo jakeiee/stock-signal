@@ -55,31 +55,31 @@ SELLOFF_TYPES = {
         "label": "情绪利空",
         "action": "逆向买入（低吸窗口）",
         "confidence": "高——可用其他资产证伪",
-        "blogger_example": "6/23 美银加息论调→美债未跌→逆向加仓金属",
+        "example": "6/23 美银加息论调→美债未跌→逆向加仓金属",
     },
     "LOGICAL": {
         "label": "逻辑利空",
         "action": "谨慎——区分个案还是趋势后决定",
         "confidence": "中——有实质产业依据",
-        "blogger_example": "6/29 存储芯片需求减弱→个案非趋势→震荡但不改方向",
+        "example": "6/29 存储芯片需求减弱→个案非趋势→震荡但不改方向",
     },
     "LIQUIDITY_CRISIS": {
         "label": "流动性冲击",
         "action": "高度警惕——减仓观望",
         "confidence": "高——多资产同时抛售",
-        "blogger_example": "股+债+金三杀→系统性风险信号",
+        "example": "股+债+金三杀→系统性风险信号",
     },
     "SAFE_HAVEN": {
         "label": "典型避险",
         "action": "正常轮动——持有核心仓位",
         "confidence": "中——黄金涨=正常避险",
-        "blogger_example": "股市跌+黄金涨=资金换仓而非恐慌出逃",
+        "example": "股市跌+黄金涨=资金换仓而非恐慌出逃",
     },
     "NO_SIGNAL": {
         "label": "无明确信号",
         "action": "维持现有仓位",
         "confidence": "低——跌幅不够或数据不足",
-        "blogger_example": "—",
+        "example": "—",
     },
 }
 
@@ -240,7 +240,7 @@ def classify_selloff(
         "label": info["label"],
         "action": info["action"],
         "confidence": info["confidence"],
-        "blogger_example": info["blogger_example"],
+        "example": info["example"],
         "scenario": scenario,
         "reasons": reasons,
         "data_summary": {
@@ -303,9 +303,8 @@ def impossible_trinity_check(
         "violations": violations,
         "violation_count": len(violations),
         "source": {
-            "blogger_rule": "不可能三角证伪法",
-            "blogger_date": "2026-06-23",
-            "blogger_quote": "三层交叉验证：政治约束+资产轮动+债券定价",
+            "rule": "不可能三角证伪法",
+            "method": "三层交叉验证：政治约束+资产轮动+债券定价",
         },
     }
 
@@ -315,7 +314,7 @@ def impossible_trinity_check(
 # ═════════════════════════════════════════════════════════════════════════════
 
 def generate_ai_verification_prompt(
-    blogger_claim: str,
+    claim: str,
     market_drop: float,
     bond_data: Dict,
     gold_data: Dict,
@@ -325,13 +324,13 @@ def generate_ai_verification_prompt(
     """
     生成 AI 交叉验证提示词（供外部 LLM 调用）。
 
-    将博主的宏观判断 + 实际数据打包成 LLM 可理解的格式，
+    将待验证的宏观判断 + 实际数据打包成 LLM 可理解的格式，
     由 AI 输出 CONFIRMED / QUESTIONED / INSUFFICIENT。
     """
-    prompt = f"""你是一个宏观数据验证助手。请根据以下数据判断博主判断是否有支撑。
+    prompt = f"""你是一个宏观数据验证助手。请根据以下数据判断待验证判断是否有支撑。
 
-## 博主判断
-{blogger_claim}
+## 待验证判断
+{claim}
 
 ## 实际数据
 - A股大盘跌幅：{market_drop:+.2f}%
@@ -406,10 +405,8 @@ class EmotionalLogicDetector:
             "bond_available": bond_data.get("available", False),
             "gold_available": gold_data.get("available", False),
             "source": {
-                "blogger_rule": "情绪利空 vs 逻辑利空",
-                "blogger_date": "2026-06-29",
-                "blogger_quote": "用美债验证'错误交易'——债券是最诚实的定价工具",
-                "blogger_file": "养心解盘_6月29日收盘点评_深度总结",
+                "rule": "情绪利空 vs 逻辑利空",
+                "method": "用美债验证'错误交易'——债券是最诚实的定价工具",
             },
             "prediction": {
                 "statement": f"当前卖压={selloff['label']} → {selloff['action']}",
@@ -427,7 +424,7 @@ class EmotionalLogicDetector:
 
     def verify_with_ai(
         self,
-        blogger_claim: str,
+        claim: str,
         market_drop: float,
     ) -> Dict[str, Any]:
         """
@@ -439,7 +436,7 @@ class EmotionalLogicDetector:
         gold_data = fetch_gold_data()
 
         prompt = generate_ai_verification_prompt(
-            blogger_claim=blogger_claim,
+            claim=claim,
             market_drop=market_drop,
             bond_data=bond_data,
             gold_data=gold_data,
@@ -489,10 +486,10 @@ if __name__ == "__main__":
         if key != "NO_SIGNAL":
             print(f"\n场景: {key}")
             print(f"  {info['label']} → {info['action']}")
-            print(f"  案例: {info['blogger_example']}")
+            print(f"  示例: {info['example']}")
 
     # 测试2：不可能三角证伪
-    print(f"\n=== 不可能三角证伪法（博主6/23） ===")
+    print(f"\n=== 不可能三角证伪法 ===")
     trinity = impossible_trinity_check(
         narrative="美联储加息三次",
         political_constraint=False,  # 白宫受不了
@@ -503,4 +500,4 @@ if __name__ == "__main__":
     print(f"判定: {trinity['verdict']}")
     for v in trinity['violations']:
         print(f"  {v}")
-    print(f"\n  \"{trinity['source']['blogger_quote']}\"")
+    print(f"\n  方法: {trinity['source']['method']}")

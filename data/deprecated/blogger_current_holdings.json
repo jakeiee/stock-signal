@@ -1,0 +1,96 @@
+{
+  "as_of": "2026-07-19",
+  "data_date": "2026-07-17",
+  "our_signal_position": 49.0,
+  "blogger_stance": "中性偏多",
+  "blogger_stance_position": 70.0,
+  "blogger_original_pct": 0.6,
+  "long_term_set_backtest": [
+    "工业金属",
+    "科技",
+    "黄金贵金属"
+  ],
+  "long_term_latest_article": [
+    "科技",
+    "工业金属"
+  ],
+  "allocations": {
+    "main_backtest_our49": {
+      "工业金属": {
+        "weight": 16.3,
+        "etf": [
+          "有色金属(申万)/560860(工业有色ETF)"
+        ]
+      },
+      "科技": {
+        "weight": 16.3,
+        "etf": [
+          "562500(机器人ETF)",
+          "513310(中韩半导体ETF)"
+        ]
+      },
+      "黄金贵金属": {
+        "weight": 16.3,
+        "etf": [
+          "518880(黄金ETF)"
+        ]
+      }
+    },
+    "backtest_blogger": {
+      "工业金属": {
+        "weight": 23.3,
+        "etf": [
+          "有色金属(申万)/560860(工业有色ETF)"
+        ]
+      },
+      "科技": {
+        "weight": 23.3,
+        "etf": [
+          "562500(机器人ETF)",
+          "513310(中韩半导体ETF)"
+        ]
+      },
+      "黄金贵金属": {
+        "weight": 23.3,
+        "etf": [
+          "518880(黄金ETF)"
+        ]
+      }
+    },
+    "latest_our49": {
+      "工业金属": {
+        "weight": 24.5,
+        "etf": [
+          "有色金属(申万)/560860(工业有色ETF)"
+        ]
+      },
+      "科技": {
+        "weight": 24.5,
+        "etf": [
+          "562500(机器人ETF)",
+          "513310(中韩半导体ETF)"
+        ]
+      }
+    },
+    "latest_blogger": {
+      "工业金属": {
+        "weight": 35.0,
+        "etf": [
+          "有色金属(申万)/560860(工业有色ETF)"
+        ]
+      },
+      "科技": {
+        "weight": 35.0,
+        "etf": [
+          "562500(机器人ETF)",
+          "513310(中韩半导体ETF)"
+        ]
+      }
+    }
+  },
+  "excluded_favored_but_not_longterm": [
+    "医药",
+    "证券保险",
+    "商业航天"
+  ]
+}

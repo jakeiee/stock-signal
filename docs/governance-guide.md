@@ -12,6 +12,8 @@
 
 项目结构以 `.codebuddy/rules/04-PROJECT-ARCHITECTURE.md` 为准，数据接入要求以 `.codebuddy/rules/02-DATA-SOURCES.md` 为准。
 
+数据源的登记、调度、检查与维护流程（含新增/调整/删除数据源的完整步骤、运行机制、置信度分级与常见陷阱）见 `docs/data-source-governance.md`。数据源元数据以 `data_access/source_registry.py` 为权威来源。
+
 ## 模块编排
 
 `tools/harness` 提供步骤化执行框架：

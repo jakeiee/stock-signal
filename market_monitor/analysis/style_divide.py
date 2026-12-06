@@ -376,10 +376,7 @@ class StyleDivideTracker:
             "real_style_switch": switch_check,
             "five_stages": FIVE_STAGES,
             "source": {
-                "blogger_rule": "划江而治",
-                "blogger_date": "2026-06-29",
-                "blogger_quote": "两类资金不同源→不再联动→盘面划江而治",
-                "blogger_file": "养心解盘_6月29日收盘点评_深度总结",
+                "rule": "划江而治",
             },
             "prediction": {
                 "statement": f"风格状态={style_info['label']}，{style_info['desc']}",

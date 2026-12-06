@@ -242,19 +242,12 @@ def _replay_one(sid: str, inp: dict) -> Dict[str, Any]:
             if df is None or len(df) < 60:
                 return _na()
             df = _ensure_cols(df)
-            # 核心逻辑完好门控：优先博主判断（按 as_of 日期抽取），无数据则退 None(PENDING)
+            # 核心逻辑完好门控：仅来自人工 config。
+            # 博主时间线已于 2026-12-06 删除（主观观点标注，置信度不足），
+            # 历史重放不再注入博主判断，core_logic 恒为 None(PENDING)。
             core_logic = None
             core_source = "config"
             core_evidence = ""
-            try:
-                from market_monitor.blogger_logic import sector_logic_intact
-                bl, ev = sector_logic_intact("有色金属", inp.get("date"))
-                if bl is not None:
-                    core_logic = bl
-                    core_source = "blogger"
-                    core_evidence = ev
-            except Exception:
-                pass
             st = detect_golden_pit(df, core_logic_intact=core_logic)
             st["core_logic_intact"] = core_logic
             st["core_logic_source"] = core_source

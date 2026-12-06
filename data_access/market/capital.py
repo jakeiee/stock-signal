@@ -319,18 +319,21 @@ def fetch_turnover() -> Dict[str, Any]:
 
 
 def fetch_northbound() -> Dict[str, Any]:
-    """获取北向资金净流入。支持CSV缓存降级。"""
-    # 1. 优先调用API
+    """获取北向资金净流入。
+
+    状态说明（2026-12-06 核查）：东方财富 kamt.rtmin 接口已停止返回数据
+    （实测返回 {"rc":102,"data":null}），与交易所自 2024-08 起不再实时披露
+    沪深港通资金流向一致。该指标视为永久不可用，不再降级读取陈旧缓存，
+    避免把数月前的历史值当作当前资金面信号。
+    """
+    url = "https://push2.eastmoney.com/api/qt/kamt.rtmin/get"
+    headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://www.eastmoney.com/"}
+
     try:
-        url = "https://push2.eastmoney.com/api/qt/kamt.rtmin/get"
-        headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://www.eastmoney.com/"}
-
         resp = requests.get(url, headers=headers, timeout=10)
-        data = resp.json()
-
-        mkt = data.get("data", {})
+        mkt = (resp.json() or {}).get("data") or {}
         if not mkt:
-            raise ValueError("北向资金接口无数据")
+            raise ValueError("北向资金接口无数据（交易所已停止实时披露）")
 
         result = {
             "net_inflow":      mkt.get("northMktCapFlowNet", 0) or 0,
@@ -340,7 +343,6 @@ def fetch_northbound() -> Dict[str, Any]:
             "source":          "api",
         }
 
-        # 保存到CSV缓存
         _append_csv("northbound.csv", {
             "date":          result["date"],
             "net_inflow":    result["net_inflow"],
@@ -355,21 +357,9 @@ def fetch_northbound() -> Dict[str, Any]:
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
     except Exception as e:
-        # 2. API失败，降级读取CSV缓存
-        df_cache = _load_csv("northbound.csv")
-        if df_cache.empty:
-            return {"data": None, "error": f"API失败: {e}，无缓存数据", "updated_at": ""}
-
-        latest = df_cache.iloc[-1]
         return {
-            "data": {
-                "net_inflow":      float(latest["net_inflow"]),
-                "net_inflow_sh":   float(latest.get("net_inflow_sh", 0)),
-                "net_inflow_sz":   float(latest.get("net_inflow_sz", 0)),
-                "date":            latest["date"],
-                "source":          "csv_cache",
-            },
-            "error": f"降级读取缓存（API: {e}）",
+            "data": None,
+            "error": f"北向资金不可用：{e}",
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
 

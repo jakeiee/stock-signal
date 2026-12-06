@@ -1,0 +1,120 @@
+name: 数据源健康检查
+
+on:
+  schedule:
+    # 交易日收盘后北京时间 18:20（UTC 10:20），周一至周五
+    - cron: '20 10 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      strict:
+        description: '严格模式：数据过期也视为失败'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  healthcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置Python环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+          cache-dependency-path: requirements/runtime.txt
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/runtime.txt
+
+      - name: 注册表静态校验（不联网）
+        run: |
+          python -c "
+          from data_access.source_registry import summary, validate
+          print(summary())
+          problems = validate()
+          if problems:
+              raise SystemExit('注册表一致性问题:\n' + '\n'.join(problems))
+          print('注册表校验通过')
+          "
+
+      - name: 运行期可用性探测
+        id: probe
+        continue-on-error: true
+        run: |
+          python -m tools.source_healthcheck --json > healthcheck.json || echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          python -m tools.source_healthcheck || true
+
+      - name: 汇总结果
+        id: summary
+        env:
+          # 布尔输入仅用于布尔比较，不拼接进命令，避免注入风险
+          STRICT_STALE: ${{ inputs.strict && 'true' || 'false' }}
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          from data_access.source_registry import stale_sources
+
+          results = json.load(open('healthcheck.json', encoding='utf-8'))
+          ok = [r for r in results if r.get('ok') is True]
+          failed = [r for r in results if r.get('ok') is False]
+          unexpected = [r for r in failed if not r.get('known_unavailable')]
+          inconsistent = [r for r in results if not r.get('consistent')]
+          unprobed = [r for r in results if not r.get('probed')]
+          stale = stale_sources()
+
+          lines = []
+          lines.append(f"## 数据源健康检查")
+          lines.append("")
+          lines.append(f"- 可用指标: {len(ok)}")
+          lines.append(f"- 不可用指标: {len(failed)}（其中意外失败 {len(unexpected)}）")
+          lines.append(f"- 与注册表不一致: {len(inconsistent)}")
+          lines.append(f"- 未实现探测: {len(unprobed)}")
+          lines.append(f"- 人工数据过期: {len(stale)}")
+          lines.append("")
+
+          if unexpected:
+              lines.append("### ⚠️ 意外失败（需修复）")
+              for r in unexpected:
+                  lines.append(f"- `{r['metric']}`: {r.get('detail')}")
+              lines.append("")
+          if inconsistent:
+              lines.append("### ⚠️ 与注册表状态不一致（需更新注册表）")
+              for r in inconsistent:
+                  lines.append(f"- `{r['metric']}`: 注册表可用={r.get('expected_usable')} "
+                               f"实测={r.get('ok')}")
+              lines.append("")
+          if stale:
+              lines.append("### ⚠️ 人工数据过期（需补录）")
+              for s in stale:
+                  lines.append(f"- `{s.key}`: {s.staleness_label()}")
+              lines.append("")
+          known = [r for r in failed if r.get('known_unavailable')]
+          if known:
+              lines.append("### 已知无源（预期内）")
+              for r in known:
+                  lines.append(f"- `{r['metric']}`")
+              lines.append("")
+
+          summary = "\n".join(lines)
+          print(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              f.write(summary + "\n")
+
+          # 退出码：意外失败或状态不一致 → 失败
+          if unexpected or inconsistent:
+              print("\n存在需人工处理的问题，标记为失败")
+              sys.exit(1)
+          if stale and os.environ.get('STRICT_STALE') == 'true':
+              print("\n严格模式：人工数据过期，标记为失败")
+              sys.exit(1)
+          print("\n健康检查通过（已知无源与数据过期已登记）")
+          PY

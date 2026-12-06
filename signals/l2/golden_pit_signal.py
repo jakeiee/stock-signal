@@ -44,20 +44,13 @@ class GoldenPitSignal(Signal):
                 "data_unavailable": True,
                 **meta,
             }
-        # 核心逻辑完好门控：优先用博主判断（从原文/时间线抽取），失败退人工 config
+        # 核心逻辑完好门控：仅来自人工 config。
+        # 博主时间线已于 2026-12-06 删除：其为主观观点标注，置信度不足以
+        # 驱动信号门控；删除后该信号退化为「待确认(PENDING)」，需人工判断。
         sector = self.config.get("sector", "有色金属")
         core_logic = self.config.get("core_logic_intact", None)
         core_source = "config"
         core_evidence = ""
-        try:
-            from market_monitor.blogger_logic import sector_logic_intact
-            bl, ev = sector_logic_intact(sector, data.get("data_date"))
-            if bl is not None:
-                core_logic = bl
-                core_source = "blogger"
-                core_evidence = ev
-        except Exception:
-            pass  # 任何异常都退人工 config
         result = detect_golden_pit(df, core_logic)
         result.update(meta)
         result["core_logic_intact"] = core_logic

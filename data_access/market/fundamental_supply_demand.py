@@ -44,7 +44,7 @@ def _read_sd_csv() -> dict:
                 "pmi_svc":        _safe_float(row.get("pmi_svc")),
                 "source":         row.get("source", ""),
             }
-    return {"data": result, "error": None}
+    return result
 
 def _write_sd_csv(records: dict) -> None:
     """将 {period: row_dict} 写入供需关系 CSV，按 period 升序。"""

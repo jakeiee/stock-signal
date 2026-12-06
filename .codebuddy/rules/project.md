@@ -288,17 +288,55 @@ python3 -m market_monitor --feishu        # 带飞书推送
 
 ### 当前数据源清单（勿随意增加）
 
+> **权威来源已迁移**：完整数据源清单、状态、生效时间、覆盖范围与优先级
+> 以 `data_access/source_registry.py` 为准。本表仅保留摘要，
+> 新增或变更数据源必须先更新注册表，再同步此处。
+>
+> 核查方式：
+> ```bash
+> PYTHONPATH=. .venv/bin/python -c "
+> from data_access.source_registry import summary, validate
+> print(summary()); print('问题:', validate())"
+> ```
+
 | 模块 | 数据项 | 主数据源 | 备用数据源 |
 |:-----|:-------|:---------|:-----------|
-| dividend_monitor | 指数估值 | Wind APP | 妙想API |
+| dividend_monitor | 指数估值 | Wind APP 手动录制 | 妙想API |
 | dividend_monitor | 无风险利率 | 东财实时 | 东财历史/保底1.70% |
 | dividend_monitor | KDJ指标 | 中证官网自算 | 妙想API |
-| market_monitor | 全市场PE/PB | 万得Wind API | CSV缓存 |
-| market_monitor | ETF行情 | xalpha | 无 |
+| market_monitor | 全市场PE/PB | 万得全A CSV（手动） | 无 |
+| market_monitor | ETF行情 | xalpha | 东财历史 |
+| market_monitor | 官方解读 | 已移除，改用 macro-interpretation 技能 | — |
+
+### 数据源状态管理（2026-12-06 新增）
+
+数据源必须登记在 `data_access/source_registry.py`，每个源需标注：
+
+- `status`：active / degraded / deprecated / blocked / manual / archived
+- `priority`：1 主源，2/3 备用；每个指标不超过 3 个源
+- `verified_at`：最近一次实测可用性的日期，状态变更必须同步更新
+- `scope`：覆盖的市场、字段与频率限制
+- `note`：失效原因、使用限制或置信度说明
+
+取数链路统一由 `data_access/source_scheduler.py` 的 `resolve()` 调度，
+按注册表优先级自动降级，不再在各模块手写 try/except 降级链。
+
+已确认无源的指标登记在 `UNAVAILABLE_METRICS`，取数入口必须明确返回
+error，不得用陈旧缓存冒充正常数据。
+
+### 置信度要求
+
+- 结构化数值源（行情、估值、宏观）可参与信号计算与回测；
+- 主观观点标注（如博主时间线）仅限方法论溯源与门控，不得用于数值信号
+  或回测收益归因；
+- 非结构化文本解读（统计局解读、文章）不进入数据层，改用 skill 按需获取。
 
 ### 禁止事项
 
 - ❌ 不经调研直接接入新数据源
-- ❌ 同一数据超过 2 个数据源
+- ❌ 同一数据超过 3 个数据源
 - ❌ 忽略数据源失效的根因排查
 - ❌ 未获用户确认自行决定数据源
+- ❌ 在注册表之外新增数据源
+- ❌ 状态变更后不更新 `verified_at`
+- ❌ 把非结构化文本解读当作数据源接入数据层

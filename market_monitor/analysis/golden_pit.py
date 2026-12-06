@@ -391,18 +391,6 @@ def detect_golden_pit(
         verdict_message = "⏳ 技术超卖，等待你确认核心逻辑是否完好"
         is_golden_pit = False
 
-    # 博主案例摘要
-    blogger_case = {
-        "sector": "有色金属（2026/06/10 → 2026/07/03）",
-        "timeline": [
-            "6/10 宏观利空=错误定价，提出黄金坑理论",
-            "6/23 美银加息谣言→不可能三角证伪",
-            "6/25 无论PCE怎么走，已过度悲观定价",
-            "7/3 非农不及预期→反转确认 ✅",
-        ],
-        "key_lesson": "黄金坑要件：技术超卖 + 逻辑未破 + 情绪冰点，三者缺一不可",
-    }
-
     return {
         "date": datetime.now().strftime("%Y-%m-%d"),
         "oversold_score": total_score,
@@ -416,13 +404,6 @@ def detect_golden_pit(
             "consecutive_drops": consecutive_result,
             "panic_volume": volume_result,
             "near_low": low_result,
-        },
-        "blogger_case": blogger_case,
-        "source": {
-            "blogger_rule": "黄金坑理论",
-            "blogger_date": "2026-06-10",
-            "blogger_quote": "宏观利空非基本面恶化→价格下跌属错误定价→利空消散后回归均值",
-            "blogger_file": "养心解盘_6月10日收盘点评_深度总结",
         },
         "prediction": {
             "statement": verdict_message,
@@ -569,10 +550,3 @@ if __name__ == "__main__":
             print(f"    → {data['reason']}")
 
     print(f"\n建议: {result['suggestion']}")
-
-    if result.get("blogger_case"):
-        case = result["blogger_case"]
-        print(f"\n📖 博主案例: {case['sector']}")
-        for t in case["timeline"]:
-            print(f"  {t}")
-        print(f"\n核心教训: {case['key_lesson']}")

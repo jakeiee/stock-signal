@@ -128,11 +128,17 @@ def main() -> None:
 
     # ── Step 0: 无风险利率 ────────────────────────────────────────────────────
     print("→ 获取10年期国债收益率(CN10Y)...", end=" ", flush=True)
-    risk_free_rate, rf_date = bond.fetch()
-    if rf_date == "fallback":
-        print(f"✗ 获取失败，使用保底值 {risk_free_rate}%")
-    else:
+    try:
+        risk_free_rate, rf_date = bond.fetch()
         print(f"✓ {risk_free_rate:.4f}%（{rf_date}）")
+    except Exception as e:
+        # 全部数据源失败：不再用保底值冒充真实观测。
+        # 风险溢价依赖无风险利率，缺失时估值判断不可靠，明确中止。
+        print(f"✗ 获取失败：{e}")
+        raise SystemExit(
+            "无风险利率不可用，无法计算风险溢价，估值判断已中止。"
+            "请检查网络或数据源后重试。"
+        )
 
     # ── Step 1: 估值数据 ──────────────────────────────────────────────────────
     print("\n[1/3] 获取估值数据...")

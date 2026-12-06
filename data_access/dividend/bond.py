@@ -1,9 +1,14 @@
 """
 10年期国债收益率数据源。
 
-数据源：
-  优先：东方财富 push2 实时行情接口
-  备用：东方财富 push2his 历史K线
+数据源（按优先级）：
+  1. 东方财富 push2 实时行情接口
+  2. 东方财富 push2his 历史K线
+  3. AkShare bond_zh_us_rate（实测可用）
+
+2026-12-06 变更：原实现全部失败时返回硬编码保底值 1.70%，违反项目
+「经验默认值必须标注为假设，不能冒充真实观测」规则。现改为抛出明确错误，
+由调用方决定中止或降级。
 """
 
 import json
@@ -63,4 +68,20 @@ def fetch() -> Tuple[float, str]:
     except Exception:
         pass
 
-    return BOND_FALLBACK, "fallback"
+    # ── 备用：AkShare 中美国债收益率（实测可用） ──
+    try:
+        import akshare as ak
+        df = ak.bond_zh_us_rate()
+        if df is not None and not df.empty and "中国国债收益率10年" in df.columns:
+            series = df[["日期", "中国国债收益率10年"]].dropna()
+            if not series.empty:
+                row = series.iloc[-1]
+                return float(row["中国国债收益率10年"]), str(row["日期"])[:10]
+    except Exception:
+        pass
+
+    # 全部数据源失败：抛出明确错误，不再用经验默认值冒充真实观测。
+    # 调用方（dividend_monitor）需显式处理无风险利率不可用的情况。
+    raise RuntimeError(
+        "10 年期国债收益率不可用：东财 push2/push2his 与 AkShare 均失败"
+    )

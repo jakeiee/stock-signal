@@ -321,59 +321,15 @@ def main() -> None:
     else:
         print(f"✗  {liq_result.get('error', '获取失败')}")
 
-    # 获取 PMI 官方解读（融合数据）
-    print("        PMI官方解读  ⬇ 自动获取（国家统计局）...", end=" ", flush=True)
-    from data_access.market.pmi_interpretation import fetch_pmi_with_interpretation
-    pmi_interp_result = fetch_pmi_with_interpretation()
-    if "error" not in pmi_interp_result:
-        interp_period = pmi_interp_result.get("period", "?")
-        interp_author = pmi_interp_result.get("interpretation", {}).get("author", "")
-        print(f"✓  [{interp_period}] 解读人：{interp_author}")
-    else:
-        print(f"✗  {pmi_interp_result.get('error', '获取失败')}")
-
-    # 获取 CPI/PPI 官方解读（融合数据）
-    print("        CPI/PPI解读   ⬇ 自动获取（国家统计局）...", end=" ", flush=True)
-    from data_access.market.cpi_ppi_interpretation import fetch_cpi_ppi_with_interpretation
-    cpi_ppi_interp_result = fetch_cpi_ppi_with_interpretation()
-    if "error" not in cpi_ppi_interp_result:
-        interp_period = cpi_ppi_interp_result.get("period", "?")
-        interp_summary = cpi_ppi_interp_result.get("interpretation", {}).get("summary", "")[:30] if cpi_ppi_interp_result.get("interpretation") else ""
-        print(f"✓  [{interp_period}] {interp_summary}...")
-    else:
-        print(f"✗  {cpi_ppi_interp_result.get('error', '获取失败')}")
-
-    # 获取 GDP 官方解读（季度数据）
-    print("        GDP解读      ⬇ 自动获取（国家统计局）...", end=" ", flush=True)
-    from data_access.market.gdp_interpretation import fetch_gdp_with_interpretation
-    gdp_interp_result = fetch_gdp_with_interpretation()
-    if "error" not in gdp_interp_result:
-        interp_period = gdp_interp_result.get("period", "?")
-        interp_summary = gdp_interp_result.get("interpretation", {}).get("summary", "")[:30] if gdp_interp_result.get("interpretation") else ""
-        print(f"✓  [{interp_period}] {interp_summary}...")
-    else:
-        print(f"✗  {gdp_interp_result.get('error', '获取失败')}")
-
-    # 获取人均收入官方解读（季度数据）
-    print("        收入解读     ⬇ 自动获取（国家统计局）...", end=" ", flush=True)
-    from data_access.market.income_interpretation import fetch_income_with_interpretation
-    income_interp_result = fetch_income_with_interpretation()
-    if "error" not in income_interp_result:
-        interp_period = income_interp_result.get("period", "?")
-        interp_summary = income_interp_result.get("interpretation", {}).get("summary", "")[:30] if income_interp_result.get("interpretation") else ""
-        print(f"✓  [{interp_period}] {interp_summary}...")
-    else:
-        print(f"✗  {income_interp_result.get('error', '获取失败')}")
+    # 官方解读已从数据层移除：原统计局网页抓取全部 404，且 CSV 存在
+    # 导航文本污染。改为 .codebuddy/skills/macro-interpretation 技能按需获取，
+    # 不落库、不参与信号计算。
 
     fundamental_data = {
         "gdp":               gdp_result,
         "disposable_income": di_result,
         "supply_demand":     sd_result,
         "liquidity":         liq_result,
-        "pmi_interpretation": pmi_interp_result if "error" not in pmi_interp_result else None,
-        "cpi_ppi_interpretation": cpi_ppi_interp_result if "error" not in cpi_ppi_interp_result else None,
-        "gdp_interpretation": gdp_interp_result if "error" not in gdp_interp_result else None,
-        "income_interpretation": income_interp_result if "error" not in income_interp_result else None,
     }
 
     # ── Step 3: 政策面 ────────────────────────────────────────────────────────

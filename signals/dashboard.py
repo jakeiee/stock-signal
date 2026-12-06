@@ -18,8 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from signals.registry import registry
 import signals  # noqa: F401 — triggers auto-registration
 
-# 博主板块 → 持仓 ETF 配置视图（防御式，缺失不影响主报告）
-from market_monitor.blogger_config_view import current_config_view, format_view  # noqa: E402
+# 博主板块配置视图已于 2026-12-06 移除（blogger_config_view.py 已删除）。
 
 _OUTPUT_FILE = os.path.join(
     os.path.dirname(__file__), "..", "data", "dashboard_latest.json"
@@ -117,18 +116,11 @@ def build_dashboard(l2: dict, l3: dict) -> dict:
             "validity_note": pos.value.get("validity_note", ""),
         }
 
-    # 博主板块 → 持仓 ETF 配置视图（防御式）
-    try:
-        blogger_view = current_config_view()
-    except Exception:
-        blogger_view = None
-
     return {
         "timestamp": datetime.now().isoformat(),
         "overall": overall,
         "position": _val(pos, "position_pct", "N/A") if pos else "N/A",
         "position_meta": position_meta,
-        "blogger_config_view": blogger_view,
         "signals": {
             "volume": _brief(vol), "golden_pit": _brief(pit),
             "style": _brief(style), "emotion": _brief(emo),
@@ -252,11 +244,6 @@ def print_report(dashboard: dict):
     for name, f in d.get("data_freshness", {}).items():
         frows.append([name, str(f.get("source", "—")), str(f.get("data_date", "—"))])
     print(format_table(["信号", "源", "数据日期"], frows, [22, 16, 14]))
-
-    # 博主板块 → 持仓 ETF 配置视图
-    print(f"\n{'─'*60}")
-    print("  🗺️ 博主板块 → 持仓 ETF 配置视图")
-    print(format_view(d.get("blogger_config_view")))
 
     # Alerts
     if d["alerts"]:
