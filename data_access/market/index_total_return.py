@@ -18,6 +18,22 @@ class IndexHistoryResult:
     from_cache: bool
     stale_cache: bool
 
+    def to_result(self):
+        """转换为数据层统一契约 DataResult。"""
+        from data_access.contracts import DataResult
+
+        return DataResult.ok(
+            {"df": self.frame},
+            source=self.source,
+            fetched_at=self.fetched_at,
+            from_cache=self.from_cache,
+            stale_cache=self.stale_cache,
+            is_stale=self.stale_cache,
+            data_date=str(pd.to_datetime(self.frame["date"].iloc[-1]).date())
+            if len(self.frame)
+            else None,
+        )
+
 
 def _safe_code(code: str) -> str:
     value = re.sub(r"[^0-9A-Za-z_.-]", "_", code)
