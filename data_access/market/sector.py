@@ -17,8 +17,6 @@ import time
 from datetime import datetime, timedelta
 from typing import List, Dict
 
-_DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
-
 
 def _retry_akshare(func, max_retries: int = 2, delay: float = 1.0, *args, **kwargs):
     """带重试机制的 AkShare 调用封装"""

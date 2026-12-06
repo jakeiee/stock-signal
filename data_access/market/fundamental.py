@@ -101,7 +101,9 @@ _EM_HEADERS = {
 }
 
 # ── CSV 缓存路径 ──────────────────────────────────────────────────────────
-_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
+from data_access.paths import DATA_DIR
+
+_DATA_DIR = str(DATA_DIR)
 
 _GDP_CSV_PATH = os.path.join(_DATA_DIR, "gdp.csv")
 _GDP_CSV_FIELDS = [

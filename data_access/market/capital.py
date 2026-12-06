@@ -18,8 +18,10 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 
 
-# CSV缓存路径
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+# CSV缓存路径统一由 data_access.paths 解析
+from data_access.paths import DATA_DIR as _DATA_DIR_PATH, ensure_parent
+
+DATA_DIR = str(_DATA_DIR_PATH)
 
 
 def _csv_path(name: str) -> str:
@@ -47,6 +49,7 @@ def _load_csv(name: str, date_col: str = "date") -> pd.DataFrame:
 def _append_csv(name: str, row: Dict, key_col: str = "date") -> None:
     """追加一行数据到CSV，避免重复"""
     path = _csv_path(name)
+    ensure_parent(path)
     df_new = pd.DataFrame([row])
     if os.path.exists(path):
         df_existing = pd.read_csv(path)

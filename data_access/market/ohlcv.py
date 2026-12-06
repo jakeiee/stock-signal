@@ -1,8 +1,7 @@
 """统一 OHLCV provider：个股、场内 ETF 与 xalpha 指数。
 
 背景：etf_history.PublicEtfHistory 与 index_total_return.XalphaIndexHistory
-只保留 date/close 两列，无法满足知行趋势线与 KDJ 对 OHLC+volume 的需求；
-index_analysis.fetch_index_history 又不识别 ZZ/GZ/HK/YH 等 xalpha 前缀码。
+只保留 date/close 两列，无法满足知行趋势线与 KDJ 对 OHLC+volume 的需求。
 本模块提供全字段 OHLCV，并统一来源与时效元数据。
 
 返回约定：

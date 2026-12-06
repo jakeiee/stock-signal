@@ -9,7 +9,9 @@ import os
 from datetime import datetime
 from typing import Dict, Any, Optional
 
-_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
+from data_access.paths import DATA_DIR
+
+_DATA_DIR = str(DATA_DIR)
 _GDP_INTERP_CSV = os.path.join(_DATA_DIR, "gdp_interpretation.csv")
 
 

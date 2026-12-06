@@ -99,7 +99,7 @@ print("\n" + "=" * 80)
 print("💹 活跃市值信号（A股专用）")
 print("=" * 80)
 
-csv_path = "market_monitor/data/znz_active_cap.csv"
+csv_path = "data/znz_active_cap.csv"
 if os.path.exists(csv_path):
     import pandas as pd
     df = pd.read_csv(csv_path)

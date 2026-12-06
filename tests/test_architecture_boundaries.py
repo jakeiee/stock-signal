@@ -12,6 +12,7 @@ LEGACY_MODULES = {
     "market_monitor.backtest_data",
     "signals.backtest_engine",
     "signals.backtest",
+    "protected_data_sources",
 }
 
 MARKET_DATA_CLIENTS = ("akshare", "xalpha", "tushare", "baostock", "WindPy")
@@ -50,6 +51,7 @@ class ArchitectureBoundaryTest(unittest.TestCase):
         self.assertFalse((ROOT / "market_monitor" / "backtest_data.py").exists())
         self.assertFalse((ROOT / "signals" / "backtest.py").exists())
         self.assertFalse((ROOT / "signals" / "backtest_engine.py").exists())
+        self.assertFalse((ROOT / "protected_data_sources").exists())
 
     def test_python_imports_do_not_reference_legacy_modules(self):
         violations = []

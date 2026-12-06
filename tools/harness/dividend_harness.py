@@ -170,8 +170,8 @@ class LiquidityAnalysisStep(Step):
         from pathlib import Path
 
         try:
-            # 读取成交额数据
-            liquidity_path = PROJECT_ROOT / "market_monitor" / "data" / "liquidity.csv"
+            # 读取成交额数据（数据层 CSV 已统一到仓库 data/）
+            liquidity_path = PROJECT_ROOT / "data" / "liquidity.csv"
 
             if liquidity_path.exists():
                 df = pd.read_csv(liquidity_path)

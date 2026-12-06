@@ -214,14 +214,14 @@ def get_market_turnover(days: int = 30) -> Dict[str, Any]:
     这是成交量分水岭信号的「正统」数据源：博主说的「3.5万亿成交」就是全市场成交额，
     与 STATE_DEFINITIONS 里的「万亿」原话口径完全一致。返回时间序列可算 MA20 / 量比。
 
-    复用项目已接入的 protected_data_sources.capital._csindex_ohlcv，不重复造轮子。
+    复用项目已接入的 data_access.market.capital._csindex_ohlcv，不重复造轮子。
 
     Returns:
         {df, source, data_date, is_stale, error}
         df columns: date, turnover(亿元), ma20_turnover, volume_ratio
     """
     try:
-        from protected_data_sources.capital import _csindex_ohlcv
+        from data_access.market.capital import _csindex_ohlcv
         df = _csindex_ohlcv("000985", days=days + 20)
     except Exception as e:
         return {
