@@ -39,7 +39,7 @@ class FetchBondYieldStep(Step):
 
         try:
             # 优先从 Wind APP 估值缓存获取
-            cache_path = PROJECT_ROOT / "dividend_monitor" / "valuation_cache.json"
+            cache_path = PROJECT_ROOT / "cache_data" / "valuation_cache.json"
             if cache_path.exists():
                 with open(cache_path, 'r', encoding='utf-8') as f:
                     cache = json.load(f)

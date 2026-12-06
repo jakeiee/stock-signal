@@ -49,7 +49,7 @@ class DividendModule(BaseModule):
         """健康检查"""
         try:
             from pathlib import Path
-            cache_path = PROJECT_ROOT / "dividend_monitor" / "valuation_cache.json"
+            cache_path = PROJECT_ROOT / "cache_data" / "valuation_cache.json"
             return cache_path.exists()
         except Exception:
             return False

@@ -29,7 +29,7 @@ INDEXES = [
 ]
 
 # ============ 缓存配置 ============
-VAL_CACHE_FILE = "dividend_monitor/valuation_cache.json"
+VAL_CACHE_FILE = "cache_data/valuation_cache.json"
 
 # ============ 其他配置 ============
 BOND_FALLBACK = 1.70  # 无法获取实时数据时的保底无风险利率(%)

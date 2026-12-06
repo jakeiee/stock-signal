@@ -17,7 +17,7 @@
         THIRD_SAME             - 第三产业同比（%）
 
       注意：接口数据为"累计口径"（前N季度之和），非单季度值。
-      CSV 缓存：market_monitor/data/gdp.csv，字段见 _GDP_CSV_FIELDS。
+      CSV 缓存：data/gdp.csv，字段见 _GDP_CSV_FIELDS。
 
   二、人均可支配收入增速
       接口待补充，当前返回占位错误。
@@ -43,7 +43,7 @@
           NMAKE_INDEX       - 非制造业 PMI
           NMAKE_SAME        - 非制造业 PMI 同比变化（pp）
 
-      CSV 缓存：market_monitor/data/supply_demand.csv，字段见 _SD_CSV_FIELDS。
+      CSV 缓存：data/supply_demand.csv，字段见 _SD_CSV_FIELDS。
 
   四、宏观流动性（M2 / 10年国债收益率 / 社融）
       数据来源：
@@ -64,7 +64,7 @@
         社融：东方财富接口未公开（code=9501），暂时从 M2 接口中提取并标注为待补充。
           待后续找到人民银行官网可用接口后接入社融存量同比增速。
 
-      CSV 缓存：market_monitor/data/liquidity.csv，字段见 _LIQ_CSV_FIELDS。
+      CSV 缓存：data/liquidity.csv，字段见 _LIQ_CSV_FIELDS。
 
 接口设计原则：
   - 失败时返回 {"error": str}，不抛异常

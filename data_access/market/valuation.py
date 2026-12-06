@@ -2,7 +2,7 @@
 基本面数据源：全市场 PE/PB/股息率 及其历史百分位。
 
 数据来源：
-  - 万得全A（除金融石油石化）：market_monitor/data/wind_a_ex_fin_oil_pe.csv（Wind APP 手动记录）
+  - 万得全A（除金融石油石化）：data/wind_a_ex_fin_oil_pe.csv（Wind APP 手动记录）
   - 其他指数：Wind APP 手动记录数据（wind_app_recorded_data/*.json）
 
 返回格式统一为 {"data": ..., "error": str|None, "updated_at": str}。
@@ -95,7 +95,7 @@ def fetch_market_valuation() -> Dict[str, Any]:
     获取全市场估值数据。
 
     数据来源：
-    - 万得全A（除金融石油石化）：market_monitor/data/wind_a_ex_fin_oil_pe.csv（Wind APP 手动记录）
+    - 万得全A（除金融石油石化）：data/wind_a_ex_fin_oil_pe.csv（Wind APP 手动记录）
 
     Returns:
         {
