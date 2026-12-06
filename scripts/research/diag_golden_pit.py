@@ -2,7 +2,7 @@
 """诊断 golden_pit 在回测样本中的真实表现：触发频率、各类判定的未来收益、当前权重贡献。"""
 import os, sys, json
 import numpy as np, pandas as pd
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from data_access.signal_history import BacktestData, _RESOURCE_NAMES
 from market_monitor.analysis.golden_pit import detect_golden_pit
 
@@ -63,6 +63,6 @@ for v in ("GOLDEN_PIT", "PENDING_CONFIRMATION", "VALUE_TRAP"):
     arr_r = np.array([r[2] for r in rows if not np.isnan(r[2])])
     print(f"  {v:22s} n={len(rows):3d}  全A 5d={arr_a.mean():+.2f}%  资源 5d={arr_r.mean():+.2f}%")
 
-opt = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "signal_weights.json")))
+opt = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config", "signal_weights.json")))
 print(f"\n当前最优权重 golden_pit = {opt.get('golden_pit')}")
 print("→ 即便 IC 最高(0.098)、方向胜率最高(71.9%)，walk-forward 优化器给它的权重为 0，对实盘组合零贡献。")

@@ -64,8 +64,8 @@ BUY_SCORE_THRESHOLD = 40
 MAX_ANALYZE_COUNT = 50
 
 # ── ETF 跟踪指数 → xalpha 指数代码映射（从统一模块导入）───────────────────────
-from market_monitor.data.etf_index_mapping import INDEX_NAME_TO_XACODE as ETF_INDEX_TO_XACODE
-from market_monitor.data.etf_index_mapping import is_unsupported_index
+from market_monitor.etf_index_mapping import INDEX_NAME_TO_XACODE as ETF_INDEX_TO_XACODE
+from market_monitor.etf_index_mapping import is_unsupported_index
 
 # 止损规则（复用 PositionManager 默认规则）
 # 亏损5% → 预警观察

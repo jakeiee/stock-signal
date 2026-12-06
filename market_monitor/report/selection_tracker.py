@@ -13,7 +13,7 @@
 """
 
 from typing import Dict, List, Optional
-from market_monitor.data.portfolio_db import get_db, PortfolioDB
+from market_monitor.portfolio_db import get_db, PortfolioDB
 
 
 class SelectionTracker:
@@ -45,7 +45,7 @@ class SelectionTracker:
 
         from data_access.market.etf_history import PublicFundTotalValue
         from data_access.market.ohlcv import fetch_index_ohlcv
-        from market_monitor.data.etf_index_mapping import lookup_by_etf_code
+        from market_monitor.etf_index_mapping import lookup_by_etf_code
 
         mapping = lookup_by_etf_code(code)
         if mapping and mapping.get("xa_code"):

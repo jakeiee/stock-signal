@@ -2,7 +2,7 @@ import csv
 import unittest
 from pathlib import Path
 
-from market_monitor.data.etf_index_mapping import get_market, lookup_by_etf_code
+from market_monitor.etf_index_mapping import get_market, lookup_by_etf_code
 
 
 EXPECTED = {

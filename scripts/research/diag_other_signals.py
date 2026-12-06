@@ -2,7 +2,7 @@
 """非 golden_pit 信号回测体检：用 LIVE tilt 映射重放全样本，按 tilt 符号分桶看未来5日收益。"""
 import os, sys, json
 import numpy as np, pandas as pd
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from data_access.signal_history import BacktestData
 from signals.replay import replay_signals, SIGNAL_IDS
 
@@ -39,7 +39,7 @@ for d in dates:
         else:
             res[sid]["tilt_zero"].append(fwd5)
 
-opt = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "signal_weights.json")))
+opt = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config", "signal_weights.json")))
 
 print(f"{'signal':18s} {'avail%':>7s} {'fired%':>7s} {'w':>7s} | {'pos5d':>8s} {'neg5d':>8s} {'edge':>8s} {'dir?':>6s}")
 print("-"*78)

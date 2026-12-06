@@ -5,7 +5,7 @@ ETF → 跟踪指数 → xalpha 代码 统一映射模块。
 中各自维护的映射表。
 
 使用示例：
-    from market_monitor.data.etf_index_mapping import lookup_by_index_name, lookup_by_etf_code
+    from market_monitor.etf_index_mapping import lookup_by_index_name, lookup_by_etf_code
     
     xa_code = lookup_by_index_name("创业板50")           # → "SZ399673"
     info = lookup_by_etf_code("513180")                  # → {"xa_code": "HKHSTECH", ...}

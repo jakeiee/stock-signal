@@ -104,7 +104,7 @@ def upload_image_to_feishu(image_path: str) -> Optional[str]:
 
 if __name__ == "__main__":
     # 测试
-    test_img = os.path.join(os.path.dirname(__file__), "..", "data", "global_valuation_2026-03-27.png")
+    test_img = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "outputs", "global_valuation_2026-03-27.png")
     if os.path.exists(test_img):
         url = upload_image_to_feishu(test_img)
         print(f"图片URL: {url}")

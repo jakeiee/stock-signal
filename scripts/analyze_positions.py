@@ -13,7 +13,7 @@ from market_monitor.analysis.position_manager import (
 )
 from data_access.market import valuation as val_module
 from market_monitor.analysis.zhixing import analyze_stock
-from market_monitor.data.etf_index_mapping import get_market, lookup_by_etf_code
+from market_monitor.etf_index_mapping import get_market, lookup_by_etf_code
 
 # 读取持仓
 with open("data/positions.json", "r") as f:

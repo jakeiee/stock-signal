@@ -60,7 +60,7 @@
 
     --macro
         生成 HTML 格式的宏观交易分析报告并保存到本地
-        文件保存位置：market_monitor/data/macro_report_YYYY-MM-DD.html
+        文件保存位置：outputs/macro_report_YYYY-MM-DD.html
 """
 
 import sys

@@ -7,7 +7,7 @@ SQLite 历史数据库 —— 持仓快照、选股推荐、信号历史 持久�
     3. signal_history — 每只ETF的信号时间序列
 
 使用示例：
-    from market_monitor.data.portfolio_db import PortfolioDB
+    from market_monitor.portfolio_db import PortfolioDB
     
     db = PortfolioDB()
     db.save_snapshot("2026-06-28", results)
@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any
 
 # 数据库文件路径
-DB_PATH = os.path.join(os.path.dirname(__file__), "portfolio_history.db")
+DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "portfolio_history.db")
 
 
 class PortfolioDB:

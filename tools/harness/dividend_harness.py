@@ -327,7 +327,7 @@ def create_dividend_harness() -> Harness:
 
     harness.add_step(
         MarkdownReportStep(
-            output_path=str(PROJECT_ROOT / "dividend_report.md"),
+            output_path=str(PROJECT_ROOT / "outputs" / "dividend_report.md"),
             title="股息指数监控报告",
         )
     )

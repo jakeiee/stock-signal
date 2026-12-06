@@ -61,4 +61,4 @@ golden_pit 在 `opt_weights.json` 中权重 = 0：稠密 walk-forward 优化器�
 - ✅ 与回测框架一致：live 合成与 walk-forward 使用同一 `GOLDEN_PIT_OVERLAY`，OOS 不含未来函数（verdict 由 as_of 当日历史+博主逻辑判定）。
 - ⚠️ 仍属稀有机会：年触发约 2% 交易日，对组合年化夏普是"锦上添花"而非主驱动；主驱动仍是 volume_pivot + emotional_logic。
 - ⚠️ 保底加成幅度（+0.6/+0.3/−0.5）为方法论经验值，非回测优化得出；如需更激进/保守可改 `GOLDEN_PIT_OVERLAY`。
-- 相关文件：`docs/research/golden_pit_backtest_review.md`（回测现状复盘）、`scripts/diag_golden_pit.py`（触发频率诊断）、`tests/test_gp_overlay.py`（单测）。
+- 相关文件：`docs/research/golden_pit_backtest_review.md`（回测现状复盘）、`scripts/research/diag_golden_pit.py`（触发频率诊断）、`tests/test_gp_overlay.py`（单测）。

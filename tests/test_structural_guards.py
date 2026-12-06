@@ -26,11 +26,8 @@ PRODUCTION_PACKAGES = (
 
 BUSINESS_PATH_TOKENS = ("market_monitor", "dividend_monitor")
 
-# data 目录中历史遗留的 Python 业务代码（待迁移，禁止新增）
-DATA_DIR_PY_ALLOWLIST = {
-    "market_monitor/data/etf_index_mapping.py",
-    "market_monitor/data/portfolio_db.py",
-}
+# data 目录中历史遗留的 Python 业务代码（已全部迁出，禁止新增）
+DATA_DIR_PY_ALLOWLIST: set = set()
 
 DATA_DIRS = ("data", "market_monitor/data", "dividend_monitor/data")
 

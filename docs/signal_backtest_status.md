@@ -1,7 +1,7 @@
 # 信号回测状态与设计依据（L4 层）
 
 > 本文档固定 stock-signal 量化信号的回测体检结论，作为 **L4 层（组合/权重合成）** 的设计依据。
-> 最后更新：2026-07-19。数据来源：`outputs/backtest_results.json`、`config/signal_weights.json`、体检脚本 `scripts/diag_other_signals.py`、`scripts/tune_oil_tilt.py`。
+> 最后更新：2026-07-19。数据来源：`outputs/backtest_results.json`、`config/signal_weights.json`、体检脚本 `scripts/research/diag_other_signals.py`、`scripts/tune_oil_tilt.py`。
 >
 > 当前实现位置：历史数据层为 `data_access/signal_history.py`，Walk-forward 引擎为 `backtesting/signals/engine.py`；`signals/snapshot_evaluator.py` 仅登记当前快照。
 
@@ -91,7 +91,7 @@
 - **tilt 幅度旋钮**：`replay.py::OIL_TILT_MULT`（当前 3.0，用户定稿）是唯一面向回测调优的幅度常数；其余信号 tilt 幅度为方法论固定值，不随回测变化。
 - **再调优流程**：
   1. 改 `OIL_TILT_MULT` 或信号映射 → 2. `python scripts/tune_oil_tilt.py`（自动网格+选优+保存）→ 3. 同步更新本文件"信号全景表"与"变更记录"。
-- **方向性体检流程**：`python scripts/diag_other_signals.py`（重放全样本，按 tilt 分桶验证方向正确性）。新增/修改信号映射后必须重跑，确认无新增反向信号。
+- **方向性体检流程**：`python scripts/research/diag_other_signals.py`（重放全样本，按 tilt 分桶验证方向正确性）。新增/修改信号映射后必须重跑，确认无新增反向信号。
 - **门控语义**（已固化）：emotional_logic、crash_diagnosis 仅在**下跌日**（market_drop>0）输出非零倾斜，上涨日强制 tilt=0（不逆向下注）。
 - **数据不可用**：信号 `available=False` → tilt=0、conf=0，不参与合成（异常不静默，由 dashboard 标注）。korea_conduit 仅 53.8% 可用（kospi 2022-12 起）。
 

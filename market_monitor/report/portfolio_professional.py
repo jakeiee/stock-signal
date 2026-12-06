@@ -60,7 +60,7 @@ from data_access.market.hk_tech_valuation import fetch_hk_tech_valuation
 from data_access.market.shiller_api import fetch_us_cape_valuation
 
 # 统一ETF映射（从唯一数据源导入）
-from market_monitor.data.etf_index_mapping import (
+from market_monitor.etf_index_mapping import (
     lookup_by_etf_code as _lookup_etf, is_unsupported_index,
 )
 
@@ -635,7 +635,7 @@ class ProfessionalETFReportGenerator:
         try:
             from data_access.market.etf_selector import get_selection_etfs
             from market_monitor.analysis.zhixing import fetch_index_history_xalpha, get_trend_status, comprehensive_score
-            from market_monitor.data.etf_index_mapping import lookup_by_index_name
+            from market_monitor.etf_index_mapping import lookup_by_index_name
             
             # ── Phase 1: 东方财富API初筛 ──────────────────────────────────
             result1 = get_selection_etfs(scale_min=5000)
@@ -808,7 +808,7 @@ class ProfessionalETFReportGenerator:
     def _generate_history_section(self) -> str:
         """生成历史对比章节（本周vs上周信号变化）。"""
         try:
-            from market_monitor.data.portfolio_db import get_db
+            from market_monitor.portfolio_db import get_db
             db = get_db()
             changes = db.get_signal_changes(self.report_date)
             
@@ -1347,7 +1347,7 @@ class ProfessionalETFReportGenerator:
 
         # 异步保存快照到 SQLite（不阻塞报告生成）
         try:
-            from market_monitor.data.portfolio_db import get_db
+            from market_monitor.portfolio_db import get_db
             db = get_db()
             db.save_snapshot(self.report_date, self.results)
         except Exception:
