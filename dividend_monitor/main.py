@@ -15,6 +15,10 @@
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # 处理导入：支持直接执行和模块执行两种方式
 if __package__:
@@ -83,6 +87,14 @@ def _fetch_market_turnover() -> dict:
 
 def main() -> None:
     send_to_feishu = "--feishu" in sys.argv
+    if "--check" in sys.argv:
+        if not INDEXES:
+            raise RuntimeError("未配置红利指数")
+        if not (PROJECT_ROOT / "dividend_monitor" / "data_sources").is_dir():
+            raise RuntimeError("缺少 dividend_monitor/data_sources")
+        print("dividend_monitor check passed")
+        return
+
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     
     # ── 初始化自我改进跟踪器 ────────────────────────────────────────────────

@@ -5,10 +5,7 @@
 import os
 
 # ============ 飞书配置 ============
-FEISHU_WEBHOOK = os.getenv(
-    "FEISHU_WEBHOOK",
-    "https://open.feishu.cn/open-apis/bot/v2/hook/46b97530-d458-401a-8678-82da01b3d3ca"
-)
+FEISHU_WEBHOOK = os.getenv("FEISHU_WEBHOOK", "").strip()
 
 INDEXES = [
     {

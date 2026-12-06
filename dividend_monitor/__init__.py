@@ -3,8 +3,12 @@ dividend_monitor 包初始化
 自动注册 DividendModule 到 ModuleRegistry
 """
 
+from pathlib import Path
 from tools.harness.module_interface import BaseModule, ModuleMetadata, Step
 from typing import List, Dict, Any
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 class DividendModule(BaseModule):
@@ -27,29 +31,9 @@ class DividendModule(BaseModule):
 
     def get_steps(self) -> List[Step]:
         """获取模块步骤列表"""
-        from tools.harness.dividend_harness import (
-            FetchBondYieldStep, FetchXalphaDataStep, ValuationDataStep,
-            KDJSignalStep, LiquidityAnalysisStep, PositionRecommendationStep,
-            MarkdownReportStep
-        )
-        from tools.harness.step import StepConfig
+        from tools.harness.dividend_harness import create_dividend_harness
 
-        return [
-            FetchBondYieldStep(StepConfig(metadata={"data_key": "bond_yield"})),
-            FetchXalphaDataStep(
-                index_code="HKHSTECH",
-                data_key="price_data",
-                config=StepConfig(metadata={"description": "获取恒生科技指数数据"})
-            ),
-            ValuationDataStep(StepConfig(metadata={"data_key": "valuation_data"})),
-            KDJSignalStep(StepConfig(metadata={"output_key": "kdj_signal"})),
-            LiquidityAnalysisStep(StepConfig(metadata={"output_key": "liquidity_signal"})),
-            PositionRecommendationStep(StepConfig(metadata={"output_key": "position_recommendation"})),
-            MarkdownReportStep(
-                output_path="/Users/liuyi/WorkBuddy/stock-signal/dividend_report.md",
-                title="股息指数监控报告",
-            ),
-        ]
+        return create_dividend_harness().steps
 
     def validate_config(self) -> bool:
         """验证模块配置"""
@@ -65,7 +49,7 @@ class DividendModule(BaseModule):
         """健康检查"""
         try:
             from pathlib import Path
-            cache_path = Path("/Users/liuyi/WorkBuddy/stock-signal/dividend_monitor/valuation_cache.json")
+            cache_path = PROJECT_ROOT / "dividend_monitor" / "valuation_cache.json"
             return cache_path.exists()
         except Exception:
             return False

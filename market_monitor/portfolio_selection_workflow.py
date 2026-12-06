@@ -22,13 +22,14 @@ import random
 import sys
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 
-# 添加项目根目录到路径
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 # ── 核心模块导入 ────────────────────────────────────────────────────────────────
 
@@ -864,9 +865,22 @@ def main():
     parser.add_argument("--score", type=int, default=BUY_SCORE_THRESHOLD, help=f"买入评分阈值，默认{BUY_SCORE_THRESHOLD}")
     parser.add_argument("--max", type=int, default=MAX_ANALYZE_COUNT, help=f"最多分析ETF数量，默认{MAX_ANALYZE_COUNT}")
     parser.add_argument("--track", default="", help="跟踪标的筛选（可选）")
-    
+    parser.add_argument("--check", action="store_true", help="仅检查依赖和本地配置")
+
     args = parser.parse_args()
-    
+
+    if args.check:
+        required = (
+            PROJECT_ROOT / "config" / "position_config.json",
+            PROJECT_ROOT / "config" / "signal_weights.json",
+            PROJECT_ROOT / "market_monitor" / "data" / "etf_index_mapping.csv",
+        )
+        missing = [str(path.relative_to(PROJECT_ROOT)) for path in required if not path.exists()]
+        if missing:
+            raise RuntimeError(f"缺少运行文件: {', '.join(missing)}")
+        print("portfolio_selection check passed")
+        return
+
     # 解析ETF类型
     etf_types = None
     if args.types:

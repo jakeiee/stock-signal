@@ -22,7 +22,7 @@ def initialize(search_paths: t.Optional[t.List[t.Any]] = None) -> None:
     自动发现并注册所有模块。
 
     Args:
-        search_paths: 搜索路径列表，默认为['dividend_monitor', 'market_monitor', 'portfolio']
+        search_paths: 搜索路径列表，默认为['dividend_monitor', 'market_monitor']
     """
     print("🔧 初始化 Harness 框架...")
 

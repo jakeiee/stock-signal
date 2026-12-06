@@ -105,7 +105,7 @@ class ModuleRegistry:
         自动发现模块
         
         Args:
-            search_paths: 搜索路径列表，默认为['dividend_monitor', 'market_monitor', 'portfolio']
+            search_paths: 搜索路径列表，默认为['dividend_monitor', 'market_monitor']
         """
         if search_paths is None:
             # 默认搜索路径（项目根目录）
@@ -113,7 +113,6 @@ class ModuleRegistry:
             search_paths = [
                 project_root / 'dividend_monitor',
                 project_root / 'market_monitor',
-                project_root / 'portfolio'
             ]
 
         print("开始自动发现模块...")

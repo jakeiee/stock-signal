@@ -16,8 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Any
 
-# 添加项目根目录到路径
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from market_monitor.main import main as monitor_main
 from market_monitor.report.feishu import build_cards
@@ -282,7 +282,7 @@ def main():
             print(f"{'='*60}")
             generator = DailyDocGenerator(scheme=scheme)
             generator.save_markdown(
-                output_path=Path(f"/Users/liuyi/WorkBuddy/stock-signal/market_monitor/report/temp_daily_{scheme}.md")
+                output_path=PROJECT_ROOT / "market_monitor" / "report" / f"temp_daily_{scheme}.md"
             )
     else:
         # 生成单个方案

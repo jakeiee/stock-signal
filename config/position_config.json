@@ -1,0 +1,206 @@
+{
+  "_comment": "仓位管理系统配置文件 - Position Manager Configuration",
+  "_description": "基于估值和趋势的仓位配置规则，可根据个人风险偏好调整",
+
+  "market_configs": {
+    "a_stock": {
+      "name": "A股（万得全A除金融石油石化）",
+      "max_allocation": 0.40,
+      "valuation_metric": "wind_a_ex_fin_oil_pe_percentile",
+      "low_threshold": 0.30,
+      "high_threshold": 0.70,
+      "description": "基于万得全A（除金融、石油石化）指数 PE历史分位",
+      "active_market_cap_signal": "neutral",
+      "active_market_cap_csv_path": "market_monitor/data/znz_active_cap.csv",
+      "active_market_cap_coefficients": {
+        "bullish": {"coefficient": 1.4, "description": "多头区间（大市值主导，流动性好）"},
+        "neutral": {"coefficient": 1.0, "description": "中性区间"},
+        "bearish": {"coefficient": 0.6, "description": "空头区间（小市值主导）"}
+      }
+    },
+    "hk_stock": {
+      "name": "港股（恒生科技）",
+      "max_allocation": 0.30,
+      "valuation_metric": "hst_tech_pe_percentile",
+      "low_threshold": 0.30,
+      "high_threshold": 0.70,
+      "description": "基于恒生科技指数 PE历史分位"
+    },
+    "us_stock": {
+      "name": "美股（标普500）",
+      "max_allocation": 0.25,
+      "valuation_metric": "cape",
+      "low_threshold": 20.0,
+      "high_threshold": 30.0,
+      "description": "基于席勒CAPE指标"
+    }
+  },
+
+  "style_configs": {
+    "high_elasticity": {
+      "name": "高弹性（科技/成长）",
+      "max_allocation": 0.40,
+      "volatility_level": "high",
+      "description": "科技、互联网、创新药、机器人等高增长赛道",
+      "example_etfs": ["513180", "159202", "159217", "562500", "159869"]
+    },
+    "high_dividend": {
+      "name": "高分红（价值/红利）",
+      "max_allocation": 0.30,
+      "volatility_level": "low",
+      "description": "红利ETF、金融、公用事业等稳健分红标的",
+      "example_etfs": ["510880", "512170", "159905"]
+    },
+    "balanced": {
+      "name": "均衡配置（宽基）",
+      "max_allocation": 0.50,
+      "volatility_level": "medium",
+      "description": "沪深300、标普500、恒生指数等宽基指数",
+      "example_etfs": ["510300", "513500", "159920"]
+    }
+  },
+
+  "valuation_coefficients": {
+    "extremely_low": {
+      "threshold_max": 20,
+      "coefficient": 1.5,
+      "action": "加仓"
+    },
+    "low": {
+      "threshold_min": 20,
+      "threshold_max": 40,
+      "coefficient": 1.2,
+      "action": "适度加仓"
+    },
+    "fair": {
+      "threshold_min": 40,
+      "threshold_max": 60,
+      "coefficient": 1.0,
+      "action": "保持不变"
+    },
+    "high": {
+      "threshold_min": 60,
+      "threshold_max": 80,
+      "coefficient": 0.7,
+      "action": "适度减仓"
+    },
+    "extremely_high": {
+      "threshold_min": 80,
+      "coefficient": 0.4,
+      "action": "大幅减仓"
+    }
+  },
+
+  "trend_coefficients": {
+    "bullish": {
+      "coefficient": 1.2,
+      "condition": "知行买入 / 知行持有"
+    },
+    "neutral": {
+      "coefficient": 1.0,
+      "condition": "知行观望"
+    },
+    "bearish": {
+      "coefficient": 0.7,
+      "condition": "知行卖出"
+    }
+  },
+
+  "stop_loss_rules": {
+    "watch": {
+      "loss_threshold": 0.05,
+      "action": "watch",
+      "description": "预警观察，检查基本面是否恶化"
+    },
+    "reduce": {
+      "loss_threshold": 0.10,
+      "action": "reduce",
+      "reduce_scale": 0.50,
+      "description": "减仓50%"
+    },
+    "force_quit": {
+      "loss_threshold": 0.15,
+      "action": "quit",
+      "description": "强制止损离场"
+    },
+    "full_exit": {
+      "loss_threshold": 0.20,
+      "action": "quit",
+      "description": "完全清仓，需复盘决策"
+    }
+  },
+
+  "portfolio_drawdown_rules": {
+    "daily_alert": {
+      "threshold": 0.03,
+      "action": "alert",
+      "description": "单日回撤>3%，预警检查持仓"
+    },
+    "weekly_reduce": {
+      "threshold": 0.05,
+      "action": "reduce",
+      "reduce_scale": 0.20,
+      "description": "周度回撤>5%，减仓20%"
+    },
+    "monthly_defense": {
+      "threshold": 0.08,
+      "action": "reduce",
+      "reduce_scale": 0.50,
+      "description": "月度回撤>8%，减仓50%进入防守"
+    },
+    "full_stop": {
+      "threshold": 0.15,
+      "action": "quit",
+      "description": "整体回撤>15%，止损离场复盘"
+    }
+  },
+
+  "dollar_cost_averaging": {
+    "loss_5pct": {
+      "loss_threshold": 0.05,
+      "add_scale": 0.20,
+      "description": "亏损5%时加仓20%"
+    },
+    "loss_10pct": {
+      "loss_threshold": 0.10,
+      "add_scale": 0.33,
+      "description": "亏损10%时加仓33%"
+    },
+    "loss_15pct": {
+      "loss_threshold": 0.15,
+      "add_scale": 0.50,
+      "description": "亏损15%时加仓50%"
+    },
+    "loss_20pct": {
+      "loss_threshold": 0.20,
+      "add_scale": 1.00,
+      "description": "亏损20%时翻倍补仓"
+    },
+    "loss_30pct": {
+      "loss_threshold": 0.30,
+      "add_scale": 1.50,
+      "description": "亏损30%时谨慎加仓150%（不超过总仓位10%）"
+    }
+  },
+
+  "risk_preferences": {
+    "conservative": {
+      "max_equity_ratio": 0.60,
+      "max_single_position": 0.10,
+      "min_cash_ratio": 0.30,
+      "description": "保守型：权益仓位不超过60%"
+    },
+    "moderate": {
+      "max_equity_ratio": 0.80,
+      "max_single_position": 0.15,
+      "min_cash_ratio": 0.20,
+      "description": "稳健型：权益仓位不超过80%"
+    },
+    "aggressive": {
+      "max_equity_ratio": 0.95,
+      "max_single_position": 0.20,
+      "min_cash_ratio": 0.05,
+      "description": "激进型：权益仓位可达95%"
+    }
+  }
+}

@@ -1,10 +1,7 @@
 name: 选股持仓分析报告
 
 on:
-  schedule:
-    # 工作日北京时间 16:00 (UTC 08:00) - 收盘后选股分析
-    - cron: '0 8 * * 1-5'
-  workflow_dispatch:             # 支持手动触发
+  workflow_dispatch:             # 仅手动触发，避免与16:00全链路重复推送
 
 jobs:
   selection:
@@ -24,14 +21,16 @@ jobs:
         uses: actions/checkout@v4
 
       - name: 配置Python环境
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.13'
+          cache: 'pip'
+          cache-dependency-path: requirements/runtime.txt
 
-      - name: 安装依赖（清华镜像源）
+      - name: 安装依赖
         run: |
-          pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
-          pip install xalpha pandas numpy requests tushare akshare
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/runtime.txt
 
       - name: 配置环境变量
         run: |

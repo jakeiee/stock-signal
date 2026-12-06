@@ -1,0 +1,15 @@
+{
+  "_note": "微信读书公众号订阅源。book_id = 'MP_WXS_' + base64_decode(__biz)。__biz 取自任意一篇该号文章的 mp.weixin.qq.com 链接参数。新增源：python3 scripts/weread_fetch.py --add '名称|__biz'",
+  "feeds": [
+    {
+      "name": "养心解盘",
+      "book_id": "MP_WXS_3946513344",
+      "enabled": true
+    },
+    {
+      "name": "葫芦军师",
+      "book_id": "MP_WXS_3235615385",
+      "enabled": true
+    }
+  ]
+}

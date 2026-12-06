@@ -24,14 +24,16 @@ jobs:
         uses: actions/checkout@v4
 
       - name: 配置Python环境
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.13'
+          cache: 'pip'
+          cache-dependency-path: requirements/runtime.txt
 
-      - name: 安装依赖（清华镜像源）
+      - name: 安装依赖
         run: |
-          pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
-          pip install xalpha pandas numpy requests tushare akshare
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/runtime.txt
 
       - name: 数据源可用性检查
         run: |
@@ -58,19 +60,12 @@ jobs:
           CODEBUDDY_API_KEY=${CODEBUDDY_API_KEY}
           EOF
           echo "环境变量文件已创建"
-          echo "CODEBUDDY_API_KEY 存在: $(if [ -n '$CODEBUDDY_API_KEY' ]; then echo 'yes'; else echo 'no'; fi)"
+          echo "CODEBUDDY_API_KEY 存在: $(if [ -n "$CODEBUDDY_API_KEY" ]; then echo 'yes'; else echo 'no'; fi)"
 
       - name: 执行持仓分析 + 选股推荐 + 飞书推送
         run: |
           echo "=== 全链路持仓分析 ==="
-          echo "FEISHU_APP_ID: $(if [ -n '$FEISHU_APP_ID' ]; then echo 'configured'; else echo 'NOT SET'; fi)"
-          echo "FEISHU_WEBHOOK: $(if [ -n '$FEISHU_WEBHOOK' ]; then echo 'configured'; else echo 'NOT SET'; fi)"
+          echo "FEISHU_APP_ID: $(if [ -n "$FEISHU_APP_ID" ]; then echo 'configured'; else echo 'NOT SET'; fi)"
+          echo "FEISHU_WEBHOOK: $(if [ -n "$FEISHU_WEBHOOK" ]; then echo 'configured'; else echo 'NOT SET'; fi)"
           # 执行完整报告生成（持仓分析 + 选股推荐 + 飞书文档 + 飞书卡片 + LLM解读）
           python -m market_monitor.report.portfolio_professional --feishu --selection --llm
-
-      - name: 上传报告
-        uses: actions/upload-artifact@v4
-        with:
-          name: portfolio-daily-${{ github.run_number }}
-          path: portfolio_report_*.md
-          retention-days: 30
