@@ -21,6 +21,7 @@ MIGRATED_MODULES = {
     "data_access.market.cross_asset",
     "data_access.market.realtime",
     "data_access.market.market_index",
+    "data_access.market.choice_valuation",
 }
 
 CACHE_RESULT_MODULES = {
