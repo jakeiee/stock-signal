@@ -469,6 +469,39 @@ SOURCES: Tuple[DataSource, ...] = (
                    "过期期间红利估值百分位仅反映 2026Q1 状态。",
     ),
     DataSource(
+        key="choice_terminal_export",
+        name="Choice 金融终端手动导出",
+        provider="Choice",
+        category="valuation",
+        status=SourceStatus.MANUAL,
+        metrics=("choice_index_valuation_history",),
+        priority=1,
+        scope="H00300.CSI 沪深300全收益（2005-04 起）、HSI.HI 恒生指数"
+              "（1991-01 起，PE/PB 自 2000-10 起）、HSTECH.HI 恒生科技"
+              "（2020-07 起）、NDX.GI 纳斯达克100（2011-04 起）的"
+              "日频 close/PE/PB/PS/PCF/风险溢价及 Choice 官方百分位",
+        module="data_access/market/choice_valuation.py",
+        verified_at="2026-12-06",
+        effective_from="2026-12-06",
+        data_as_of="2026-12-04",
+        max_age_days=30,
+        note="主源，人工从 Choice 导出 xlsx 到 data/choice_import/，无自动抓取。"
+             "收益口径：H00300.CSI 的 close 为全收益（含股息再投资），实测与 "
+             "000300 价格指数起点同为 932.40、比值自 1.000 单调升至 1.496、"
+             "21.7 年累计 6.015x vs 价格 4.183x、隐含股息 1.66pp/年；"
+             "HSI/HSTECH/NDX 为价格口径，不可与 H00300 直接比较收益。"
+             "官方百分位口径已实测确认为「基日以来（扩张窗口）」："
+             "扩张自算与官方差异 NDX 0.03pp、HSTECH 0.06pp、H00300 PE 0.17pp；"
+             "但 HSI 官方基日早于导出起点（导出首日 PE=174.58 为导出内最高值、"
+             "导出内排名 99.0%，官方仅给 71.60%），实测差异 +8.12pp。"
+             "扩张窗口在样本量小时极不稳定（H00300 前 100 样本偏差均值 29.41pp，"
+             "最近 500 样本仅 1.44pp）。官方百分位与本项目滚动窗口分位是"
+             "两套不同定义，仅原样透传，不得进入信号计算。",
+        stale_note="补录方式：从 Choice 导出「历史PE PB」xlsx 覆盖 "
+                   "data/choice_import/ 下同名文件，并更新本字段 data_as_of。"
+                   "过期期间该源的估值分位仅反映 data_as_of 时点状态。",
+    ),
+    DataSource(
         key="wind_index_api",
         name="Wind 指数官网估值 API",
         provider="Wind",
