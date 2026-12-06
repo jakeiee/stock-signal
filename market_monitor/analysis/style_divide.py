@@ -143,7 +143,7 @@ def fetch_index_returns(symbol: str, days: int = 60) -> pd.Series:
     Returns:
         Series of daily returns（index=datetime）
     """
-    from market_monitor.data_sources.market_index import get_index_daily, resolve_index_symbol
+    from data_access.market.market_index import get_index_daily, resolve_index_symbol
 
     resolved = resolve_index_symbol(symbol)
     try:

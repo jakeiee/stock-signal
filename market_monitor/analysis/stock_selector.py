@@ -19,7 +19,7 @@ ETF初筛 + 知行趋势线二次筛选的完整选股流程。
 from datetime import datetime
 from typing import Optional, List, Dict, Callable
 
-from ..data_sources.etf_selector import ETFFilter, get_kdj_oversold_etfs, fetch_etf_screening
+from data_access.market.etf_selector import ETFFilter, get_kdj_oversold_etfs, fetch_etf_screening
 from .zhixing import analyze_stock, analyze_stocks, calculate_zhixing
 
 

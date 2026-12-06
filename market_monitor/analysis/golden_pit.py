@@ -115,7 +115,7 @@ def fetch_sector_history(sector_name: str, days: int = 90) -> pd.DataFrame:
     Returns:
         DataFrame with columns: date, close, open, high, low, volume, change_pct
     """
-    from market_monitor.data_sources.market_index import get_sector_daily
+    from data_access.market.market_index import get_sector_daily
 
     try:
         res = get_sector_daily(sector_name, days=days)

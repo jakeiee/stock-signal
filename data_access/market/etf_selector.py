@@ -7,7 +7,7 @@ API来源：用户提供
 URL: https://np-tjxg-g.eastmoney.com/api/smart-tag/etf/v3/pw/search-code
 
 使用示例：
-    from market_monitor.data_sources.etf_selector import fetch_etf_screening, ETFFilter
+    from data_access.market.etf_selector import fetch_etf_screening, ETFFilter
     
     # 基础筛选
     result = fetch_etf_screening(

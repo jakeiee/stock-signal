@@ -23,7 +23,7 @@ CONFIG_DIR = PROJECT_ROOT / "config"
 
 warnings.filterwarnings("ignore")
 
-from market_monitor.backtest_data import BacktestData
+from data_access.signal_history import BacktestData
 from signals.replay import replay_signals
 
 # ----------------------------------------------------------------------------

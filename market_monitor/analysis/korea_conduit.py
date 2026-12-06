@@ -128,7 +128,7 @@ def fetch_kospi_data(days: int = 30, prefer_xalpha: bool = PREFER_XALPHA) -> pd.
 
 def fetch_semi_data(days: int = 30) -> pd.DataFrame:
     """获取 A 股半导体代理指数（科创50 sh000688）日线，经 L1 新浪源。"""
-    from market_monitor.data_sources.market_index import get_index_daily
+    from data_access.market.market_index import get_index_daily
     try:
         res = get_index_daily("sh000688", days=days + 10)
         df = res.get("df")

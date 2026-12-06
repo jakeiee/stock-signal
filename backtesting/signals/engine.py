@@ -26,9 +26,9 @@ from typing import Dict, Any, List
 warnings.filterwarnings("ignore")
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_PROJECT_ROOT = os.path.dirname(_HERE)
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(_HERE))
 sys.path.insert(0, _PROJECT_ROOT)
-from market_monitor.backtest_data import (
+from data_access.signal_history import (
     BacktestData, MAINLINE_NAMES, _TECH_NAMES, _RESOURCE_NAMES,
 )
 from signals.replay import replay_signals, SIGNAL_IDS, golden_pit_overlay

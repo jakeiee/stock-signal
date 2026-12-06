@@ -25,7 +25,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from market_monitor.backtest_data import BacktestData
+from data_access.signal_history import BacktestData
 
 HORIZON = 5
 START = "2022-12-22"   # 513310 上市日，保证全样本有数据

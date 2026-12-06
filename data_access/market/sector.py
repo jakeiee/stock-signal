@@ -6,7 +6,7 @@
   - AkShare 概念板块历史行情
 
 使用示例：
-    from market_monitor.data_sources.sector import fetch_all_sector_data
+    from data_access.market.sector import fetch_all_sector_data
 
     data = fetch_all_sector_data()
     print(f"概念板块: {len(data['concept_boards'])} 个")

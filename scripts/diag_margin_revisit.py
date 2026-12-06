@@ -18,7 +18,7 @@ import pandas as pd
 
 ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
-from market_monitor.backtest_data import BacktestData
+from data_access.signal_history import BacktestData
 
 HORIZON = 5
 START, END = "2019-01-01", "2026-07-31"

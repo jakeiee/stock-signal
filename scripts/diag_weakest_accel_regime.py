@@ -30,7 +30,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
 sys.path.insert(0, _ROOT)
 
-from market_monitor.backtest_data import BacktestData
+from data_access.signal_history import BacktestData
 from market_monitor.analysis.acceleration_risk import compute_acceleration_risk
 from market_monitor.analysis.weakest_alert import find_extreme_sectors
 from signals.replay import _ensure_cols, _map_acceleration, _map_weakest

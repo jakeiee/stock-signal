@@ -35,7 +35,7 @@ from market_monitor.analysis.crash_diagnosis import diagnose_crash
 from market_monitor.analysis.mainline_integrity import classify_mainline_integrity
 from market_monitor.analysis.oil_regime import classify_oil_regime
 from market_monitor.analysis.subrotation import recommend_subrotation
-from market_monitor.backtest_data import MAINLINE_NAMES, _TECH_NAMES, _RESOURCE_NAMES
+from data_access.signal_history import MAINLINE_NAMES, _TECH_NAMES, _RESOURCE_NAMES
 
 SIGNAL_IDS = [
     "volume_pivot", "golden_pit", "style_divide", "emotional_logic",
@@ -440,7 +440,7 @@ def replay_signals(date, bd) -> Dict[str, Dict[str, Any]]:
 
 
 if __name__ == "__main__":
-    from market_monitor.backtest_data import BacktestData
+    from data_access.signal_history import BacktestData
     bd = BacktestData()
     for dt in ["2024-03-15", "2026-07-10", "2020-03-23"]:  # 含新冠暴跌日
         print(f"\n=== {dt} ===")

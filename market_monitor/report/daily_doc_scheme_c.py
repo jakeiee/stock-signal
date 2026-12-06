@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Optional, Dict, Any
 
 # 导入数据采集模块
-from ..data_sources import capital, valuation, policy, global_mkt, fundamental as fundamental_mod
+from data_access.market import capital, valuation, policy, global_mkt, fundamental as fundamental_mod
 from ..analysis import signal as signal_mod
 from ..config import FEISHU_WEBHOOK
 

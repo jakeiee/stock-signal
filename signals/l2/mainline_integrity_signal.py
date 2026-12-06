@@ -6,7 +6,7 @@ L2 Signal: 双主线完整性（mainline_integrity）.
 """
 from signals.base import Signal
 from signals.registry import registry
-from market_monitor.backtest_data import (
+from data_access.signal_history import (
     BacktestData, MAINLINE_NAMES, _TECH_NAMES, _RESOURCE_NAMES,
 )
 

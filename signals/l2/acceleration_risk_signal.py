@@ -12,7 +12,7 @@ class AccelerationRiskSignal(Signal):
 
     def fetch_data(self):
         from market_monitor.analysis.acceleration_risk import fetch_index_data
-        from market_monitor.data_sources.market_index import get_index_daily, resolve_index_symbol
+        from data_access.market.market_index import get_index_daily, resolve_index_symbol
         # 成长/科技侧默认创业板指(sz399006)；申万电子 801080 经 L1 自动映射
         symbol = self.config.get("symbol", "sz399006")
         resolved = resolve_index_symbol(symbol)

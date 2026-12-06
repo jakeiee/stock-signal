@@ -1,4 +1,4 @@
-from market_monitor.backtest import CASH
+from backtesting.portfolio import CASH
 
 
 ASSETS = {

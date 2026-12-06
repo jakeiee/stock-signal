@@ -10,8 +10,8 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from market_monitor.backtest import PortfolioBacktestConfig, run_target_weight_backtest, serializable_result
-from market_monitor.backtest.conditional import (
+from backtesting.portfolio import PortfolioBacktestConfig, run_target_weight_backtest, serializable_result
+from backtesting.portfolio.conditional import (
     ConditionalAnalysisConfig,
     add_forward_outcomes,
     build_conditional_targets,
@@ -19,10 +19,10 @@ from market_monitor.backtest.conditional import (
     summarize_factor,
     summarize_regimes,
 )
-from market_monitor.backtest.splice import splice_total_return_history
-from market_monitor.data_sources.etf_history import PublicFundTotalValue
-from market_monitor.data_sources.index_total_return import XalphaIndexHistory
-from market_monitor.data_sources.legulegu_history import LeguleguValuationHistory
+from backtesting.portfolio.splice import splice_total_return_history
+from data_access.market.etf_history import PublicFundTotalValue
+from data_access.market.index_total_return import XalphaIndexHistory
+from data_access.market.legulegu_history import LeguleguValuationHistory
 from market_monitor.investment.model_portfolios import ASSETS, RECOMMENDED_CANDIDATE
 
 

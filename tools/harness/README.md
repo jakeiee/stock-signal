@@ -4,6 +4,8 @@
 
 Harness 是一个轻量级的执行框架，用于统一编排 `dividend_monitor` 和 `market_monitor` 的执行流程。
 
+Harness 只负责任务顺序、上下文、重试和输出编排。市场数据由 `data_access` 提供，历史模拟由 `backtesting` 提供；新的 Step 不得直接建立第三套数据接入或回测实现。
+
 ## 目录结构
 
 ```

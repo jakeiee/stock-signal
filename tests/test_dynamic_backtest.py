@@ -3,8 +3,8 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from market_monitor.backtest.dynamic import run_target_weight_backtest
-from market_monitor.backtest.portfolio import CASH, PortfolioBacktestConfig
+from backtesting.portfolio.dynamic import run_target_weight_backtest
+from backtesting.portfolio.portfolio import CASH, PortfolioBacktestConfig
 
 
 class DynamicBacktestTest(unittest.TestCase):

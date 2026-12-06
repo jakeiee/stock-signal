@@ -9,10 +9,10 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from market_monitor.backtest import PortfolioBacktestConfig, run_portfolio_backtest, serializable_result
-from market_monitor.backtest.splice import splice_total_return_history
-from market_monitor.data_sources.etf_history import PublicFundTotalValue
-from market_monitor.data_sources.index_total_return import XalphaIndexHistory
+from backtesting.portfolio import PortfolioBacktestConfig, run_portfolio_backtest, serializable_result
+from backtesting.portfolio.splice import splice_total_return_history
+from data_access.market.etf_history import PublicFundTotalValue
+from data_access.market.index_total_return import XalphaIndexHistory
 from market_monitor.investment.model_portfolios import ASSETS, build_defense_theme_grid
 
 

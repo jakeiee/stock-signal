@@ -125,9 +125,9 @@ def _csindex_ohlcv(csindex_code: str, days: int = 300):
     """
     # 使用已验证的 csindex.fetch_daily_chg 获取原始数据
     if __package__:
-        from dividend_monitor.data_sources.csindex import fetch_daily_chg
+        from data_access.dividend.csindex import fetch_daily_chg
     else:
-        from data_sources.csindex import fetch_daily_chg
+        from data_access.dividend.csindex import fetch_daily_chg
 
     rows = fetch_daily_chg(csindex_code, days=days)
     if not rows:

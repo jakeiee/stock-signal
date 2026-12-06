@@ -11,7 +11,7 @@ class CrashDiagnosisSignal(Signal):
     dependencies = []
 
     def fetch_data(self):
-        from market_monitor.data_sources.market_index import (
+        from data_access.market.market_index import (
             get_index_daily, get_market_turnover,
         )
         from market_monitor.analysis.lone_survivor import fetch_concept_data

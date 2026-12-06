@@ -9,8 +9,8 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from market_monitor.backtest import run_weekly_accumulation_backtest
-from market_monitor.data_sources.index_total_return import XalphaIndexHistory
+from backtesting.portfolio import run_weekly_accumulation_backtest
+from data_access.market.index_total_return import XalphaIndexHistory
 from scripts.backtest_dividend_kdj import fetch_history, weekly_kdj
 
 

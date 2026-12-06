@@ -9,8 +9,8 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from market_monitor.backtest import ValuationBacktestConfig, run_valuation_backtest
-from market_monitor.data_sources.legulegu_history import LeguleguValuationHistory
+from backtesting.portfolio import ValuationBacktestConfig, run_valuation_backtest
+from data_access.market.legulegu_history import LeguleguValuationHistory
 
 
 def parse_args():

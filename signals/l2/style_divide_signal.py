@@ -18,7 +18,7 @@ class StyleDivideSignal(Signal):
         from market_monitor.analysis.style_divide import (
             fetch_index_returns,
         )
-        from market_monitor.data_sources.market_index import get_index_daily
+        from data_access.market.market_index import get_index_daily
         # 成长侧：创业板指(sz399006)；价值侧：红利指数(sh000015)
         # （原申万电子 801080 / 申万银行 801780 经 L1 适配层自动映射为上述代理指数，
         #   解决新浪不支持申万代码的问题）

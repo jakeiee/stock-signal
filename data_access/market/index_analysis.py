@@ -10,7 +10,7 @@ ETF_Index映射表：market_monitor/data/etf_index_mapping.csv
 
 使用示例：
     # 持仓分析
-    from market_monitor.data_sources.index_analysis import (
+    from data_access.market.index_analysis import (
         load_etf_index_mapping,
         get_index_history,
         analyze_index_trend,
@@ -21,7 +21,7 @@ ETF_Index映射表：market_monitor/data/etf_index_mapping.csv
     result = analyze_portfolio_indices(["159202", "159852"])
 
     # ETF选股
-    from market_monitor.data_sources.index_analysis import screen_good_pattern_indices
+    from data_access.market.index_analysis import screen_good_pattern_indices
 
     result = screen_good_pattern_indices()
 """

@@ -3,8 +3,8 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from market_monitor.backtest.portfolio import CASH, PortfolioBacktestConfig
-from market_monitor.backtest.withdrawal import simulate_one_time_withdrawal
+from backtesting.portfolio.portfolio import CASH, PortfolioBacktestConfig
+from backtesting.portfolio.withdrawal import simulate_one_time_withdrawal
 
 
 class WithdrawalBacktestTest(unittest.TestCase):

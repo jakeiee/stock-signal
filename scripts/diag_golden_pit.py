@@ -3,7 +3,7 @@
 import os, sys, json
 import numpy as np, pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from market_monitor.backtest_data import BacktestData, _RESOURCE_NAMES
+from data_access.signal_history import BacktestData, _RESOURCE_NAMES
 from market_monitor.analysis.golden_pit import detect_golden_pit
 
 HORIZON = 5

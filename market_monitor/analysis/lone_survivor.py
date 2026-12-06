@@ -321,7 +321,7 @@ def fetch_sector_history(sector_name: str, days: int = 60) -> pd.DataFrame:
     数据源：L1 适配层 get_sector_daily（优先映射到新浪「中证行业指数」，
     如 有色金属→sh000823；映射不到回东财行业历史）。
     """
-    from market_monitor.data_sources.market_index import get_sector_daily
+    from data_access.market.market_index import get_sector_daily
     try:
         res = get_sector_daily(sector_name, days=days)
         df = res.get("df")
