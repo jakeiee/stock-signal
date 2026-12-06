@@ -52,7 +52,7 @@ class FetchCapitalDataStep(Step):
 
     def execute(self, context: ExecutionContext) -> Dict[str, Any]:
         """采集资金面数据"""
-        from market_monitor.data_sources import capital
+        from data_access.market import capital
 
         context.info("采集资金面数据...")
 
@@ -113,11 +113,11 @@ class FetchFundamentalDataStep(Step):
 
     def execute(self, context: ExecutionContext) -> Dict[str, Any]:
         """采集基本面数据"""
-        from market_monitor.data_sources import fundamental as fundamental_mod
-        from market_monitor.data_sources.pmi_interpretation import fetch_pmi_with_interpretation
-        from market_monitor.data_sources.cpi_ppi_interpretation import fetch_cpi_ppi_with_interpretation
-        from market_monitor.data_sources.gdp_interpretation import fetch_gdp_with_interpretation
-        from market_monitor.data_sources.income_interpretation import fetch_income_with_interpretation
+        from data_access.market import fundamental as fundamental_mod
+        from data_access.market.pmi_interpretation import fetch_pmi_with_interpretation
+        from data_access.market.cpi_ppi_interpretation import fetch_cpi_ppi_with_interpretation
+        from data_access.market.gdp_interpretation import fetch_gdp_with_interpretation
+        from data_access.market.income_interpretation import fetch_income_with_interpretation
 
         context.info("采集基本面数据...")
 
@@ -172,7 +172,7 @@ class FetchPolicyDataStep(Step):
 
     def execute(self, context: ExecutionContext) -> Dict[str, Any]:
         """采集政策面数据"""
-        from market_monitor.data_sources import policy
+        from data_access.market import policy
 
         context.info("采集政策面数据...")
 
@@ -199,7 +199,7 @@ class FetchGlobalMarketDataStep(Step):
 
     def execute(self, context: ExecutionContext) -> Dict[str, Any]:
         """采集全球市场数据"""
-        from market_monitor.data_sources import global_mkt
+        from data_access.market import global_mkt
 
         context.info("采集全球市场数据...")
 
@@ -255,7 +255,7 @@ class FetchValuationDataStep(Step):
 
     def execute(self, context: ExecutionContext) -> Dict[str, Any]:
         """采集估值数据"""
-        from market_monitor.data_sources import valuation
+        from data_access.market import valuation
 
         context.info("采集估值数据...")
 

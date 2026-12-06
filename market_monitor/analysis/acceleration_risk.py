@@ -47,7 +47,7 @@ def fetch_index_data(symbol: str = "sz399006", days: int = 30) -> pd.DataFrame:
     数据源：L1 适配层 get_index_daily（优先新浪，东财兜底）。
     申万代码（如 801080）会自动映射为可用新浪代理指数。
     """
-    from market_monitor.data_sources.market_index import get_index_daily, resolve_index_symbol
+    from data_access.market.market_index import get_index_daily, resolve_index_symbol
     try:
         resolved = resolve_index_symbol(symbol)
         res = get_index_daily(resolved, days=days + 10)

@@ -7,7 +7,7 @@ L2 Signal: 主线内轮动（subrotation）.
 """
 from signals.base import Signal
 from signals.registry import registry
-from market_monitor.backtest_data import BacktestData, MAINLINE_NAMES
+from data_access.signal_history import BacktestData, MAINLINE_NAMES
 
 
 @registry.register

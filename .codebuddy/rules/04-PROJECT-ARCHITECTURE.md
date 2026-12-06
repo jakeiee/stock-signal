@@ -1,283 +1,149 @@
 # 项目架构规则
 
-## 核心架构概述
+## 顶层分层
 
-本项目由**三大核心模块**组成，后续可能新增：
-
-```
+```text
 stock-signal/
-├── dividend_monitor/     # 模块1: 红利指数监控
-├── market_monitor/       # 模块2: 市场监控
-│   └── report/          #   └── 持仓分析（子模块）
-└── tools/               # 公共工具层
-    └── harness/         #   └── 模块编排框架
+├── data_access/              # 共享数据接入、标准化、缓存和历史切片
+├── backtesting/              # 组合与信号历史验证
+├── market_monitor/           # 市场监控、投资策略和报告
+├── dividend_monitor/         # 红利指数分析和报告
+├── signals/                  # 在线信号定义、重放和仓位合成
+├── tools/harness/            # 任务步骤编排
+├── scripts/                  # 分析、诊断、维护和研究入口
+├── config/                   # 可版本化运行配置
+├── tests/                    # 单元、入口和架构边界测试
+├── docs/                     # 治理说明与研究记录
+├── data/                     # 必要输入和历史数据
+├── cache_data/               # 可再生缓存
+└── outputs/                  # 可再生结果
 ```
 
----
+## 允许的依赖方向
 
-## 模块1: dividend_monitor（红利指数监控）
+```text
+data_access
+    ↑
+market_monitor / dividend_monitor / signals
+    ↑
+backtesting / tools.harness / scripts
+    ↑
+reports and outputs
+```
 
-### 职责
-监控红利指数的估值、分红数据，生成投资建议。
+具体规则：
 
-### 核心功能
-- 指数估值分析（PE/PB/股息率百分位）
-- KDJ技术指标分析（日线+周线）
-- 动态仓位建议（基于估值+技术面）
-- 飞书报告推送
+1. `data_access` 不得依赖任何业务包或回测包。
+2. `backtesting/portfolio` 只接收已准备好的价格、收益、权重和配置，不主动抓取网络数据。
+3. `backtesting/signals` 可以调用 `signals.replay` 重放信号，但历史数据由 `data_access` 提供。
+4. `market_monitor` 和 `dividend_monitor` 不得依赖 `scripts`。
+5. `scripts` 是组合入口，不得被生产业务模块当作基础库。
+6. `outputs`、`cache_data` 和研究探针不得成为生产运行依赖。
 
-### 运行方式
+## 数据层
+
+### `data_access/market`
+
+负责市场行情、ETF、估值、宏观、政策和公开指数数据的接入与校验。原 `market_monitor/data_sources` 已迁入此处。
+
+### `data_access/dividend`
+
+负责红利监控使用的中证、Wind 录制和利率数据。原 `dividend_monitor/data_sources` 已迁入此处。
+
+### `data_access/signal_history.py`
+
+负责信号回测历史数据、`data/history/` 缓存、按日期切片和不可用状态。业务信号不得自行复制这套缓存逻辑。
+
+通用标准化属于数据层；信号、估值判断、仓位和投资建议属于业务层。
+
+## 回测层
+
+### `backtesting/portfolio`
+
+可复用的资产配置回测核心：
+
+- `portfolio.py`：固定权重、再平衡、交易成本和组合指标；
+- `dynamic.py`：动态目标权重；
+- `conditional.py`：条件因子和目标权重；
+- `valuation.py`：估值信号历史验证；
+- `risk_parity.py`：风险平价；
+- `withdrawal.py`：提款压力测试；
+- `accumulation.py`：累积与定投规则；
+- `signals.py`：组合择时信号；
+- `splice.py`：历史序列拼接；
+- `etf_share_events.py`：ETF 份额事件研究。
+
+### `backtesting/signals/engine.py`
+
+负责按历史日期重放 L2 信号、构建前向收益面板、计算 IC/胜率，并执行 Walk-forward 样本外权重优化。
+
+### `signals/snapshot_evaluator.py`
+
+只运行当前信号并登记待验证预测。它不遍历历史数据，不得称为历史回测，也不得用其等权占位结果替代 `backtesting/signals/engine.py` 的结果。
+
+## 业务模块
+
+### `market_monitor`
+
+- `analysis/`：资金面、趋势和市场状态判断；
+- `investment/`：模型组合和投资政策；
+- `report/`：终端、飞书和持仓报告；
+- `main.py`：市场监控入口；
+- `portfolio_selection_workflow.py`：组合筛选流程。
+
+### `dividend_monitor`
+
+- `analysis/`：估值、KDJ 和仓位判断；
+- `report/`：终端和飞书输出；
+- `main.py`：红利监控入口。
+
+### `signals`
+
+- `l1/`：标准化输入协议，不能直接成为另一个数据接入层；
+- `l2/`：原子信号；
+- `l3/`：信号合成和仓位管理；
+- `l4/`：经历史验证的模型扩展；
+- `replay.py`：as-of 历史重放；
+- `registry.py`：信号注册；
+- `snapshot_evaluator.py`：当前快照登记。
+
+## Harness
+
+`tools/harness` 只负责步骤编排、执行上下文、重试和输出顺序。Harness Step 可以调用业务服务或 `data_access`，但不应再实现一套独立数据层、信号算法或回测算法。
+
+模块注册入口只有：
+
+- `dividend_monitor.DividendModule`；
+- `market_monitor.MarketModule`。
+
+`ModuleRegistry.auto_discover()` 默认只扫描这两个包。
+
+## 文件放置规则
+
+- 可复用数据获取：`data_access/`；
+- 可复用历史模拟：`backtesting/`；
+- 正式业务逻辑：对应业务包；
+- 一次性运行和参数网格：`scripts/`；
+- 一次性探针：`scripts/research/`；
+- 固定研究结论：`docs/research/`；
+- 可版本化配置：`config/`；
+- 可再生结果：`outputs/`；
+- 可再生缓存：`cache_data/` 或 `data/history/`。
+
+禁止把 Python 业务代码放入 `data/`，也禁止从 `outputs/` 或研究脚本导入生产逻辑。
+
+## 验证要求
+
+每次架构修改后至少运行：
+
 ```bash
-# 终端输出
-python3 -m dividend_monitor
-
-# 终端输出 + 飞书推送
-python3 -m dividend_monitor --feishu
+PYTHONPATH=. .venv/bin/python -m unittest tests.test_architecture_boundaries
+PYTHONPATH=. .venv/bin/python -m compileall -q \
+  data_access backtesting market_monitor dividend_monitor signals scripts tools
 ```
 
-### 关键文件
-- `dividend_monitor/main.py` - 主入口
-- `dividend_monitor/analysis/` - 分析逻辑
-- `dividend_monitor/report/feishu.py` - 飞书推送
-- `dividend_monitor/send_dividend_report_to_feishu.py` - 独立发送脚本
+阶段结束后运行完整测试、四个正式入口的 `--check` 和 `pip check`。
 
-### 数据源
-- 指数估值：Wind APP → 妙想API
-- 无风险利率：东财实时 → 东财历史 → 保底1.70%
-- KDJ指标：中证官网自算 → 妙想API
+## 当前技术债
 
----
-
-## 模块2: market_monitor（市场监控）
-
-### 职责
-监控全市场资金面、基本面、政策面、全球市场，生成综合信号。
-
-### 核心功能
-- 资金面监控（成交额、融资融券、北向资金）
-- 基本面监控（全市场PE/PB/股息率）
-- 政策面监控（货币政策、财政政策）
-- 全球市场监控（美股、VIX、原油、黄金）
-- **持仓分析**（子模块，见下文）
-
-### 运行方式
-```bash
-# 终端输出
-python3 -m market_monitor
-
-# 终端输出 + 飞书推送
-python3 -m market_monitor --feishu
-
-# 生成宏观分析报告（HTML）
-python3 -m market_monitor --macro
-```
-
-### 关键文件
-- `market_monitor/main.py` - 主入口
-- `market_monitor/data_sources/` - 数据采集
-- `market_monitor/analysis/` - 信号分析
-- `market_monitor/report/` - 报告生成
-
-### 数据源
-- 全市场估值：万得Wind API → CSV缓存
-- 资金面：东方财富接口
-- 全球市场：Yahoo Finance / 公开API
-
----
-
-## 子模块: 持仓分析（在 market_monitor/report/ 下）
-
-### 职责
-分析持仓ETF的技术指标和趋势信号，生成持仓报告。
-
-### 核心功能
-- ETF技术指标分析（MA、KDJ、MACD、RSI、布林带）
-- 知行趋势线信号判断（强势/观望/危险）
-- 多维度评分和对比
-- 飞书报告推送（支持Markdown和卡片）
-
-### 运行方式
-
-#### 方式: 使用 portfolio_professional.py（专业分析）
-```bash
-# 生成专业报告
-python3 market_monitor/report/portfolio_professional.py
-
-# 生成报告 + 飞书推送
-python3 market_monitor/report/portfolio_professional.py --feishu
-```
-
-### 关键文件
-- `market_monitor/report/portfolio_professional.py` - 专业分析（核心）
-- `data/positions.json` - 持仓配置文件
-
-### 数据源
-- ETF行情和技术指标：xalpha
-- 指数映射表：`market_monitor/data/etf_index_mapping.csv`
-
----
-
-## 仓位管理规则（持仓分析核心逻辑）
-
-### 核心公式
-
-```
-目标仓位 = 基础仓位 × 估值调整系数 × 趋势系数 × 活跃市值系数
-```
-
-### 系数体系
-
-| 系数 | 数据来源 | 档位说明 |
-|:---|:---|:---|
-| **基础仓位** | 市场配置 | A股40%、港股30%、美股25% |
-| **估值调整系数** | PE/PB百分位 | 极度低估1.5 → 极度偏高0.4 |
-| **趋势系数** | 知行信号 | 买入1.2、观望1.0、卖出0.7 |
-| **活跃市值系数** | A股专用 | 多头1.2、中性1.0、空头0.7 |
-
-### 估值调整系数详情
-
-| 百分位区间 | 估值水平 | 调整系数 | 操作建议 |
-|:---|:---|:---|:---|
-| < 20% | 极度低估 | **1.5** | 强烈加仓 |
-| 20-40% | 低估 | **1.2** | 适度加仓 |
-| 40-60% | 合理 | **1.0** | 保持仓位 |
-| 60-80% | 偏高 | **0.7** | 适度减仓 |
-| > 80% | 极度偏高 | **0.4** | 强烈减仓 |
-
-### 趋势系数详情
-
-| 知行信号 | 调整系数 | 说明 |
-|:---|:---|:---|
-| 买入 | **1.2** | 强烈看多 |
-| 观望 | **1.0** | 中性观望 |
-| 卖出 | **0.7** | 看空减仓 |
-
-### 活跃市值系数详情（仅A股）
-
-| 信号 | 调整系数 | 说明 |
-|:---|:---|:---|
-| 多头(bullish) | **1.2** | 大市值主导，流动性好 |
-| 中性(neutral) | **1.0** | 中性区间 |
-| 空头(bearish) | **0.7** | 小市值主导 |
-
-### 止损规则
-
-| 亏损幅度 | 执行动作 |
-|:---|:---|
-| > 5% | 预警观察 |
-| > 10% | 减仓50% |
-| > 15% | 强制止损 |
-| > 20% | 完全离场 |
-
-### 定投补仓规则
-
-| 亏损幅度 | 加仓比例 |
-|:---|:---|
-| > 5% | +20% |
-| > 10% | +33% |
-| > 15% | +50% |
-| > 20% | +100% |
-| > 30% | +150% |
-
-### 关键文件
-
-- `market_monitor/analysis/position_manager.py` - 仓位管理器核心实现
-
-### 更新记录
-
-- 2026-05-05: 活跃市值系数调整为 多头1.2 / 中性1.0 / 空头0.7
-
----
-
-## 公共工具层: tools/harness/
-
-### 职责
-提供模块编排框架，实现步骤化执行、错误处理、上下文管理。
-
-### 核心组件
-- `core.py` - Harness基类
-- `context.py` - 执行上下文
-- `step.py` - 步骤基类
-- `dividend_harness.py` - 红利监控Harness
-- `market_harness.py` - 市场监控Harness
-
-### 使用方式
-```python
-from tools.harness.market_harness import create_market_harness
-
-# 创建Harness
-harness = create_market_harness(feishu=True)
-
-# 执行
-context = harness.execute()
-
-# 获取结果
-if context.has_error():
-    print(f"执行失败: {context.get_errors()}")
-else:
-    print(f"执行成功: {context.get('report_path')}")
-```
-
----
-
-## 模块对比表
-
-| 特性 | dividend_monitor | market_monitor | 持仓分析 |
-|------|------------------|----------------|---------|
-| **职责** | 红利指数监控 | 市场整体监控 | ETF持仓分析 |
-| **位置** | `dividend_monitor/` | `market_monitor/` | `market_monitor/report/` |
-| **飞书推送** | `--feishu` | `--feishu` | `--feishu` |
-| **数据源** | Wind/妙想/东财 | Wind/东财/Yahoo | xalpha |
-| **核心输出** | 估值+仓位建议 | 综合信号 | 技术指标+趋势信号 |
-| **Harness** | `dividend_harness` | `market_harness` | - |
-
----
-
-## 重要提示
-
-### 1. 持仓分析不是独立模块
-持仓分析是 **market_monitor 的子模块**，位于 `market_monitor/report/` 目录下。
-
-### 2. 飞书推送频率限制
-飞书机器人有频率限制（通常每分钟最多20条消息），发送失败时会提示 `11232 frequency limited`。
-
-### 3. 数据源优先级
-所有模块都遵循统一的数据源优先级策略：
-```
-主数据源 → 备用数据源 → 本地缓存 → 保底值
-```
-
-### 4. 模块扩展规范
-新增模块时，必须：
-1. 实现 `BaseModule` 接口（在 `tools/harness/module_interface.py`）
-2. 创建对应的 Harness 类
-3. 支持 `--feishu` 参数
-4. 更新本文档
-
----
-
-## 常见错误和解决方案
-
-### 错误1: ModuleNotFoundError: No module named 'Step'
-**原因**：未导入 `Step` 类
-**解决**：在模块的 `__init__.py` 中添加：
-```python
-from tools.harness.module_interface import BaseModule, ModuleMetadata, Step
-```
-
-### 错误2: 飞书推送失败 (11232 frequency limited)
-**原因**：发送频率超过限制
-**解决**：等待1-2分钟后重试，或批量发送（使用卡片模式）
-
-### 错误3: xalpha 数据获取失败
-**原因**：指数代码格式错误
-**解决**：检查 `ETF_MAPPING` 中的 `index_code_xalpha` 格式：
-- A股中证：`ZZ930601`
-- 港股：`HKHSTECH` / `HKHSIII`
-
----
-
-## 更新记录
-
-- 2026-04-29: 持仓分析模块重构，删除方式1(portfolio_analyzer.py)和方式2(portfolio_harness)，保留方式3(portfolio_professional.py)
-- 2026-04-29: 初始版本，明确三大模块架构
+少量旧分析、报告和 Harness Step 仍直接调用 AkShare、xalpha、Tushare 或自行读取缓存。新增代码不得复制这种模式；后续迁移应将获取和缓存下沉到 `data_access`，业务模块只保留加工和判断。

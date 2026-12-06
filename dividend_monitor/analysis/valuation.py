@@ -9,11 +9,11 @@ from typing import Optional, Any, Dict, List, Union
 
 # 处理导入：支持直接执行和模块执行
 if __package__:
-    from ..data_sources import wind_app
+    from data_access.dividend import wind_app
 else:
     import sys, os
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from dividend_monitor.data_sources import wind_app
+    from data_access.dividend import wind_app
 
 
 # ── 常量 ──────────────────────────────────────────────────────────────────────

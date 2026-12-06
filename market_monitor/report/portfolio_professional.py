@@ -56,10 +56,10 @@ warnings.filterwarnings('ignore')
 from market_monitor.analysis.position_manager import PositionManager, Market
 
 # 估值数据源
-from market_monitor.data_sources.valuation import fetch_market_valuation
-from market_monitor.data_sources.hk_valuation import fetch_hk_valuation
-from market_monitor.data_sources.hk_tech_valuation import fetch_hk_tech_valuation
-from market_monitor.data_sources.shiller_api import fetch_us_cape_valuation
+from data_access.market.valuation import fetch_market_valuation
+from data_access.market.hk_valuation import fetch_hk_valuation
+from data_access.market.hk_tech_valuation import fetch_hk_tech_valuation
+from data_access.market.shiller_api import fetch_us_cape_valuation
 
 # 统一ETF映射（从唯一数据源导入）
 from market_monitor.data.etf_index_mapping import (
@@ -637,7 +637,7 @@ class ProfessionalETFReportGenerator:
         skipped_filtered = 0
         
         try:
-            from market_monitor.data_sources.etf_selector import get_selection_etfs
+            from data_access.market.etf_selector import get_selection_etfs
             from market_monitor.analysis.zhixing import fetch_index_history_xalpha, get_trend_status, comprehensive_score
             from market_monitor.data.etf_index_mapping import lookup_by_index_name
             

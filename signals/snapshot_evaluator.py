@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
 """
-回测框架 — Signal Backtest Runner.
+信号快照评估器。
 
-验证信号在历史数据上的准确率。
-
-核心逻辑：
-  1. 对每个 L2 信号，用历史数据逐日回测
-  2. 记录每次预测及 N 天后的验证结果
-  3. 计算胜率、平均收益等指标
-  4. 输出最佳权重（供 L4 模型信号使用）
+运行当前 L2 信号并登记预测元数据，供后续按验证窗口核对。
+它不遍历历史日期，也不属于历史回测引擎；历史重放和 Walk-forward
+验证位于 backtesting.signals.engine。
 
 用法:
-    python signals/backtest.py
+    python -m signals.snapshot_evaluator
 """
 
 import sys
@@ -32,26 +28,14 @@ _RESULTS_FILE = _OUTPUTS_DIR / "signal_snapshot_backtest_results.json"
 _WEIGHTS_FILE = _OUTPUTS_DIR / "signal_snapshot_weights.json"
 
 
-class BacktestRunner:
-    """
-    回测引擎。
-
-    支持：
-      - 单信号回测（验证预测准确率）
-      - 组合优化（找到最优权重）
-      - 信号间相关性分析
-    """
+class SnapshotEvaluator:
+    """运行当前信号并记录待验证快照。"""
 
     def __init__(self):
         self.results: Dict = {}
 
     def run_single_signal(self, signal_id: str) -> Dict:
-        """
-        回测单个信号的预测准确率。
-
-        依赖信号自身的 prediction.verification_window 和
-        prediction.verification_criteria 元数据。
-        """
+        """运行单个信号并登记预测元数据。"""
         signal = registry.get(signal_id)
         if not signal:
             return {"error": f"信号 {signal_id} 未注册"}
@@ -81,14 +65,14 @@ class BacktestRunner:
         }
 
     def run_all(self) -> Dict:
-        """回测所有 L2 信号。"""
-        print("Backtest Runner")
+        """评估所有 L2 信号的当前快照。"""
+        print("Signal Snapshot Evaluator")
         print("=" * 60)
 
         results = {}
         for sid in registry.list_signals(level=2):
             sid_name = sid["id"]
-            print(f"\n📊 回测 {sid_name} ({sid['name']})...")
+            print(f"\n评估 {sid_name} ({sid['name']})...")
             r = self.run_single_signal(sid_name)
             results[sid_name] = r
 
@@ -107,7 +91,7 @@ class BacktestRunner:
             json.dump(output, f, ensure_ascii=False, indent=2, default=str)
 
         print(f"\n{'='*60}")
-        print(f"回测完成。结果: {_RESULTS_FILE}")
+        print(f"快照已保存: {_RESULTS_FILE}")
         return output
 
     def optimize_weights(self, backtest_results: Dict = None) -> Dict[str, float]:
@@ -180,7 +164,7 @@ class BacktestRunner:
 
 
 def main():
-    runner = BacktestRunner()
+    runner = SnapshotEvaluator()
     runner.run_all()
 
     print("\n📊 最优权重（等权兜底）:")

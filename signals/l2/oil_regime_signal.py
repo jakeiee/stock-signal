@@ -7,7 +7,7 @@ BacktestData 内处理），无新增脆弱抓取。
 """
 from signals.base import Signal
 from signals.registry import registry
-from market_monitor.backtest_data import BacktestData
+from data_access.signal_history import BacktestData
 
 
 @registry.register

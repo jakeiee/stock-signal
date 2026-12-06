@@ -21,7 +21,7 @@ class EmotionalLogicSignal(Signal):
             fetch_bond_data,
             fetch_gold_data,
         )
-        from market_monitor.data_sources.market_index import get_index_daily
+        from data_access.market.market_index import get_index_daily
 
         bond_data = fetch_bond_data()
         gold_data = fetch_gold_data()

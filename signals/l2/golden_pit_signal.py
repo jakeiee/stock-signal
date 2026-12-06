@@ -15,7 +15,7 @@ class GoldenPitSignal(Signal):
     dependencies = []
 
     def fetch_data(self):
-        from market_monitor.data_sources.market_index import get_sector_daily
+        from data_access.market.market_index import get_sector_daily
         sector = self.config.get("sector", "有色金属")
         res = get_sector_daily(sector, days=90)
         return {

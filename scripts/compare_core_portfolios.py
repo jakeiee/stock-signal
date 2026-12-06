@@ -9,12 +9,12 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from market_monitor.backtest import (
+from backtesting.portfolio import (
     PortfolioBacktestConfig,
     run_portfolio_backtest,
     serializable_result,
 )
-from market_monitor.data_sources.etf_history import PublicFundTotalValue
+from data_access.market.etf_history import PublicFundTotalValue
 from market_monitor.investment import InvestmentPolicy
 from market_monitor.investment.model_portfolios import ASSETS, BENCHMARKS, PORTFOLIOS
 

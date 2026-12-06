@@ -11,7 +11,7 @@ sys.path.insert(0, '.')
 from market_monitor.analysis.position_manager import (
     PositionManager, Market, Style, TrendDirection, AllocationSummary
 )
-from market_monitor.data_sources import valuation as val_module
+from data_access.market import valuation as val_module
 from market_monitor.analysis.zhixing import analyze_stock
 from market_monitor.data.etf_index_mapping import get_market, lookup_by_etf_code
 

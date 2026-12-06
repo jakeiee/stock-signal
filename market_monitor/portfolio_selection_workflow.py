@@ -33,7 +33,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 # ── 核心模块导入 ────────────────────────────────────────────────────────────────
 
-from market_monitor.data_sources.etf_selector import ETFFilter, get_selection_etfs
+from data_access.market.etf_selector import ETFFilter, get_selection_etfs
 from market_monitor.analysis.zhixing import (
     comprehensive_score,
     fetch_etf_history, fetch_stock_history,

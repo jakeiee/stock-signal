@@ -24,8 +24,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if __package__:
     from .config import INDEXES
     from . import cache
-    from .data_sources import bond
-    from .data_sources.csindex import fetch_daily_chg
+    from data_access.dividend import bond
+    from data_access.dividend.csindex import fetch_daily_chg
     from .analysis import valuation, kdj, position
     from .report import terminal, feishu
 else:
@@ -35,8 +35,8 @@ else:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from dividend_monitor.config import INDEXES
     from dividend_monitor import cache
-    from dividend_monitor.data_sources import bond
-    from dividend_monitor.data_sources.csindex import fetch_daily_chg
+    from data_access.dividend import bond
+    from data_access.dividend.csindex import fetch_daily_chg
     from dividend_monitor.analysis import valuation, kdj, position
     from dividend_monitor.report import terminal, feishu
 
@@ -90,8 +90,8 @@ def main() -> None:
     if "--check" in sys.argv:
         if not INDEXES:
             raise RuntimeError("未配置红利指数")
-        if not (PROJECT_ROOT / "dividend_monitor" / "data_sources").is_dir():
-            raise RuntimeError("缺少 dividend_monitor/data_sources")
+        if not (PROJECT_ROOT / "data_access" / "dividend").is_dir():
+            raise RuntimeError("缺少 data_access/dividend")
         print("dividend_monitor check passed")
         return
 
@@ -110,7 +110,7 @@ def main() -> None:
     
     # ── 更新缓存：优先使用Wind APP数据 ────────────────────────────────────────
     try:
-        from .data_sources import wind_app
+        from data_access.dividend import wind_app
         print("→ 检查Wind APP专业估值数据...", end=" ", flush=True)
         wind_app.update_valuation_cache()
     except Exception as e:

@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-from market_monitor.data_sources.etf_history import PublicEtfHistory, PublicFundTotalValue
+from data_access.market.etf_history import PublicEtfHistory, PublicFundTotalValue
 
 
 class PublicEtfHistoryTest(unittest.TestCase):

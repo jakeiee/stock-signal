@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from market_monitor.backtest.splice import splice_total_return_history
+from backtesting.portfolio.splice import splice_total_return_history
 
 
 class SpliceTotalReturnHistoryTest(unittest.TestCase):

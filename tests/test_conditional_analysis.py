@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from market_monitor.backtest.conditional import (
+from backtesting.portfolio.conditional import (
     ConditionalAnalysisConfig,
     add_forward_outcomes,
     build_conditional_targets,

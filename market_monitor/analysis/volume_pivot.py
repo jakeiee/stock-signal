@@ -125,7 +125,7 @@ def fetch_market_volume(days: int = 30) -> Dict[str, Any]:
           "data_date": 数据末日, "source": csindex(中证全指), "is_stale": bool,
         }
     """
-    from market_monitor.data_sources.market_index import get_market_turnover
+    from data_access.market.market_index import get_market_turnover
 
     try:
         return get_market_turnover(days=days)

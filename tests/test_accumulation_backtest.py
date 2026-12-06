@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from market_monitor.backtest.accumulation import run_weekly_accumulation_backtest
+from backtesting.portfolio.accumulation import run_weekly_accumulation_backtest
 
 
 class WeeklyAccumulationBacktestTest(unittest.TestCase):

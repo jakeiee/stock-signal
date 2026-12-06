@@ -13,7 +13,7 @@
   - 工作日重跑：删除 data/history/ 下对应缓存即可重新抓取东财序列。
 
 用法：
-  from market_monitor.backtest_data import BacktestData
+  from data_access.signal_history import BacktestData
   bd = BacktestData()
   inputs = bd.get_inputs("2024-03-15")   # 返回截至该日的所有切片输入
 """

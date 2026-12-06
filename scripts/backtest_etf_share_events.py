@@ -9,9 +9,9 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from market_monitor.backtest import run_etf_share_event_study
-from market_monitor.data_sources.etf_history import PublicFundTotalValue
-from market_monitor.data_sources.etf_shares import PublicEtfShareHistory
+from backtesting.portfolio import run_etf_share_event_study
+from data_access.market.etf_history import PublicFundTotalValue
+from data_access.market.etf_shares import PublicEtfShareHistory
 
 
 ETF_NAMES = {

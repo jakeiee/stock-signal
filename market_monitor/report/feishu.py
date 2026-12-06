@@ -18,7 +18,7 @@ import os
 from typing import Optional
 
 from ..config import FEISHU_WEBHOOK
-from ..data_sources.trendonify import fetch_trendonify_valuation
+from data_access.market.trendonify import fetch_trendonify_valuation
 from .valuation_image import generate_valuation_image
 from .global_valuation_card import fetch_enhanced_global_valuation
 
@@ -460,7 +460,7 @@ def _cap_kpi_block(cap_dim: dict) -> str:
 
         # 趋势警示
         try:
-            from ..data_sources.capital import fetch_margin_history, analyze_margin_trend
+            from data_access.market.capital import fetch_margin_history, analyze_margin_trend
             history = fetch_margin_history(n=20)
             trend = analyze_margin_trend(history, window=10)
             if trend.get("warning"):

@@ -67,7 +67,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from .data_sources import capital, valuation, policy, global_mkt, fundamental as fundamental_mod
+from data_access.market import capital, valuation, policy, global_mkt, fundamental as fundamental_mod
 from .analysis import signal as signal_mod
 from .report import terminal, feishu as feishu_mod, macro_report
 
@@ -323,7 +323,7 @@ def main() -> None:
 
     # 获取 PMI 官方解读（融合数据）
     print("        PMI官方解读  ⬇ 自动获取（国家统计局）...", end=" ", flush=True)
-    from market_monitor.data_sources.pmi_interpretation import fetch_pmi_with_interpretation
+    from data_access.market.pmi_interpretation import fetch_pmi_with_interpretation
     pmi_interp_result = fetch_pmi_with_interpretation()
     if "error" not in pmi_interp_result:
         interp_period = pmi_interp_result.get("period", "?")
@@ -334,7 +334,7 @@ def main() -> None:
 
     # 获取 CPI/PPI 官方解读（融合数据）
     print("        CPI/PPI解读   ⬇ 自动获取（国家统计局）...", end=" ", flush=True)
-    from market_monitor.data_sources.cpi_ppi_interpretation import fetch_cpi_ppi_with_interpretation
+    from data_access.market.cpi_ppi_interpretation import fetch_cpi_ppi_with_interpretation
     cpi_ppi_interp_result = fetch_cpi_ppi_with_interpretation()
     if "error" not in cpi_ppi_interp_result:
         interp_period = cpi_ppi_interp_result.get("period", "?")
@@ -345,7 +345,7 @@ def main() -> None:
 
     # 获取 GDP 官方解读（季度数据）
     print("        GDP解读      ⬇ 自动获取（国家统计局）...", end=" ", flush=True)
-    from market_monitor.data_sources.gdp_interpretation import fetch_gdp_with_interpretation
+    from data_access.market.gdp_interpretation import fetch_gdp_with_interpretation
     gdp_interp_result = fetch_gdp_with_interpretation()
     if "error" not in gdp_interp_result:
         interp_period = gdp_interp_result.get("period", "?")
@@ -356,7 +356,7 @@ def main() -> None:
 
     # 获取人均收入官方解读（季度数据）
     print("        收入解读     ⬇ 自动获取（国家统计局）...", end=" ", flush=True)
-    from market_monitor.data_sources.income_interpretation import fetch_income_with_interpretation
+    from data_access.market.income_interpretation import fetch_income_with_interpretation
     income_interp_result = fetch_income_with_interpretation()
     if "error" not in income_interp_result:
         interp_period = income_interp_result.get("period", "?")

@@ -3,8 +3,8 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from market_monitor.backtest.portfolio import CASH
-from market_monitor.backtest.signals import (
+from backtesting.portfolio.portfolio import CASH
+from backtesting.portfolio.signals import (
     build_timing_targets,
     rolling_percentile,
     trend_state,

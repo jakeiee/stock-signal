@@ -3,8 +3,8 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from market_monitor.backtest.portfolio import CASH, PortfolioBacktestConfig, run_portfolio_backtest
-from market_monitor.backtest.risk_parity import (
+from backtesting.portfolio.portfolio import CASH, PortfolioBacktestConfig, run_portfolio_backtest
+from backtesting.portfolio.risk_parity import (
     build_rolling_risk_parity_targets,
     equal_risk_contribution_weights,
     run_portfolio_weight_grid,

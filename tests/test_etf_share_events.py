@@ -3,8 +3,8 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from market_monitor.backtest.etf_share_events import run_etf_share_event_study
-from market_monitor.data_sources.etf_shares import PublicEtfShareHistory
+from backtesting.portfolio.etf_share_events import run_etf_share_event_study
+from data_access.market.etf_shares import PublicEtfShareHistory
 
 
 class EtfShareEventStudyTest(unittest.TestCase):

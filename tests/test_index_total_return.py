@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-from market_monitor.data_sources.index_total_return import XalphaIndexHistory
+from data_access.market.index_total_return import XalphaIndexHistory
 
 
 class XalphaIndexHistoryTest(unittest.TestCase):

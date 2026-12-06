@@ -2,6 +2,8 @@
 
 > 本文档固定 stock-signal 量化信号的回测体检结论，作为 **L4 层（组合/权重合成）** 的设计依据。
 > 最后更新：2026-07-19。数据来源：`outputs/backtest_results.json`、`config/signal_weights.json`、体检脚本 `scripts/diag_other_signals.py`、`scripts/tune_oil_tilt.py`。
+>
+> 当前实现位置：历史数据层为 `data_access/signal_history.py`，Walk-forward 引擎为 `backtesting/signals/engine.py`；`signals/snapshot_evaluator.py` 仅登记当前快照。
 
 ---
 

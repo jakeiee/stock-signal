@@ -30,7 +30,7 @@ golden_pit 在 `opt_weights.json` 中权重 = 0：稠密 walk-forward 优化器�
 2. **`signals/l3/position_manager.py`**：
    - `_weighted_synthesis` 在合成后调用 `_apply_golden_pit_overlay()`，把加成写入 `composite` 与 `per_signal["golden_pit"]`（标记 `used=True, note="事件驱动层·保底权重"`），返回 `golden_pit_overlay` 标志。
    - `_rule_based` 修正旧矛盾：原来 golden pit 触发会"降至 40%"，与博主"低吸"方法论相反 → 改为"不额外减仓，加仓由事件层处理"；VALUE_TRAP 仍降仓至 30%（规则法保守）。
-3. **`signals/backtest_engine.py`**：
+3. **`backtesting/signals/engine.py`**：
    - `build_panel` 记录 `golden_pit_verdict` 列。
    - `walk_forward` 在测试窗对触发日施加相同保底加成（与 live 一致）。
    - 新增 `_golden_pit_oos_study()`：统计测试期触发日 vs 非触发日的未来收益与仓位，作为 OOS 验证。

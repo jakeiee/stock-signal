@@ -12,11 +12,11 @@ import json
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 
-from ..data_sources.trendonify import fetch_trendonify_valuation
-from ..data_sources.worldperatio import fetch_worldperatio_major_indexes, _parse_evaluation_to_percentile
-from ..data_sources.hk_valuation import fetch_eniu_hsi
-from ..data_sources.hk_tech_valuation import fetch_hk_tech_for_global
-from ..data_sources.shiller_api import fetch_us_cape_valuation
+from data_access.market.trendonify import fetch_trendonify_valuation
+from data_access.market.worldperatio import fetch_worldperatio_major_indexes, _parse_evaluation_to_percentile
+from data_access.market.hk_valuation import fetch_eniu_hsi
+from data_access.market.hk_tech_valuation import fetch_hk_tech_for_global
+from data_access.market.shiller_api import fetch_us_cape_valuation
 from .feishu_image import upload_image_to_feishu
 
 

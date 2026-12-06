@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np, pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
-from market_monitor.backtest_data import BacktestData
-from signals.backtest_engine import (
+from data_access.signal_history import BacktestData
+from backtesting.signals.engine import (
     build_panel, walk_forward, per_signal_metrics, sector_ic_metrics,
     subrotation_rule_backtest, BASE, BETA, FLOOR, CAP, L2_REG, HORIZON, ANNUAL,
 )
