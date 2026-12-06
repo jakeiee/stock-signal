@@ -403,6 +403,7 @@ class MacroReportStep(Step):
             valuation_data=valuation_data,
             policy_data=policy_data,
             global_data=global_data,
+            output_dir=self.output_dir,
         )
 
         context.info(f"宏观报告已保存: {html_path}")
