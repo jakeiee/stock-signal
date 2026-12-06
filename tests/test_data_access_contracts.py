@@ -33,6 +33,7 @@ INFRASTRUCTURE_MODULES = {
     "data_access.cache",
     "data_access.contracts",
     "data_access.paths",
+    "data_access.market.fundamental_common",
 }
 
 # 尚未迁移到 DataResult 的存量模块（返回 dict 或裸 DataFrame）。
@@ -47,6 +48,11 @@ PENDING_MODULES = {
     "data_access.market.etf_selector",
     "data_access.market.etf_shares",
     "data_access.market.fundamental",
+    "data_access.market.fundamental_gdp",
+    "data_access.market.fundamental_income",
+    "data_access.market.fundamental_liquidity",
+    "data_access.market.fundamental_social_finance",
+    "data_access.market.fundamental_supply_demand",
     "data_access.market.gdp_interpretation",
     "data_access.market.global_mkt",
     "data_access.market.hk_tech_valuation",
