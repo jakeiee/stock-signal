@@ -1,12 +1,14 @@
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 import pandas as pd
 import requests
+
+from data_access.cache import CachedSeries
 
 
 @dataclass(frozen=True)
@@ -32,23 +34,19 @@ class PublicEtfHistory:
     def __init__(self, cache_dir: Path, max_cache_age_days: int = 1):
         self.cache_dir = Path(cache_dir)
         self.max_cache_age_days = max_cache_age_days
+        self._cache = CachedSeries(self.cache_dir, max_cache_age_days, self.SOURCE)
+
+    def _key(self, symbol: str, adjustment: str):
+        return ("{}_{}".format(_safe_symbol(symbol), adjustment),)
 
     def _paths(self, symbol: str, adjustment: str):
-        folder = self.cache_dir / "{}_{}".format(_safe_symbol(symbol), adjustment)
-        return folder, folder / "history.csv", folder / "metadata.json"
+        return self._cache.paths(*self._key(symbol, adjustment))
 
     def _load_cache(self, symbol: str, adjustment: str) -> Optional[pd.DataFrame]:
-        _, history_path, _ = self._paths(symbol, adjustment)
-        if not history_path.exists():
-            return None
-        return self._validate(pd.read_csv(history_path))
+        return self._cache.load(*self._key(symbol, adjustment), validate=self._validate)
 
     def _cache_is_fresh(self, symbol: str, adjustment: str) -> bool:
-        _, history_path, _ = self._paths(symbol, adjustment)
-        if not history_path.exists():
-            return False
-        age = datetime.now(timezone.utc).timestamp() - history_path.stat().st_mtime
-        return age <= self.max_cache_age_days * 86400
+        return self._cache.is_fresh(*self._key(symbol, adjustment))
 
     @staticmethod
     def _validate(frame: pd.DataFrame) -> pd.DataFrame:
@@ -89,57 +87,19 @@ class PublicEtfHistory:
     ) -> EtfHistoryResult:
         if adjustment not in {"", "qfq", "hfq"}:
             raise ValueError("adjustment must be empty, qfq, or hfq")
-        fetched_at = datetime.now(timezone.utc).isoformat()
-        cached = self._load_cache(symbol, adjustment)
-        if not force and cached is not None and self._cache_is_fresh(symbol, adjustment):
-            return EtfHistoryResult(
-                frame=cached,
-                source=self.SOURCE,
-                fetched_at=fetched_at,
-                from_cache=True,
-                stale_cache=False,
-                adjustment=adjustment,
-            )
-
-        try:
-            frame = self._fetch(symbol, adjustment)
-        except Exception:
-            if cached is None:
-                raise
-            return EtfHistoryResult(
-                frame=cached,
-                source=self.SOURCE,
-                fetched_at=fetched_at,
-                from_cache=True,
-                stale_cache=True,
-                adjustment=adjustment,
-            )
-
-        folder, history_path, metadata_path = self._paths(symbol, adjustment)
-        folder.mkdir(parents=True, exist_ok=True)
-        frame.to_csv(history_path, index=False)
-        metadata_path.write_text(
-            json.dumps(
-                {
-                    "symbol": symbol,
-                    "adjustment": adjustment,
-                    "source": self.SOURCE,
-                    "fetched_at": fetched_at,
-                    "rows": len(frame),
-                    "start": str(frame.iloc[0]["date"].date()),
-                    "end": str(frame.iloc[-1]["date"].date()),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
+        entry = self._cache.get(
+            *self._key(symbol, adjustment),
+            fetch=lambda: self._fetch(symbol, adjustment),
+            validate=self._validate,
+            force=force,
+            metadata={"symbol": symbol, "adjustment": adjustment},
         )
         return EtfHistoryResult(
-            frame=frame,
-            source=self.SOURCE,
-            fetched_at=fetched_at,
-            from_cache=False,
-            stale_cache=False,
+            frame=entry.frame,
+            source=entry.source,
+            fetched_at=entry.fetched_at,
+            from_cache=entry.from_cache,
+            stale_cache=entry.stale_cache,
             adjustment=adjustment,
         )
 
@@ -150,23 +110,21 @@ class PublicFundTotalValue:
     def __init__(self, cache_dir: Path, max_cache_age_days: int = 1):
         self.cache_dir = Path(cache_dir)
         self.max_cache_age_days = max_cache_age_days
+        self._cache = CachedSeries(self.cache_dir, max_cache_age_days, self.SOURCE)
+
+    def _key(self, symbol: str):
+        return (_safe_symbol(symbol),)
 
     def _paths(self, symbol: str):
-        folder = self.cache_dir / _safe_symbol(symbol)
-        return folder, folder / "history.csv", folder / "metadata.json"
+        return self._cache.paths(*self._key(symbol))
 
     def _load_cache(self, symbol: str) -> Optional[pd.DataFrame]:
-        _, history_path, _ = self._paths(symbol)
-        if not history_path.exists():
-            return None
-        return PublicEtfHistory._validate(pd.read_csv(history_path))
+        return self._cache.load(
+            *self._key(symbol), validate=PublicEtfHistory._validate
+        )
 
     def _cache_is_fresh(self, symbol: str) -> bool:
-        _, history_path, _ = self._paths(symbol)
-        if not history_path.exists():
-            return False
-        age = datetime.now(timezone.utc).timestamp() - history_path.stat().st_mtime
-        return age <= self.max_cache_age_days * 86400
+        return self._cache.is_fresh(*self._key(symbol))
 
     @staticmethod
     def _parse_payload(text: str) -> pd.DataFrame:
@@ -205,56 +163,18 @@ class PublicFundTotalValue:
         return self._parse_payload(response.text)
 
     def fetch(self, symbol: str, force: bool = False) -> EtfHistoryResult:
-        fetched_at = datetime.now(timezone.utc).isoformat()
-        cached = self._load_cache(symbol)
-        if not force and cached is not None and self._cache_is_fresh(symbol):
-            return EtfHistoryResult(
-                frame=cached,
-                source=self.SOURCE,
-                fetched_at=fetched_at,
-                from_cache=True,
-                stale_cache=False,
-                adjustment="cumulative_nav",
-            )
-
-        try:
-            frame = self._fetch(symbol)
-        except Exception:
-            if cached is None:
-                raise
-            return EtfHistoryResult(
-                frame=cached,
-                source=self.SOURCE,
-                fetched_at=fetched_at,
-                from_cache=True,
-                stale_cache=True,
-                adjustment="cumulative_nav",
-            )
-
-        folder, history_path, metadata_path = self._paths(symbol)
-        folder.mkdir(parents=True, exist_ok=True)
-        frame.to_csv(history_path, index=False)
-        metadata_path.write_text(
-            json.dumps(
-                {
-                    "symbol": symbol,
-                    "adjustment": "cumulative_nav",
-                    "source": self.SOURCE,
-                    "fetched_at": fetched_at,
-                    "rows": len(frame),
-                    "start": str(frame.iloc[0]["date"].date()),
-                    "end": str(frame.iloc[-1]["date"].date()),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
+        entry = self._cache.get(
+            *self._key(symbol),
+            fetch=lambda: self._fetch(symbol),
+            validate=PublicEtfHistory._validate,
+            force=force,
+            metadata={"symbol": symbol, "adjustment": "cumulative_nav"},
         )
         return EtfHistoryResult(
-            frame=frame,
-            source=self.SOURCE,
-            fetched_at=fetched_at,
-            from_cache=False,
-            stale_cache=False,
+            frame=entry.frame,
+            source=entry.source,
+            fetched_at=entry.fetched_at,
+            from_cache=entry.from_cache,
+            stale_cache=entry.stale_cache,
             adjustment="cumulative_nav",
         )

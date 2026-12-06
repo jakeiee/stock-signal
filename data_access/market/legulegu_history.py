@@ -1,12 +1,13 @@
-import json
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 import pandas as pd
 import requests
+
+from data_access.cache import CachedSeries
 
 
 @dataclass(frozen=True)
@@ -31,24 +32,24 @@ class LeguleguValuationHistory:
     def __init__(self, cache_dir: Path, max_cache_age_days: int = 7):
         self.cache_dir = Path(cache_dir)
         self.max_cache_age_days = max_cache_age_days
+        self._cache = CachedSeries(
+            self.cache_dir,
+            max_cache_age_days,
+            self.SOURCE,
+            read_csv_kwargs={"parse_dates": ["date"]},
+        )
+
+    def _key(self, index_code: str):
+        return (_safe_code(index_code),)
 
     def _paths(self, index_code: str):
-        folder = self.cache_dir / _safe_code(index_code)
-        return folder, folder / "history.csv", folder / "metadata.json"
+        return self._cache.paths(*self._key(index_code))
 
     def _load_cache(self, index_code: str) -> Optional[pd.DataFrame]:
-        _, history_path, _ = self._paths(index_code)
-        if not history_path.exists():
-            return None
-        frame = pd.read_csv(history_path, parse_dates=["date"])
-        return self._validate(frame)
+        return self._cache.load(*self._key(index_code), validate=self._validate)
 
     def _cache_is_fresh(self, index_code: str) -> bool:
-        _, history_path, _ = self._paths(index_code)
-        if not history_path.exists():
-            return False
-        age = datetime.now(timezone.utc).timestamp() - history_path.stat().st_mtime
-        return age <= self.max_cache_age_days * 86400
+        return self._cache.is_fresh(*self._key(index_code))
 
     @staticmethod
     def _token() -> str:
@@ -107,50 +108,17 @@ class LeguleguValuationHistory:
         return self._validate(frame)
 
     def fetch(self, index_code: str, force: bool = False) -> ValuationHistoryResult:
-        fetched_at = datetime.now(timezone.utc).isoformat()
-        cached = self._load_cache(index_code)
-        if not force and cached is not None and self._cache_is_fresh(index_code):
-            return ValuationHistoryResult(
-                frame=cached,
-                source=self.SOURCE,
-                fetched_at=fetched_at,
-                from_cache=True,
-                stale_cache=False,
-            )
-
-        try:
-            frame = self._fetch(index_code)
-        except Exception:
-            if cached is None:
-                raise
-            return ValuationHistoryResult(
-                frame=cached,
-                source=self.SOURCE,
-                fetched_at=fetched_at,
-                from_cache=True,
-                stale_cache=True,
-            )
-
-        folder, history_path, metadata_path = self._paths(index_code)
-        folder.mkdir(parents=True, exist_ok=True)
-        frame.to_csv(history_path, index=False)
-        metadata_path.write_text(
-            json.dumps(
-                {
-                    "index_code": index_code,
-                    "source": self.SOURCE,
-                    "fetched_at": fetched_at,
-                    "rows": len(frame),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
+        entry = self._cache.get(
+            *self._key(index_code),
+            fetch=lambda: self._fetch(index_code),
+            validate=self._validate,
+            force=force,
+            metadata={"index_code": index_code},
         )
         return ValuationHistoryResult(
-            frame=frame,
-            source=self.SOURCE,
-            fetched_at=fetched_at,
-            from_cache=False,
-            stale_cache=False,
+            frame=entry.frame,
+            source=entry.source,
+            fetched_at=entry.fetched_at,
+            from_cache=entry.from_cache,
+            stale_cache=entry.stale_cache,
         )
