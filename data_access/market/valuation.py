@@ -2,7 +2,7 @@
 基本面数据源：全市场 PE/PB/股息率 及其历史百分位。
 
 数据来源：
-  - 万得全A（除金融石油石化）：market_monitor/data/wind_a_ex_fin_oil_pe.csv（Wind APP 手动记录）
+  - 万得全A（除金融石油石化）：data/wind_a_ex_fin_oil_pe.csv（Wind APP 手动记录）
   - 其他指数：Wind APP 手动记录数据（wind_app_recorded_data/*.json）
 
 返回格式统一为 {"data": ..., "error": str|None, "updated_at": str}。
@@ -15,13 +15,15 @@ import csv
 from datetime import datetime
 from typing import Dict, Any, Optional, List
 
-# 项目根目录
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 项目根目录与数据目录统一由 data_access.paths 解析
+from data_access.paths import PROJECT_ROOT, data_path
+
+_PROJECT_ROOT = str(PROJECT_ROOT)
 # Wind APP数据目录
 WIND_APP_DATA_DIR = os.path.join(_PROJECT_ROOT, "wind_app_recorded_data")
 
 # 万得全A（除金融石油石化）PE百分位CSV路径
-_WA_PE_CSV_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "wind_a_ex_fin_oil_pe.csv")
+_WA_PE_CSV_PATH = str(data_path("wind_a_ex_fin_oil_pe.csv"))
 
 
 def _load_wind_app_data() -> Dict[str, Dict[str, Any]]:
@@ -93,7 +95,7 @@ def fetch_market_valuation() -> Dict[str, Any]:
     获取全市场估值数据。
 
     数据来源：
-    - 万得全A（除金融石油石化）：market_monitor/data/wind_a_ex_fin_oil_pe.csv（Wind APP 手动记录）
+    - 万得全A（除金融石油石化）：data/wind_a_ex_fin_oil_pe.csv（Wind APP 手动记录）
 
     Returns:
         {

@@ -13,7 +13,7 @@ from market_monitor.analysis.position_manager import (
 )
 from data_access.market import valuation as val_module
 from market_monitor.analysis.zhixing import analyze_stock
-from market_monitor.data.etf_index_mapping import get_market, lookup_by_etf_code
+from market_monitor.etf_index_mapping import get_market, lookup_by_etf_code
 
 # 读取持仓
 with open("data/positions.json", "r") as f:
@@ -99,7 +99,7 @@ print("\n" + "=" * 80)
 print("💹 活跃市值信号（A股专用）")
 print("=" * 80)
 
-csv_path = "market_monitor/data/znz_active_cap.csv"
+csv_path = "data/znz_active_cap.csv"
 if os.path.exists(csv_path):
     import pandas as pd
     df = pd.read_csv(csv_path)

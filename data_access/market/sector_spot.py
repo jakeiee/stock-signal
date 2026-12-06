@@ -17,10 +17,13 @@
 """
 
 import time
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
+
+from data_access.contracts import DataResult
 
 
 def _safe_float(val, default: float = 0.0) -> float:
@@ -49,19 +52,14 @@ def _result(
     error: Optional[str] = None,
     data_date: Optional[str] = None,
     all_zero: bool = False,
-) -> Dict[str, Any]:
-    return {
-        "rows": rows,
-        "source": source,
-        "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "data_date": data_date,
-        "all_zero": all_zero,
-        "is_stale": bool(error) or all_zero,
-        "error": error,
-    }
+) -> DataResult:
+    payload = {"rows": rows, "all_zero": all_zero}
+    if error:
+        return DataResult.failed(error, source=source, payload=payload, data_date=data_date)
+    return DataResult.ok(payload, source=source, data_date=data_date, is_stale=all_zero)
 
 
-def fetch_board_change_snapshot(tries: int = 3, delay: float = 1.5) -> Dict[str, Any]:
+def fetch_board_change_snapshot(tries: int = 3, delay: float = 1.5) -> DataResult:
     """东方财富板块当日快照（含涨跌幅与主力净流入）。"""
     try:
         import akshare as ak
@@ -87,7 +85,7 @@ def fetch_board_change_snapshot(tries: int = 3, delay: float = 1.5) -> Dict[str,
     return _result(rows, "eastmoney stock_board_change_em", all_zero=all_zero)
 
 
-def fetch_industry_spot_snapshot(tries: int = 3, delay: float = 1.5) -> Dict[str, Any]:
+def fetch_industry_spot_snapshot(tries: int = 3, delay: float = 1.5) -> DataResult:
     """东方财富行业板块当日快照。"""
     try:
         import akshare as ak
@@ -108,7 +106,7 @@ def fetch_industry_spot_snapshot(tries: int = 3, delay: float = 1.5) -> Dict[str
     return _result(rows, "eastmoney stock_board_industry_spot_em")
 
 
-def fetch_sw_industry_snapshot(tries: int = 2, delay: float = 1.0) -> Dict[str, Any]:
+def fetch_sw_industry_snapshot(tries: int = 2, delay: float = 1.0) -> DataResult:
     """申万一级行业当日涨跌（末两根日线折算）。"""
     try:
         import akshare as ak
@@ -155,15 +153,14 @@ def _sw_change_pct(code: str, tries: int, delay: float) -> Optional[float]:
     return None
 
 
-def fetch_industry_snapshot() -> Dict[str, Any]:
+def fetch_industry_snapshot() -> DataResult:
     """行业当日快照：东财 spot 优先，失败回落申万一级。"""
     spot = fetch_industry_spot_snapshot()
     if spot["rows"]:
         return spot
     sw = fetch_sw_industry_snapshot()
     if sw["rows"]:
-        sw["source"] = f"{sw['source']}（东财 spot 失败回落）"
-        return sw
+        return replace(sw, source=f"{sw.source}（东财 spot 失败回落）")
     return _result(
         [],
         "none",

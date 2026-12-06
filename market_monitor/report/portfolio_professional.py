@@ -50,6 +50,20 @@ import pandas as pd
 import warnings
 warnings.filterwarnings('ignore')
 
+from market_monitor.report.feishu_doc_blocks import (
+    build_doc_blocks,
+    build_simple_table,
+    make_heading_block,
+    make_rich_text_block,
+    make_sep_block,
+    make_text_block,
+    parse_html_table,
+    parse_inline_text,
+)
+from market_monitor.report.portfolio_analysis import analyze_etf, calculate_technical
+from market_monitor.report.portfolio_data import get_etf_nav, get_index_data, get_realtime_price
+
+
 # 仓位管理模块
 from market_monitor.analysis.position_manager import PositionManager, Market
 
@@ -60,7 +74,7 @@ from data_access.market.hk_tech_valuation import fetch_hk_tech_valuation
 from data_access.market.shiller_api import fetch_us_cape_valuation
 
 # 统一ETF映射（从唯一数据源导入）
-from market_monitor.data.etf_index_mapping import (
+from market_monitor.etf_index_mapping import (
     lookup_by_etf_code as _lookup_etf, is_unsupported_index,
 )
 
@@ -71,179 +85,18 @@ from market_monitor.analysis.zhixing import comprehensive_score as _comprehensiv
 
 # ── 数据获取 ──────────────────────────────────────────────────────────────────
 
-def get_index_data(index_code_xalpha: str) -> pd.DataFrame:
-    """获取指数历史数据（取数下沉到 data_access.market.ohlcv）。"""
-    from data_access.market.ohlcv import fetch_index_ohlcv
-
-    res = fetch_index_ohlcv(index_code_xalpha)
-    df = res.get("df")
-    if df is None or df.empty:
-        print(f"  [错误] 获取 {index_code_xalpha} 数据失败: {res.get('error')}")
-        return pd.DataFrame()
-
-    df = df.copy()
-    # 补全缺失列（上游只提供 close 时以 close 填充，KDJ 将退化为中性）
-    for col in ["high", "low", "open"]:
-        if col not in df.columns:
-            df[col] = df["close"]
-    if "volume" not in df.columns:
-        df["volume"] = 0.0
-    df["date"] = pd.to_datetime(df["date"])
-    return df.sort_values("date").reset_index(drop=True)
 
 
-def calculate_technical(df: pd.DataFrame) -> pd.DataFrame:
-    """计算技术指标（调用 zhixing 统一入口，向后兼容包装器）"""
-    return _compute_indicators(df)
 
 
 # ── 信号兼容映射（三级→五级） ─────────────────────────────────────────────────
 # 旧的 STRONG/WATCH/DANGER 统一到五级信号体系
 _SIGNAL_COMPAT = {"STRONG": "BUY", "WATCH": "HOLD_BULL", "DANGER": "HOLD_BEAR"}
 
-def analyze_etf(etf_code: str, etf_name: str, index_code: str, index_name: str) -> Dict:
-    """分析单只ETF（使用 zhixing 统一指标计算和信号系统）"""
-    print(f"  [{etf_code}] {etf_name} -> {index_name}")
-
-    # 获取数据
-    df = get_index_data(index_code)
-    if df.empty:
-        return None
-
-    # 计算技术指标（zhixing 统一入口）
-    df = calculate_technical(df)
-    if len(df) < 60:
-        return None
-
-    latest = df.iloc[-1]
-    prev = df.iloc[-2] if len(df) >= 2 else latest
-
-    # 使用 zhixing 五级信号体系
-    trend_status = _get_trend_status(df)
-    if "error" in trend_status:
-        return None
-    signal = trend_status["signal"]  # BUY/HOLD_BULL/HOLD_NEUTRAL/HOLD_BEAR/SELL
-    position = trend_status["position"]  # 多头排列/空头排列/纠缠整理
-
-    # 综合评分
-    score_result = _comprehensive_score(df)
-    pattern_score = score_result.get("total_score", 0)
-    summary = score_result.get("summary", "")
-    reversal_score = score_result.get("reversal_score", 0)
-    reversal_detail = score_result.get("reversal_detail", "")
-
-    # 知行趋势线
-    short_trend = latest.get("zx_short", 0)
-    long_trend = latest.get("zx_long", 0)
-    close_price = latest.get("close", 0)
-
-    # 前一天数据（用于计算偏离变化）
-    prev_short = prev.get("zx_short", 0)
-    prev_close = prev.get("close", 0)
-
-    # 偏离比例（从 DataFrame 直接取）
-    close_pct_short = latest.get("close_pct_short", 0) or ((close_price / short_trend) - 1) * 100 if short_trend else 0
-    close_pct_long = latest.get("close_pct_long", 0) or ((close_price / long_trend) - 1) * 100 if long_trend else 0
-    short_pct_long = latest.get("short_pct_long", 0) or ((short_trend / long_trend) - 1) * 100 if long_trend else 0
-    prev_close_pct = ((prev_close / prev_short) - 1) * 100 if prev_short else 0
-    close_deviation_change = close_pct_short - prev_close_pct
-
-    # 三线位置 / 均线排列（从 DataFrame 直接取）
-    line_position = latest.get("line_position", "三线纠缠")
-    ma_pattern = latest.get("ma_pattern", "均线纠缠")
-
-    # 异常量能
-    abnormal = []
-    price_pos = latest.get("price_pos_60d", 50)
-    is_huge = latest.get("vol_ratio", 1) > 3
-    if is_huge and price_pos < 30:
-        abnormal.append({"type": "底部放巨量", "description": "低位出现巨量，可能预示反转", "severity": "positive"})
-    if is_huge and price_pos > 70:
-        price_change = latest.get("price_change", 0) * 100
-        if price_change < 2:
-            abnormal.append({"type": "顶部放量滞涨", "description": f"高位放量但涨幅仅{price_change:.2f}%", "severity": "warning"})
-    if not latest.get("vol_match", False) and latest.get("vol_ratio", 1) > 1.2:
-        if price_pos > 60 and latest.get("price_change", 0) > 0:
-            abnormal.append({"type": "顶背离", "description": "价涨量缩，上涨动力不足", "severity": "warning"})
-        elif price_pos < 40 and latest.get("price_change", 0) < 0:
-            abnormal.append({"type": "底背离", "description": "价跌量缩，可能企稳", "severity": "positive"})
-
-    return {
-        "etf_code": etf_code,
-        "etf_name": etf_name,
-        "index_code": index_code,
-        "index_name": index_name,
-        "close": close_price,
-        "zx_short": short_trend,
-        "zx_long": long_trend,
-        "ma5": latest.get("ma5", 0),
-        "ma10": latest.get("ma10", 0),
-        "ma14": latest.get("ma14", 0),
-        "ma20": latest.get("ma20", 0),
-        "ma28": latest.get("ma28", 0),
-        "ma57": latest.get("ma57", 0),
-        "ma60": latest.get("ma60", 0),
-        "ma114": latest.get("ma114", 0),
-        "kdj_k": latest.get("kdj_k", 0),
-        "kdj_d": latest.get("kdj_d", 0),
-        "kdj_j": latest.get("kdj_j", 0),
-        "macd_diff": latest.get("macd_diff", 0),
-        "macd_dea": latest.get("macd_dea", 0),
-        "macd_hist": latest.get("macd_hist", 0),
-        "rsi14": latest.get("rsi14", 50),
-        "vol_ratio": latest.get("vol_ratio", 1),
-        "vol_match": latest.get("vol_match", False),
-        "price_pos_60d": price_pos,
-        "signal": signal,
-        "position": position,
-        "pattern_score": pattern_score,
-        "summary": summary,
-        "reversal_score": reversal_score,
-        "reversal_detail": reversal_detail,
-        "abnormal_signals": abnormal,
-        "close_pct_short": close_pct_short,
-        "close_pct_long": close_pct_long,
-        "short_pct_long": short_pct_long,
-        "close_deviation_change": close_deviation_change,
-        "line_position": line_position,
-        "ma_pattern": ma_pattern,
-    }
 
 
-def get_realtime_price(codes: list) -> dict:
-    """获取ETF实时价格（取数下沉到 data_access.market.realtime）。"""
-    from data_access.market.realtime import fetch_etf_realtime_prices
-
-    res = fetch_etf_realtime_prices(codes)
-    prices = res.get("prices") or {}
-    if not prices:
-        print(f"  [警告] 实时价格获取失败: {res.get('error')}")
-    elif res.get("missing"):
-        print(f"  [警告] 以下ETF无有效报价: {', '.join(res['missing'])}")
-    return prices
 
 
-def get_etf_nav(code: str) -> tuple:
-    """获取ETF最新累计净值与日期（仅作参考展示）。
-
-    口径说明：data_access.market.etf_history.PublicFundTotalValue 提供**累计净值**
-    （单位净值 + 累计分红），与原 xalpha FundInfo 的单位净值口径不同。
-    本函数不参与市值与盈亏计算（市值使用实时价），仅用于展示。
-    """
-    from pathlib import Path
-    from data_access.market.etf_history import PublicFundTotalValue
-
-    try:
-        cache_dir = Path(__file__).resolve().parents[2] / "data" / "history" / "fund_total_value"
-        result = PublicFundTotalValue(cache_dir).fetch(code)
-        frame = result.frame
-        if frame is None or frame.empty:
-            return 0.0, None
-        latest = frame.iloc[-1]
-        return float(latest["close"]), str(pd.to_datetime(latest["date"]).date())
-    except Exception as e:
-        print(f"  [警告] 获取 {code} 净值失败: {e}")
-        return 0.0, None
 
 
 class ProfessionalETFReportGenerator:
@@ -635,7 +488,7 @@ class ProfessionalETFReportGenerator:
         try:
             from data_access.market.etf_selector import get_selection_etfs
             from market_monitor.analysis.zhixing import fetch_index_history_xalpha, get_trend_status, comprehensive_score
-            from market_monitor.data.etf_index_mapping import lookup_by_index_name
+            from market_monitor.etf_index_mapping import lookup_by_index_name
             
             # ── Phase 1: 东方财富API初筛 ──────────────────────────────────
             result1 = get_selection_etfs(scale_min=5000)
@@ -808,7 +661,7 @@ class ProfessionalETFReportGenerator:
     def _generate_history_section(self) -> str:
         """生成历史对比章节（本周vs上周信号变化）。"""
         try:
-            from market_monitor.data.portfolio_db import get_db
+            from market_monitor.portfolio_db import get_db
             db = get_db()
             changes = db.get_signal_changes(self.report_date)
             
@@ -1347,7 +1200,7 @@ class ProfessionalETFReportGenerator:
 
         # 异步保存快照到 SQLite（不阻塞报告生成）
         try:
-            from market_monitor.data.portfolio_db import get_db
+            from market_monitor.portfolio_db import get_db
             db = get_db()
             db.save_snapshot(self.report_date, self.results)
         except Exception:
@@ -1463,249 +1316,35 @@ class ProfessionalETFReportGenerator:
     
     @staticmethod
     def _make_text_block(content: str, bold: bool = False) -> dict:
-        """创建普通文本块。"""
-        style = {'bold': bold} if bold else {}
-        return {
-            'block_type': 2,
-            'text': {
-                'elements': [{'text_run': {'content': content, 'text_element_style': style}}],
-                'style': {}
-            }
-        }
+        return make_text_block(content, bold)
     
     @staticmethod
     def _make_heading_block(level: int, content: str) -> dict:
-        """创建标题块 (level 1-9)。block_type: 3=H1, 4=H2, ... 11=H9"""
-        return {
-            'block_type': min(2 + level, 11),
-            f'heading{min(level, 9)}': {
-                'elements': [{'text_run': {'content': content}}],
-                'style': {}
-            }
-        } if level <= 9 else ProfessionalETFReportGenerator._make_text_block(content)
+        return make_heading_block(level, content)
     
     @staticmethod
     def _make_sep_block() -> dict:
-        """创建分隔文本块（因 divider block_type=31 不支持作为 children）。"""
-        return {'block_type': 2, 'text': {
-            'elements': [{'text_run': {'content': '━━━━━━━━━━━━━━━━━━━━━━━━━━━━'}}],
-            'style': {}
-        }}
+        return make_sep_block()
     
-    @classmethod
-    def _make_rich_text_block(cls, parts: list) -> dict:
-        """创建富文本块（支持混合粗体/普通文本）。
-        
-        parts: [("普通文本", False), ("粗体文本", True), ...]
-        """
-        elements = []
-        for text, bold in parts:
-            elements.append({
-                'text_run': {
-                    'content': text,
-                    'text_element_style': {'bold': bold} if bold else {}
-                }
-            })
-        return {'block_type': 2, 'text': {'elements': elements, 'style': {}}}
+    @staticmethod
+    def _make_rich_text_block(parts: list) -> dict:
+        return make_rich_text_block(parts)
 
-    @classmethod
-    def _build_simple_table(cls, headers: list, rows: list) -> list:
-        """将表格转换为格式化文本块列表。
-        
-        headers: ["列1", "列2", ...]
-        rows: [["r1c1", "r1c2"], ["r2c1", "r2c2"], ...]
-        """
-        if not headers or not rows:
-            return []
-        
-        ncols = len(headers)
-        
-        # 计算每列宽度
-        col_widths = [len(str(h)) for h in headers]
-        for row in rows:
-            for j, cell in enumerate(row[:ncols]):
-                col_widths[j] = max(col_widths[j], min(len(str(cell)), 20))
-        
-        blocks = []
-        
-        # 表头块（加粗）
-        header_parts = []
-        for i, h in enumerate(headers):
-            if i > 0:
-                header_parts.append(('  ', False))
-            header_parts.append((str(h), True))
-        
-        # 分隔线
-        sep = '─' * (sum(col_widths) + (ncols - 1) * 2)
-        
-        blocks.append({
-            'block_type': 2, 'text': {
-                'elements': [{'text_run': {'content': txt, 'text_element_style': {'bold': bold}}} 
-                           for txt, bold in header_parts],
-                'style': {}
-            }
-        })
-        blocks.append({'block_type': 2, 'text': {
-            'elements': [{'text_run': {'content': sep}}], 'style': {}
-        }})
-        
-        # 数据行（每5行一组）
-        for row in rows:
-            row_parts = []
-            for j in range(ncols):
-                if j > 0:
-                    row_parts.append('  ')
-                c = str(row[j]) if j < len(row) else ''
-                row_parts.append(c[:col_widths[j]*3].ljust(col_widths[j]))
-            blocks.append({'block_type': 2, 'text': {
-                'elements': [{'text_run': {'content': ''.join(row_parts)}}],
-                'style': {}
-            }})
-        
-        return blocks
+    @staticmethod
+    def _build_simple_table(headers: list, rows: list) -> list:
+        return build_simple_table(headers, rows)
     
-    @classmethod
-    def _build_doc_blocks(cls, xml: str) -> list:
-        """将报告XML转换为飞书Docx Block列表。"""
-        blocks = []
-        lines = xml.split('\n')
-        i = 0
-        
-        in_table = False
-        table_lines = []
-        
-        while i < len(lines):
-            line = lines[i].strip()
-            
-            # 处理表格
-            if '<table>' in line:
-                in_table = True
-                table_lines = [line]
-                i += 1
-                continue
-            
-            if in_table:
-                table_lines.append(line)
-                if '</table>' in line:
-                    in_table = False
-                    table_text = ' '.join(table_lines)
-                    headers, rows = cls._parse_html_table(table_text)
-                    if headers and rows:
-                        blocks.extend(cls._build_simple_table(headers, rows))
-                    table_lines = []
-                i += 1
-                continue
-            
-            # 处理标题（跳过，飞书文档已有独立标题，不重复添加 H1）
-            title_match = re.match(r'<title>(.*)</title>', line)
-            if title_match:
-                i += 1
-                continue
-            
-            h_match = re.match(r'<h1>(.*)</h1>', line)
-            if h_match:
-                blocks.append(cls._make_sep_block())
-                blocks.append(cls._make_heading_block(2, h_match.group(1).strip()))
-                i += 1
-                continue
-            
-            h2_match = re.match(r'<h2>(.*)</h2>', line)
-            if h2_match:
-                blocks.append(cls._make_heading_block(3, h2_match.group(1).strip()))
-                i += 1
-                continue
-            
-            # 处理列表
-            li_match = re.match(r'<li>(.*)</li>', line)
-            if li_match:
-                text = re.sub(r'<[^>]+>', '', li_match.group(1))
-                blocks.append({'block_type': 2, 'text': {
-                    'elements': [{'text_run': {'content': '• ' + text}}],
-                    'style': {}
-                }})
-                i += 1
-                continue
-            
-            # 处理 callout
-            if '<callout' in line:
-                i += 1
-                callout_text = ''
-                while i < len(lines) and '</callout>' not in lines[i]:
-                    part = re.sub(r'<[^>]+>', '', lines[i]).strip()
-                    if part:
-                        callout_text += part + '\n'
-                    i += 1
-                if callout_text.strip():
-                    blocks.append(cls._make_sep_block())
-                    blocks.append(cls._make_text_block('⚠️ ' + callout_text.strip()))
-                i += 1
-                continue
-            
-            # 处理普通段落
-            p_match = re.match(r'<p>(.*)</p>', line)
-            if p_match:
-                text = cls._parse_inline_text(p_match.group(1))
-                blocks.append(text)
-                i += 1
-                continue
-            
-            # 空行跳过
-            if not line:
-                i += 1
-                continue
-            
-            # 其他：作为普通文本
-            clean = re.sub(r'<[^>]+>', '', line).strip()
-            if clean and not clean.startswith('<'):
-                blocks.append(cls._make_text_block(clean))
-            
-            i += 1
-        
-        # 末尾（XML 中已有免责声明+报告时间，不再重复添加）
-        return blocks
+    @staticmethod
+    def _build_doc_blocks(xml: str) -> list:
+        return build_doc_blocks(xml)
     
-    @classmethod
-    def _parse_html_table(cls, html_text: str) -> tuple:
-        """解析HTML表格，返回 (headers, rows)。"""
-        # 提取表头
-        headers = []
-        th_match = re.findall(r'<th>(.*?)</th>', html_text, re.DOTALL)
-        for h in th_match:
-            headers.append(re.sub(r'<[^>]+>', '', h).strip())
-        
-        # 提取行
-        rows = []
-        tr_blocks = re.findall(r'<tr>(.*?)</tr>', html_text, re.DOTALL)
-        for tr in tr_blocks:
-            tds = re.findall(r'<td>(.*?)</td>', tr, re.DOTALL)
-            if tds:
-                row = [re.sub(r'<[^>]+>', '', td).strip() for td in tds]
-                if any(row):  # 跳过全空行
-                    rows.append(row)
-        
-        return headers, rows
+    @staticmethod
+    def _parse_html_table(html_text: str) -> tuple:
+        return parse_html_table(html_text)
     
-    @classmethod
-    def _parse_inline_text(cls, text: str):
-        """解析内联文本（支持 <b>粗体</b> 和 <em>斜体</em>），并解码 HTML 实体。"""
-        # 解码 HTML 实体
-        text = text.replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
-        
-        # 提取所有内联标签
-        parts = []
-        last_end = 0
-        for m in re.finditer(r'<(b|em|i)>(.*?)</\1>', text):
-            if m.start() > last_end:
-                parts.append((text[last_end:m.start()], False))
-            parts.append((m.group(2), True))  # bold or italic → bold
-            last_end = m.end()
-        if last_end < len(text):
-            parts.append((text[last_end:], False))
-        
-        if not parts:
-            return cls._make_text_block(text)
-        
-        return cls._make_rich_text_block(parts)
+    @staticmethod
+    def _parse_inline_text(text: str):
+        return parse_inline_text(text)
 
     def build_feishu_card(self, doc_url: str = None) -> dict:
         """构建飞书卡片消息 v2 — 精简单列表（信号+名称+评估+盈亏+建议）"""

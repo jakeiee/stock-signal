@@ -376,7 +376,7 @@ class MacroReportStep(Step):
     ):
         super().__init__(config)
         self.enabled = enabled
-        self.output_dir = output_dir or str(PROJECT_ROOT / "market_monitor" / "data")
+        self.output_dir = output_dir or str(PROJECT_ROOT / "outputs")
 
     def validate(self) -> bool:
         return True
@@ -503,7 +503,7 @@ def create_market_harness(
     # Step 9: 宏观报告（可选）
     harness.add_step(MacroReportStep(
         enabled=macro,
-        output_dir=str(PROJECT_ROOT / "market_monitor" / "data"),
+        output_dir=str(PROJECT_ROOT / "outputs"),
         config=StepConfig(
             metadata={"description": "宏观交易分析报告"}
         )

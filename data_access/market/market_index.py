@@ -28,6 +28,8 @@ from typing import Dict, Any, Optional
 import pandas as pd
 import numpy as np
 
+from data_access.contracts import DataResult
+
 # 数据延迟超过该天数视为 stale（非交易日容忍度放宽到 5 天）
 STALE_DAYS = 5
 
@@ -74,7 +76,7 @@ def _stale_flag(data_date: Optional[str]) -> bool:
         return True
 
 
-def get_index_daily(symbol: str, days: int = 250) -> Dict[str, Any]:
+def get_index_daily(symbol: str, days: int = 250) -> DataResult:
     """
     获取指数日线。优先新浪，东财兜底。
 
@@ -83,7 +85,7 @@ def get_index_daily(symbol: str, days: int = 250) -> Dict[str, Any]:
         days: 返回最近 N 天
 
     Returns:
-        {df, source, data_date, is_stale, error}
+        DataResult，payload 含 df
     """
     # 1) 新浪源（周末可用）
     try:
@@ -93,11 +95,10 @@ def get_index_daily(symbol: str, days: int = 250) -> Dict[str, Any]:
             raise RuntimeError("sina empty")
         df = _normalize(df)
         dd = df["date"].iloc[-1]
-        return {
-            "df": df.tail(days), "source": "sina",
-            "data_date": str(dd.date()), "is_stale": _stale_flag(str(dd.date())),
-            "error": None,
-        }
+        return DataResult.ok(
+            {"df": df.tail(days)}, source="sina",
+            data_date=str(dd.date()), is_stale=_stale_flag(str(dd.date())),
+        )
     except Exception as se:
         # 2) 东财兜底（限流时可能失败）
         try:
@@ -107,19 +108,18 @@ def get_index_daily(symbol: str, days: int = 250) -> Dict[str, Any]:
                 raise RuntimeError("em empty")
             df = _normalize(df, has_amount=True)
             dd = df["date"].iloc[-1]
-            return {
-                "df": df.tail(days), "source": "eastmoney-em",
-                "data_date": str(dd.date()), "is_stale": _stale_flag(str(dd.date())),
-                "error": None,
-            }
+            return DataResult.ok(
+                {"df": df.tail(days)}, source="eastmoney-em",
+                data_date=str(dd.date()), is_stale=_stale_flag(str(dd.date())),
+            )
         except Exception as ee:
-            return {
-                "df": pd.DataFrame(), "source": "none", "data_date": None,
-                "is_stale": True, "error": f"sina:{type(se).__name__}; em:{type(ee).__name__}",
-            }
+            return DataResult.failed(
+                f"sina:{type(se).__name__}; em:{type(ee).__name__}",
+                payload={"df": pd.DataFrame()},
+            )
 
 
-def get_stock_daily(symbol: str, days: int = 250) -> Dict[str, Any]:
+def get_stock_daily(symbol: str, days: int = 250) -> DataResult:
     """新浪个股/ETF 日线（含 amount）。用作板块/行业替代源。"""
     try:
         import akshare as ak
@@ -128,16 +128,14 @@ def get_stock_daily(symbol: str, days: int = 250) -> Dict[str, Any]:
             raise RuntimeError("empty")
         df = _normalize(df, has_amount=True)
         dd = df["date"].iloc[-1]
-        return {
-            "df": df.tail(days), "source": "sina",
-            "data_date": str(dd.date()), "is_stale": _stale_flag(str(dd.date())),
-            "error": None,
-        }
+        return DataResult.ok(
+            {"df": df.tail(days)}, source="sina",
+            data_date=str(dd.date()), is_stale=_stale_flag(str(dd.date())),
+        )
     except Exception as e:
-        return {
-            "df": pd.DataFrame(), "source": "none", "data_date": None,
-            "is_stale": True, "error": f"sina:{type(e).__name__}",
-        }
+        return DataResult.failed(
+            f"sina:{type(e).__name__}", payload={"df": pd.DataFrame()}
+        )
 
 
 # ── 申万行业代码 → 新浪可替代指数（风格割裂 / 加速预警用）────────────────────
@@ -167,7 +165,7 @@ def resolve_index_symbol(symbol: str) -> str:
     return SW_TO_SINA.get(symbol, symbol)
 
 
-def get_sector_daily(sector_name: str, days: int = 250) -> Dict[str, Any]:
+def get_sector_daily(sector_name: str, days: int = 250) -> DataResult:
     """
     板块日线：优先映射到新浪「中证行业指数」；否则东财行业历史兜底。
 
@@ -176,7 +174,7 @@ def get_sector_daily(sector_name: str, days: int = 250) -> Dict[str, Any]:
         days: 回溯天数
 
     Returns:
-        {df, source, data_date, is_stale, error, resolved_code}
+        DataResult，payload 含 df 与 resolved_code
     """
     code = None
     for key, val in SECTOR_INDEX_MAP.items():
@@ -184,9 +182,7 @@ def get_sector_daily(sector_name: str, days: int = 250) -> Dict[str, Any]:
             code = val
             break
     if code:
-        res = get_index_daily(code, days)
-        res["resolved_code"] = code
-        return res
+        return get_index_daily(code, days).with_payload(resolved_code=code)
     # 兜底：东财行业历史（限流时可能失败）
     try:
         import akshare as ak
@@ -195,44 +191,38 @@ def get_sector_daily(sector_name: str, days: int = 250) -> Dict[str, Any]:
             raise RuntimeError("em industry empty")
         df = _normalize(df, date_col="日期", has_amount=True)
         dd = df["date"].iloc[-1]
-        return {
-            "df": df.tail(days), "source": "eastmoney-em",
-            "data_date": str(dd.date()), "is_stale": _stale_flag(str(dd.date())),
-            "error": None, "resolved_code": None,
-        }
+        return DataResult.ok(
+            {"df": df.tail(days), "resolved_code": None}, source="eastmoney-em",
+            data_date=str(dd.date()), is_stale=_stale_flag(str(dd.date())),
+        )
     except Exception as e:
-        return {
-            "df": pd.DataFrame(), "source": "none", "data_date": None,
-            "is_stale": True, "error": f"sector:{type(e).__name__}", "resolved_code": None,
-        }
+        return DataResult.failed(
+            f"sector:{type(e).__name__}",
+            payload={"df": pd.DataFrame(), "resolved_code": None},
+        )
 
 
-def get_market_turnover(days: int = 30) -> Dict[str, Any]:
+def get_market_turnover(days: int = 30) -> DataResult:
     """
     全市场成交额（亿元）——数据源：中证全指 000985，直接从中证官网拉（非东财，周末可用）。
 
     这是成交量分水岭信号的「正统」数据源：博主说的「3.5万亿成交」就是全市场成交额，
     与 STATE_DEFINITIONS 里的「万亿」原话口径完全一致。返回时间序列可算 MA20 / 量比。
 
-    复用项目已接入的 protected_data_sources.capital._csindex_ohlcv，不重复造轮子。
+    复用项目已接入的 data_access.market.capital._csindex_ohlcv，不重复造轮子。
 
     Returns:
-        {df, source, data_date, is_stale, error}
-        df columns: date, turnover(亿元), ma20_turnover, volume_ratio
+        DataResult，payload 含 df（date, turnover(亿元), ma20_turnover, volume_ratio）
     """
     try:
-        from protected_data_sources.capital import _csindex_ohlcv
+        from data_access.market.capital import _csindex_ohlcv
         df = _csindex_ohlcv("000985", days=days + 20)
     except Exception as e:
-        return {
-            "df": pd.DataFrame(), "source": "none", "data_date": None,
-            "is_stale": True, "error": f"csindex:{type(e).__name__}:{e}",
-        }
+        return DataResult.failed(
+            f"csindex:{type(e).__name__}:{e}", payload={"df": pd.DataFrame()}
+        )
     if df is None or df.empty:
-        return {
-            "df": pd.DataFrame(), "source": "none", "data_date": None,
-            "is_stale": True, "error": "csindex empty",
-        }
+        return DataResult.failed("csindex empty", payload={"df": pd.DataFrame()})
     df = df.copy()
     df["turnover"] = df["turnover"].astype(float)
     df = df.sort_values("date").reset_index(drop=True)
@@ -242,10 +232,9 @@ def get_market_turnover(days: int = 30) -> Dict[str, Any]:
     ).mean()
     df["volume_ratio"] = df["turnover"] / df["ma20_turnover"].replace(0, 1)
     dd = df["date"].iloc[-1]
-    return {
-        "df": df[["date", "turnover", "ma20_turnover", "volume_ratio"]],
-        "source": "csindex(中证全指)",
-        "data_date": str(dd),
-        "is_stale": _stale_flag(str(dd)),
-        "error": None,
-    }
+    return DataResult.ok(
+        {"df": df[["date", "turnover", "ma20_turnover", "volume_ratio"]]},
+        source="csindex(中证全指)",
+        data_date=str(dd),
+        is_stale=_stale_flag(str(dd)),
+    )

@@ -1,3 +1,42 @@
+"""仓位管理门面。
+
+类型与默认配置拆分到 position_types / position_defaults，
+配置读写拆分到 position_config_io；此处保留 PositionManager 与自测入口，
+并统一导出，调用方导入方式不变。
+"""
+import json
+import os
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass, field
+
+from market_monitor.analysis.position_types import (
+    AllocationSummary,
+    Market,
+    MarketConfig,
+    PositionAllocation,
+    StopLossRule,
+    Style,
+    StyleConfig,
+    TrendDirection,
+    ValuationLevel,
+)
+from market_monitor.analysis.position_defaults import (
+    CONFIG_FILE_PATH,
+    DEFAULT_MARKET_CONFIGS,
+    DEFAULT_STOP_LOSS_RULES,
+    DEFAULT_STYLE_CONFIGS,
+    LOSS_DOLLAR_COST_AVGING,
+    PROJECT_ROOT,
+)
+from market_monitor.analysis.position_config_io import (
+    load_config_from_json,
+    save_config_to_json,
+)
+
+
 """
 仓位管理系统 - Position Management System
 
@@ -29,222 +68,7 @@
     rebalance = pm.suggest_rebalance(positions, valuations)
 """
 
-import json
-import os
-from datetime import datetime
-from enum import Enum
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple
-from dataclasses import dataclass, field
-
-# ── 枚举定义 ──────────────────────────────────────────────────────────────────
-
-class Market(Enum):
-    """市场枚举"""
-    A_STOCK = "a_stock"      # A股
-    HK_STOCK = "hk_stock"     # 港股
-    US_STOCK = "us_stock"     # 美股
-    CASH = "cash"             # 现金/债券
-
-
-class Style(Enum):
-    """风格枚举"""
-    HIGH_ELASTICITY = "high_elasticity"  # 高弹性（科技/成长）
-    HIGH_DIVIDEND = "high_dividend"      # 高分红（价值/红利）
-    BALANCED = "balanced"                # 均衡配置
-
-
-class ValuationLevel(Enum):
-    """估值水平枚举"""
-    EXTREMELY_LOW = "extremely_low"   # 极度低估
-    LOW = "low"                       # 低估
-    FAIR = "fair"                     # 合理
-    HIGH = "high"                     # 偏高
-    EXTREMELY_HIGH = "extremely_high" # 极度偏高
-
-
-class TrendDirection(Enum):
-    """趋势方向枚举（基于知行信号）"""
-    BULLISH = "bullish"      # 知行买入/知行持有
-    BEARISH = "bearish"      # 知行卖出
-    NEUTRAL = "neutral"      # 知行观望
-
-
-# ── 数据类定义 ────────────────────────────────────────────────────────────────
-
-@dataclass
-class MarketConfig:
-    """市场配置"""
-    name: str
-    market: Market
-    max_allocation: float       # 最大仓位上限
-    valuation_metric: str        # 估值指标 (PE/PB/CAPE)
-    low_threshold: float         # 低估阈值
-    high_threshold: float        # 高估阈值
-
-    # 估值调整系数（基于估值百分位）
-    coef_extremely_low: float = 1.5
-    coef_low: float = 1.2
-    coef_fair: float = 1.0
-    coef_high: float = 0.7
-    coef_extremely_high: float = 0.4
-
-    # 趋势系数
-    coef_bullish: float = 1.2
-    coef_bearish: float = 0.7
-    coef_neutral: float = 1.0
-
-    # 活跃市值信号配置（仅A股使用）
-    active_market_cap_signal: str = "neutral"  # bullish/neutral/bearish
-    active_market_cap_csv_path: str = ""       # CSV文件路径
-
-
-@dataclass
-class StyleConfig:
-    """风格配置"""
-    name: str
-    style: Style
-    max_allocation: float       # 最大仓位上限
-    volatility_level: str       # 波动等级 (high/medium/low)
-    description: str = ""
-
-
-@dataclass
-class StopLossRule:
-    """止损规则"""
-    loss_pct: float             # 亏损比例
-    action: str                 # 动作 (watch/reduce/quit/double_down)
-    description: str = ""
-    position_scale: float = 0   # 加仓比例（仅适用于加仓场景）
-
-
-@dataclass
-class PositionAllocation:
-    """仓位配置结果"""
-    code: str
-    name: str
-    market: Market
-    style: Style
-
-    current_weight: float       # 当前权重
-    target_weight: float        # 目标权重
-    adjustment: float           # 调整幅度 (+/-)
-
-    valuation_level: ValuationLevel = ValuationLevel.FAIR
-    valuation_percentile: float = 50.0
-    trend: TrendDirection = TrendDirection.NEUTRAL
-
-    current_loss_pct: float = 0.0
-    stop_loss_action: str = ""
-
-    # 估值仓位计算详情
-    base_weight: float = 0.0     # 基础仓位
-    valuation_coef: float = 1.0  # 估值系数
-    trend_coef: float = 1.0     # 趋势系数
-
-
-@dataclass
-class AllocationSummary:
-    """配置汇总"""
-    generated_at: str
-    total_value: float
-
-    # 市场配置
-    market_allocations: Dict[str, float] = field(default_factory=dict)
-    market_targets: Dict[str, float] = field(default_factory=dict)
-
-    # 风格配置
-    style_allocations: Dict[str, float] = field(default_factory=dict)
-    style_targets: Dict[str, float] = field(default_factory=dict)
-
-    # 组合指标
-    total_equity_ratio: float = 0.0   # 权益仓位占比
-    cash_ratio: float = 0.0           # 现金仓位占比
-    expected_volatility: float = 0.0   # 预期波动率
-    risk_level: str = "medium"         # 风险等级
-
-    # 调仓建议
-    rebalance_needed: bool = False
-    rebalance_items: List[Dict] = field(default_factory=list)
-
-
-# ── 默认配置 ──────────────────────────────────────────────────────────────────
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CONFIG_FILE_PATH = PROJECT_ROOT / "config" / "position_config.json"
-
-# 全局配置缓存
 _config_cache: Dict = {}
-
-DEFAULT_MARKET_CONFIGS: Dict[Market, MarketConfig] = {
-    Market.A_STOCK: MarketConfig(
-        name="A股（万得全A除金融石油石化）",
-        market=Market.A_STOCK,
-        max_allocation=0.35,
-        valuation_metric="wind_a_ex_fin_oil_pe_percentile",
-        low_threshold=0.30,
-        high_threshold=0.70,
-    ),
-    Market.HK_STOCK: MarketConfig(
-        name="港股（恒生科技）",
-        market=Market.HK_STOCK,
-        max_allocation=0.35,
-        valuation_metric="hst_tech_pe_percentile",
-        low_threshold=0.30,
-        high_threshold=0.70,
-    ),
-    Market.US_STOCK: MarketConfig(
-        name="美股（标普500）",
-        market=Market.US_STOCK,
-        max_allocation=0.35,
-        valuation_metric="cape",
-        low_threshold=20.0,
-        high_threshold=30.0,
-    ),
-}
-
-DEFAULT_STYLE_CONFIGS: Dict[Style, StyleConfig] = {
-    Style.HIGH_ELASTICITY: StyleConfig(
-        name="高弹性（科技/成长）",
-        style=Style.HIGH_ELASTICITY,
-        max_allocation=0.40,
-        volatility_level="high",
-        description="包含科技、互联网、创新药、机器人等高增长赛道",
-    ),
-    Style.HIGH_DIVIDEND: StyleConfig(
-        name="高分红（价值/红利）",
-        style=Style.HIGH_DIVIDEND,
-        max_allocation=0.30,
-        volatility_level="low",
-        description="包含红利ETF、金融、公用事业等稳健分红标的",
-    ),
-    Style.BALANCED: StyleConfig(
-        name="均衡配置（宽基）",
-        style=Style.BALANCED,
-        max_allocation=0.50,
-        volatility_level="medium",
-        description="包含沪深300、标普500等宽基指数",
-    ),
-}
-
-DEFAULT_STOP_LOSS_RULES: List[StopLossRule] = [
-    StopLossRule(loss_pct=0.05, action="watch", description="预警观察"),
-    StopLossRule(loss_pct=0.10, action="reduce", description="减仓50%", position_scale=0.50),
-    StopLossRule(loss_pct=0.15, action="quit", description="强制止损"),
-    StopLossRule(loss_pct=0.20, action="quit", description="完全离场"),
-]
-
-# 亏损加仓规则（定投补仓）
-LOSS_DOLLAR_COST_AVGING: Dict[float, float] = {
-    0.05: 0.20,   # 亏损5% → 加仓20%
-    0.10: 0.33,   # 亏损10% → 加仓33%
-    0.15: 0.50,   # 亏损15% → 加仓50%
-    0.20: 1.00,   # 亏损20% → 翻倍补仓
-    0.30: 1.50,   # 亏损30% → 谨慎加仓150%
-}
-
-
-# ── 核心类 ────────────────────────────────────────────────────────────────────
 
 class PositionManager:
     """
@@ -1059,9 +883,6 @@ class PositionManager:
         lines.append("\n" + "=" * 80)
         return "\n".join(lines)
 
-
-# ── 便捷函数 ──────────────────────────────────────────────────────────────────
-
 def quick_market_allocation(
     a_stock_pe: float,
     hk_pb: float,
@@ -1103,49 +924,6 @@ def quick_market_allocation(
                 pass
 
     return pm.get_market_allocation(valuations, trends)
-
-
-# ── 配置文件格式 ──────────────────────────────────────────────────────────────
-
-def load_config_from_json(filepath: str) -> Dict:
-    """
-    从JSON文件加载配置
-
-    Args:
-        filepath: 配置文件路径
-
-    Returns:
-        配置字典
-    """
-    if not os.path.exists(filepath):
-        return {}
-
-    with open(filepath, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def save_config_to_json(config: Dict, filepath: str) -> bool:
-    """
-    保存配置到JSON文件
-
-    Args:
-        config: 配置字典
-        filepath: 配置文件路径
-
-    Returns:
-        是否成功
-    """
-    try:
-        os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
-        with open(filepath, "w", encoding="utf-8") as f:
-            json.dump(config, f, ensure_ascii=False, indent=2)
-        return True
-    except Exception as e:
-        print(f"保存配置失败: {e}")
-        return False
-
-
-# ── 测试代码 ──────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     # 示例0: 打印当前系数配置
@@ -1221,3 +999,4 @@ if __name__ == "__main__":
 
     summary = pm.suggest_rebalance(positions, valuations_data, trends_data)
     print(pm.generate_report(summary))
+

@@ -17,6 +17,8 @@ from typing import Any, Dict, Optional
 
 import pandas as pd
 
+from data_access.contracts import DataResult
+
 _US_COL = "美国国债收益率10年"
 _CN_COL = "中国国债收益率10年"
 
@@ -28,24 +30,17 @@ def _safe_float(val, default: float = 0.0) -> float:
         return default
 
 
-def _meta(source: str, error: Optional[str] = None) -> Dict[str, Any]:
-    return {
-        "available": error is None,
-        "source": source,
-        "error": error,
-        "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "data_date": "",
-    }
+def _meta(source: str, error: Optional[str] = None) -> DataResult:
+    if error:
+        return DataResult.failed(error, source=source, data_date="")
+    return DataResult.ok({}, source=source, data_date="")
 
 
-def fetch_cn_us_10y() -> Dict[str, Any]:
+def fetch_cn_us_10y() -> DataResult:
     """中美 10 年期国债收益率及前值。
 
     Returns:
-        {"available", "source", "error", "fetched_at", "data_date",
-         "us": {"yield_pct", "prev_yield_pct"},
-         "cn": {"yield_pct", "prev_yield_pct"},
-         "spread_pct"}
+        DataResult，payload 含 us / cn / spread_pct
     """
     try:
         import akshare as ak
@@ -63,12 +58,21 @@ def fetch_cn_us_10y() -> Dict[str, Any]:
     prev = df.iloc[-2] if len(df) > 1 else latest
     us_cur = _safe_float(latest.get(_US_COL, 0))
     cn_cur = _safe_float(latest.get(_CN_COL, 0))
-    result = _meta("akshare bond_zh_us_rate")
-    result["data_date"] = str(latest.get("日期", "")) if "日期" in df.columns else ""
-    result["us"] = {"yield_pct": us_cur, "prev_yield_pct": _safe_float(prev.get(_US_COL, 0))}
-    result["cn"] = {"yield_pct": cn_cur, "prev_yield_pct": _safe_float(prev.get(_CN_COL, 0))}
-    result["spread_pct"] = us_cur - cn_cur
-    return result
+    return DataResult.ok(
+        {
+            "us": {
+                "yield_pct": us_cur,
+                "prev_yield_pct": _safe_float(prev.get(_US_COL, 0)),
+            },
+            "cn": {
+                "yield_pct": cn_cur,
+                "prev_yield_pct": _safe_float(prev.get(_CN_COL, 0)),
+            },
+            "spread_pct": us_cur - cn_cur,
+        },
+        source="akshare bond_zh_us_rate",
+        data_date=str(latest.get("日期", "")) if "日期" in df.columns else "",
+    )
 
 
 def _gold_close_column(df: pd.DataFrame) -> Optional[str]:
@@ -78,12 +82,11 @@ def _gold_close_column(df: pd.DataFrame) -> Optional[str]:
     return None
 
 
-def fetch_gold_daily_change() -> Dict[str, Any]:
+def fetch_gold_daily_change() -> DataResult:
     """黄金当日涨跌（COMEX 优先，失败回落上海金现货）。
 
     Returns:
-        {"available", "source", "error", "fetched_at", "data_date",
-         "current_price", "prev_price", "change_pct"}
+        DataResult，payload 含 current_price / prev_price / change_pct
     """
     frames = []
     try:
@@ -110,11 +113,14 @@ def fetch_gold_daily_change() -> Dict[str, Any]:
         latest = _safe_float(df[column].iloc[-1])
         prev = _safe_float(df[column].iloc[-2]) if len(df) > 1 else latest
         change = ((latest - prev) / prev * 100) if prev > 0 else 0.0
-        result = _meta(source)
-        result["data_date"] = str(df.iloc[-1].get("date", df.iloc[-1].get("日期", "")))
-        result["current_price"] = round(latest, 2)
-        result["prev_price"] = round(prev, 2)
-        result["change_pct"] = round(change, 2)
-        return result
+        return DataResult.ok(
+            {
+                "current_price": round(latest, 2),
+                "prev_price": round(prev, 2),
+                "change_pct": round(change, 2),
+            },
+            source=source,
+            data_date=str(df.iloc[-1].get("date", df.iloc[-1].get("日期", ""))),
+        )
 
     return _meta("none", "无数据或无法识别价格列")

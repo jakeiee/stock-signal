@@ -29,9 +29,11 @@ _HEADERS = {
     "Accept": "text/html,application/xhtml+xml",
 }
 
-# 项目根目录
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_DATA_DIR = os.path.join(_PROJECT_ROOT, "data")
+# 项目根目录与数据目录统一由 data_access.paths 解析
+from data_access.paths import DATA_DIR, PROJECT_ROOT
+
+_PROJECT_ROOT = str(PROJECT_ROOT)
+_DATA_DIR = str(DATA_DIR)
 
 # CSV 文件路径
 _CPI_PPI_CSV = os.path.join(_DATA_DIR, "cpi_ppi_interpretation.csv")

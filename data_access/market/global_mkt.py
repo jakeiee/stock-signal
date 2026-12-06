@@ -121,7 +121,9 @@ _WIND_INDEX_IDS = {
 }
 
 # ── Wind 估值历史 CSV 路径 ────────────────────────────────────────────────────
-_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
+from data_access.paths import DATA_DIR
+
+_DATA_DIR = str(DATA_DIR)
 _WIND_CSV = {
     "MAGS":  os.path.join(_DATA_DIR, "wind_mags_pe_history.csv"),
     "TECHK": os.path.join(_DATA_DIR, "wind_techk_pe_history.csv"),

@@ -1,13 +1,13 @@
 import contextlib
 import io
-import json
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 import pandas as pd
+
+from data_access.cache import CachedSeries
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,22 @@ class IndexHistoryResult:
     fetched_at: str
     from_cache: bool
     stale_cache: bool
+
+    def to_result(self):
+        """转换为数据层统一契约 DataResult。"""
+        from data_access.contracts import DataResult
+
+        return DataResult.ok(
+            {"df": self.frame},
+            source=self.source,
+            fetched_at=self.fetched_at,
+            from_cache=self.from_cache,
+            stale_cache=self.stale_cache,
+            is_stale=self.stale_cache,
+            data_date=str(pd.to_datetime(self.frame["date"].iloc[-1]).date())
+            if len(self.frame)
+            else None,
+        )
 
 
 def _safe_code(code: str) -> str:
@@ -32,10 +48,19 @@ class XalphaIndexHistory:
     def __init__(self, cache_dir: Path, max_cache_age_days: int = 1):
         self.cache_dir = Path(cache_dir)
         self.max_cache_age_days = max_cache_age_days
+        self._cache = CachedSeries(self.cache_dir, max_cache_age_days, self.SOURCE)
+
+    def _key(self, code: str):
+        return (_safe_code(code),)
 
     def _paths(self, code: str):
-        folder = self.cache_dir / _safe_code(code)
-        return folder, folder / "history.csv", folder / "metadata.json"
+        return self._cache.paths(*self._key(code))
+
+    def _load_cache(self, code: str) -> Optional[pd.DataFrame]:
+        return self._cache.load(*self._key(code), validate=self._validate)
+
+    def _cache_is_fresh(self, code: str) -> bool:
+        return self._cache.is_fresh(*self._key(code))
 
     @staticmethod
     def _validate(frame: pd.DataFrame) -> pd.DataFrame:
@@ -52,19 +77,6 @@ class XalphaIndexHistory:
             raise ValueError("index history has fewer than two valid observations")
         return clean.reset_index(drop=True)
 
-    def _load_cache(self, code: str) -> Optional[pd.DataFrame]:
-        _, history_path, _ = self._paths(code)
-        if not history_path.exists():
-            return None
-        return self._validate(pd.read_csv(history_path))
-
-    def _cache_is_fresh(self, code: str) -> bool:
-        _, history_path, _ = self._paths(code)
-        if not history_path.exists():
-            return False
-        age = datetime.now(timezone.utc).timestamp() - history_path.stat().st_mtime
-        return age <= self.max_cache_age_days * 86400
-
     def _fetch(self, code: str, start: str) -> pd.DataFrame:
         import xalpha as xa
 
@@ -76,33 +88,17 @@ class XalphaIndexHistory:
         return self._validate(frame)
 
     def fetch(self, code: str, start: str = "20050101", force: bool = False) -> IndexHistoryResult:
-        fetched_at = datetime.now(timezone.utc).isoformat()
-        cached = self._load_cache(code)
-        if not force and cached is not None and self._cache_is_fresh(code):
-            return IndexHistoryResult(cached, self.SOURCE, fetched_at, True, False)
-        try:
-            frame = self._fetch(code, start)
-        except Exception:
-            if cached is None:
-                raise
-            return IndexHistoryResult(cached, self.SOURCE, fetched_at, True, True)
-
-        folder, history_path, metadata_path = self._paths(code)
-        folder.mkdir(parents=True, exist_ok=True)
-        frame.to_csv(history_path, index=False)
-        metadata_path.write_text(
-            json.dumps(
-                {
-                    "code": code,
-                    "source": self.SOURCE,
-                    "fetched_at": fetched_at,
-                    "rows": len(frame),
-                    "start": str(frame.iloc[0]["date"].date()),
-                    "end": str(frame.iloc[-1]["date"].date()),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
+        entry = self._cache.get(
+            *self._key(code),
+            fetch=lambda: self._fetch(code, start),
+            validate=self._validate,
+            force=force,
+            metadata={"code": code},
         )
-        return IndexHistoryResult(frame, self.SOURCE, fetched_at, False, False)
+        return IndexHistoryResult(
+            frame=entry.frame,
+            source=entry.source,
+            fetched_at=entry.fetched_at,
+            from_cache=entry.from_cache,
+            stale_cache=entry.stale_cache,
+        )

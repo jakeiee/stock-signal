@@ -12,8 +12,9 @@
 
 import json
 import urllib.request
-from datetime import datetime
 from typing import Any, Dict, List
+
+from data_access.contracts import DataResult
 
 _HEADERS = {
     "Accept": "*/*",
@@ -82,7 +83,7 @@ def _fetch_sina(codes: List[str], timeout: int) -> Dict[str, float]:
     return prices
 
 
-def fetch_etf_realtime_prices(codes: List[str], timeout: int = 10) -> Dict[str, Any]:
+def fetch_etf_realtime_prices(codes: List[str], timeout: int = 10) -> DataResult:
     """批量获取场内 ETF 最新价。
 
     Args:
@@ -90,13 +91,11 @@ def fetch_etf_realtime_prices(codes: List[str], timeout: int = 10) -> Dict[str, 
         timeout: 单次请求超时（秒）
 
     Returns:
-        {"prices", "source", "fetched_at", "missing", "error"}
+        DataResult，payload 含 prices 与 missing（取不到报价的代码）
     """
     codes = [str(c).strip() for c in codes if str(c).strip()]
-    fetched_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if not codes:
-        return {"prices": {}, "source": "none", "fetched_at": fetched_at,
-                "missing": [], "error": "codes 为空"}
+        return DataResult.failed("codes 为空", payload={"prices": {}, "missing": []})
 
     errors: List[str] = []
     prices: Dict[str, float] = {}
@@ -112,10 +111,7 @@ def fetch_etf_realtime_prices(codes: List[str], timeout: int = 10) -> Dict[str, 
             break
 
     missing = [c for c in codes if c not in prices]
-    return {
-        "prices": prices,
-        "source": source if prices else "none",
-        "fetched_at": fetched_at,
-        "missing": missing,
-        "error": None if prices else "; ".join(errors) or "无有效报价",
-    }
+    payload = {"prices": prices, "missing": missing}
+    if not prices:
+        return DataResult.failed("; ".join(errors) or "无有效报价", payload=payload)
+    return DataResult.ok(payload, source=source)

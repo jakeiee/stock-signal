@@ -340,8 +340,8 @@ def generate_valuation_table_image(valuation_data: Dict[str, Any]) -> Optional[s
         plt.tight_layout()
         plt.subplots_adjust(top=0.92, bottom=0.06)
         
-        # 保存图片
-        data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
+        # 保存图片（可再生结果统一放 outputs/）
+        data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "outputs")
         os.makedirs(data_dir, exist_ok=True)
         
         date_str_file = datetime.now().strftime("%Y-%m-%d")

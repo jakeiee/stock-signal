@@ -178,8 +178,8 @@ def generate_valuation_image(valuation_data: dict) -> Optional[str]:
         # 调整布局
         plt.tight_layout()
         
-        # 保存图片
-        data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
+        # 保存图片（可再生结果统一放 outputs/）
+        data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "outputs")
         os.makedirs(data_dir, exist_ok=True)
         
         date_str = datetime.now().strftime("%Y-%m-%d")

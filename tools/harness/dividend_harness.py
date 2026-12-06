@@ -39,7 +39,7 @@ class FetchBondYieldStep(Step):
 
         try:
             # 优先从 Wind APP 估值缓存获取
-            cache_path = PROJECT_ROOT / "dividend_monitor" / "valuation_cache.json"
+            cache_path = PROJECT_ROOT / "cache_data" / "valuation_cache.json"
             if cache_path.exists():
                 with open(cache_path, 'r', encoding='utf-8') as f:
                     cache = json.load(f)
@@ -170,8 +170,8 @@ class LiquidityAnalysisStep(Step):
         from pathlib import Path
 
         try:
-            # 读取成交额数据
-            liquidity_path = PROJECT_ROOT / "market_monitor" / "data" / "liquidity.csv"
+            # 读取成交额数据（数据层 CSV 已统一到仓库 data/）
+            liquidity_path = PROJECT_ROOT / "data" / "liquidity.csv"
 
             if liquidity_path.exists():
                 df = pd.read_csv(liquidity_path)
@@ -327,7 +327,7 @@ def create_dividend_harness() -> Harness:
 
     harness.add_step(
         MarkdownReportStep(
-            output_path=str(PROJECT_ROOT / "dividend_report.md"),
+            output_path=str(PROJECT_ROOT / "outputs" / "dividend_report.md"),
             title="股息指数监控报告",
         )
     )

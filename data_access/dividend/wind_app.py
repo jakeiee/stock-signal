@@ -129,9 +129,10 @@ def update_valuation_cache() -> None:
         print("  找不到Wind APP数据，保持妙想API缓存")
         return
     
-    # 缓存文件路径 - 基于项目根目录
-    project_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-    cache_file = os.path.join(project_root, "dividend_monitor", "valuation_cache.json")
+    # 缓存文件路径统一由 data_access.paths 解析（可再生缓存放 cache_data/）
+    from data_access.paths import CACHE_DIR, ensure_parent
+
+    cache_file = str(CACHE_DIR / "valuation_cache.json")
     
     try:
         # 加载现有缓存或创建新缓存

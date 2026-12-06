@@ -1,7 +1,7 @@
 # 其他信号（除 golden_pit）回测体检报告
 
 > 口径：全样本 2020-01-01 ~ 2026-07-10，目标=国证A指未来5日收益。
-> 方向性验证用 **LIVE tilt 映射**重放每一交易日，按该信号当日 `tilt` 符号分桶统计未来5日收益（来自 `scripts/diag_other_signals.py`）。
+> 方向性验证用 **LIVE tilt 映射**重放每一交易日，按该信号当日 `tilt` 符号分桶统计未来5日收益（来自 `scripts/research/diag_other_signals.py`）。
 > 多数信号的方法论映射是"单向"的（如 weakest_alert 永远偏空、korea_conduit 永远偏多），所以只能看到单边桶；判定 = 桶内收益符号是否与 tilt 方向一致。
 
 ---
