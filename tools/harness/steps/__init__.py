@@ -11,7 +11,6 @@ from .report import *
 __all__ = [
     # data_fetch
     "FetchDataStep",
-    "FetchWindDataStep",
     "FetchXalphaDataStep",
     # analysis
     "AnalysisStep",

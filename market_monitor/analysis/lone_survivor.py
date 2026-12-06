@@ -212,20 +212,6 @@ def _safe_float(val, default: float = 0.0) -> float:
         return default
 
 
-def _retry(fn, tries: int = 3, delay: float = 1.0):
-    """东财接口常间歇性限流(Connection aborted)，加重试提升稳定性。"""
-    import time
-    last = None
-    for i in range(tries):
-        try:
-            return fn()
-        except Exception as e:
-            last = e
-            if i < tries - 1:
-                time.sleep(delay)
-    raise last
-
-
 def _ma(series: pd.Series, window: int) -> pd.Series:
     """移动平均。"""
     return series.rolling(window=window, min_periods=1).mean()
@@ -264,54 +250,29 @@ def _count_consecutive(series: pd.Series, condition: str = "up") -> int:
 
 def fetch_sector_data(date: Optional[str] = None) -> List[Dict]:
     """
-    获取板块当日行情数据（东方财富概念板块实时行情）。
+    获取板块当日行情数据（东方财富板块快照）。
 
-    使用 stock_board_change_em 获取带实时涨跌幅的板块数据。
-    非交易日时自动标记。
+    取数下沉到 data_access.market.sector_spot；本函数只保留非交易日提示。
+    非交易日（全部涨跌幅为 0）由数据层以 all_zero 标记。
 
     Args:
         date: 日期（YYYYMMDD），默认最新交易日
 
     Returns:
-        板块行情列表，每项包含: name, change_pct, net_inflow
+        板块行情列表，每项包含: name, code, change_pct, net_inflow
     """
-    if date is None:
-        date = datetime.now().strftime("%Y%m%d")
+    from data_access.market.sector_spot import fetch_board_change_snapshot
 
-    try:
-        import akshare as ak
-        # 东方财富概念板块实时行情（含涨跌幅）
-        df = ak.stock_board_change_em()
-
-        if df is None or df.empty:
-            return []
-
-        sectors = []
-        all_zero = True  # 检测是否为非交易日（全部涨跌幅为0）
-
-        for _, row in df.iterrows():
-            change = _safe_float(row.get("涨跌幅", 0))
-            if abs(change) > 0.01:
-                all_zero = False
-
-            sectors.append({
-                "name": str(row.get("板块名称", "")),
-                "code": str(row.get("板块代码", "")),
-                "change_pct": change,
-                "net_inflow": _safe_float(row.get("主力净流入", 0)),
-            })
-
-        # 非交易日标记
-        if all_zero and len(sectors) > 0:
-            print(f"[独苗识别] ⚠️ 所有板块涨跌幅为0，可能是非交易日")
-
-        return sectors
-    except ImportError:
-        print("[独苗识别] akshare 未安装")
+    res = fetch_board_change_snapshot()
+    sectors = res.get("rows") or []
+    if not sectors:
+        print(f"[独苗识别] 获取板块数据失败: {res.get('error')}")
         return []
-    except Exception as e:
-        print(f"[独苗识别] 获取板块数据失败: {e}")
-        return []
+
+    if res.get("all_zero"):
+        print("[独苗识别] ⚠️ 所有板块涨跌幅为0，可能是非交易日")
+
+    return sectors
 
 
 def fetch_sector_history(sector_name: str, days: int = 60) -> pd.DataFrame:
@@ -382,98 +343,53 @@ def fetch_industry_data() -> List[Dict]:
     """
     获取行业板块实时行情（用于通杀日判定）。
 
-    数据源优先级（2026-07-13 排查后调整）：
-      1. 东方财富行业板块 spot（stock_board_industry_spot_em，~86个，实时最快）
-         —— 东财限流时 ConnectionError，则回落；
-      2. 申万一级行业（sw_index_first_info + index_hist_sw，31个，规范干净）
-         —— 东财 spot 失败时作为更优 fallback（比概念板块噪声小）；
+    数据源优先级（取数下沉 data_access.market.sector_spot）：
+      1. 东方财富行业板块 spot（~86个，实时最快）—— 限流时 ConnectionError 则回落；
+      2. 申万一级行业（31个，规范干净）—— 东财 spot 失败时的 fallback；
       3. 仍失败 → 返回 []，由 detect() 回落概念板块兜底。
-
-    申万一级行业虽需循环 31 次历史请求，但历史接口缓存好、通常稳定，
-    且分类规范（无「瓷砖地板」类噪声），更适合通杀日判定。
     """
-    # 1) 东财行业 spot（实时优先）
-    try:
-        import akshare as ak
-        df = ak.stock_board_industry_spot_em()
-        if df is not None and not df.empty:
-            sectors = []
-            for _, row in df.iterrows():
-                sectors.append({
-                    "name": str(row.get("板块名称", "")),
-                    "change_pct": _safe_float(row.get("板块涨跌幅", 0)),
-                })
-            if sectors:
-                print(f"[独苗识别] 行业板块数据: {len(sectors)} 个")
-                return sectors
-    except Exception as e:
-        print(f"[独苗识别] 行业板块 spot 获取失败: {e}，回落申万一级行业")
+    from data_access.market.sector_spot import fetch_industry_snapshot
 
-    # 2) 申万一级行业（干净 fallback）
-    try:
-        import akshare as ak
-        info = _retry(lambda: ak.sw_index_first_info())
-        sectors = []
-        for _, row in info.iterrows():
-            code = str(row.get("行业代码", ""))
-            name = str(row.get("行业名称", ""))
-            try:
-                h = _retry(lambda: ak.index_hist_sw(symbol=code, period="day"), tries=2, delay=1.0)
-                if h is None or len(h) < 2:
-                    continue
-                closes = pd.to_numeric(h["收盘"], errors="coerce")
-                c0, c1 = closes.iloc[-2], closes.iloc[-1]
-                if pd.isna(c0) or pd.isna(c1) or c0 == 0:
-                    continue
-                sectors.append({"name": name, "change_pct": round((c1 / c0 - 1) * 100, 2)})
-            except Exception:
-                continue
-        if sectors:
-            print(f"[独苗识别] 行业板块数据(申万一级): {len(sectors)} 个")
-            return sectors
-    except Exception as e:
-        print(f"[独苗识别] 申万一级行业获取失败: {e}")
+    res = fetch_industry_snapshot()
+    sectors = res.get("rows") or []
+    if not sectors:
+        print(f"[独苗识别] 行业板块获取失败: {res.get('error')}")
+        return []
 
-    return []
+    print(f"[独苗识别] 行业板块数据: {len(sectors)} 个（源={res.get('source')}）")
+    return sectors
 
 
 def fetch_concept_data() -> List[Dict]:
     """
     获取东方财富概念板块实时行情（用于独苗识别）。
 
-    数据源：stock_board_change_em
+    取数下沉到 data_access.market.sector_spot；噪声过滤属业务规则，保留在此。
     原始约 993 个概念，过滤噪声后约 200 个有效投资主题。
     返回结构：name, change_pct, net_inflow
-
-    该数据源在交易日和非交易日均可访问（返回最新交易日数据）。
     """
-    try:
-        import akshare as ak
-        df = ak.stock_board_change_em()
+    from data_access.market.sector_spot import fetch_board_change_snapshot
 
-        if df is None or df.empty:
-            return []
-
-        sectors = []
-        noise_count = 0
-        for _, row in df.iterrows():
-            name = str(row.get("板块名称", ""))
-            if _is_concept_noise(name):
-                noise_count += 1
-                continue
-
-            sectors.append({
-                "name": name,
-                "change_pct": _safe_float(row.get("涨跌幅", 0)),
-                "net_inflow": _safe_float(row.get("主力净流入", 0)),
-            })
-
-        if sectors:
-            print(f"[独苗识别] 概念板块数据: {len(sectors)} 个（过滤 {noise_count} 个噪声）")
-        return sectors
-    except Exception as e:
-        print(f"[独苗识别] 概念板块获取失败: {e}")
+    res = fetch_board_change_snapshot()
+    rows = res.get("rows") or []
+    if not rows:
+        print(f"[独苗识别] 概念板块获取失败: {res.get('error')}")
         return []
+
+    sectors = []
+    noise_count = 0
+    for row in rows:
+        if _is_concept_noise(row["name"]):
+            noise_count += 1
+            continue
+        sectors.append({
+            "name": row["name"],
+            "change_pct": row["change_pct"],
+            "net_inflow": row["net_inflow"],
+        })
+
+    print(f"[独苗识别] 概念板块数据: {len(sectors)} 个（过滤 {noise_count} 个噪声）")
+    return sectors
 
 
 def fetch_market_breadth(sectors: List[Dict]) -> Dict[str, Any]:

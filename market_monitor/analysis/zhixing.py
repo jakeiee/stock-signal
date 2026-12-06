@@ -56,75 +56,28 @@ def fetch_stock_history(
     adjust: str = "qfq",
 ) -> Optional[pd.DataFrame]:
     """
-    获取个股历史数据。
-    
+    获取个股历史数据（取数下沉到 data_access.market.ohlcv）。
+
     Args:
         code: 股票代码，如 "000001" 或 "000001.SZ"
         period: 数据周期，"daily"/"weekly"/"monthly"
         start_date: 开始日期 "YYYY-MM-DD"
         end_date: 结束日期 "YYYY-MM-DD"
         adjust: 复权方式，"qfq"(前复权)/"hfq"(后复权)/""(不复权)
-    
+
     Returns:
-        DataFrame，包含 date/open/high/low/close/vol 字段
+        DataFrame，包含 date/open/high/low/close/volume 等字段；取不到返回 None
     """
-    try:
-        import akshare as ak
-        
-        # 自动添加后缀
-        if not code.endswith((".SH", ".SZ", ".BJ")):
-            if code.startswith(("6", "9")):
-                code = f"{code}.SH"
-            elif code.startswith(("0", "3")):
-                code = f"{code}.SZ"
-            elif code.startswith(("4", "8")):
-                code = f"{code}.BJ"
-        
-        # 计算默认日期范围（最近2年）
-        if end_date is None:
-            end_date = datetime.now().strftime("%Y%m%d")
-        if start_date is None:
-            start = datetime.now() - timedelta(days=730)
-            start_date = start.strftime("%Y%m%d")
-        
-        df = ak.stock_zh_a_hist(
-            symbol=code.replace(".SH", "").replace(".SZ", "").replace(".BJ", ""),
-            period=period,
-            start_date=start_date.replace("-", ""),
-            end_date=end_date.replace("-", ""),
-            adjust=adjust,
-        )
-        
-        if df is None or df.empty:
-            return None
-        
-        # 标准化列名
-        df = df.rename(columns={
-            "日期": "date",
-            "开盘": "open",
-            "收盘": "close",
-            "最高": "high",
-            "最低": "low",
-            "成交量": "volume",
-            "成交额": "turnover",
-            "振幅": "amplitude",
-            "涨跌幅": "change_pct",
-            "涨跌额": "change",
-            "换手率": "turnover_rate",
-        })
-        
-        # 确保日期格式
-        df["date"] = pd.to_datetime(df["date"])
-        df = df.sort_values("date").reset_index(drop=True)
-        
-        return df
-    
-    except ImportError:
-        print("[知行趋势线] AkShare 未安装，无法获取股票数据")
+    from data_access.market.ohlcv import fetch_stock_ohlcv
+
+    res = fetch_stock_ohlcv(
+        code, period=period, start_date=start_date, end_date=end_date, adjust=adjust,
+    )
+    df = res.get("df")
+    if df is None or df.empty:
+        print(f"[知行趋势线] 获取股票 {code} 历史数据失败: {res.get('error')}")
         return None
-    except Exception as e:
-        print(f"[知行趋势线] 获取股票 {code} 历史数据失败: {e}")
-        return None
+    return df
 
 
 def fetch_etf_history(
@@ -133,60 +86,24 @@ def fetch_etf_history(
     end_date: Optional[str] = None,
 ) -> Optional[pd.DataFrame]:
     """
-    获取ETF历史数据。
-    
+    获取ETF历史数据（取数下沉到 data_access.market.ohlcv，前复权）。
+
     Args:
         code: ETF代码，如 "510300"
         start_date: 开始日期 "YYYY-MM-DD"
         end_date: 结束日期 "YYYY-MM-DD"
-    
+
     Returns:
-        DataFrame，包含 date/open/high/low/close/vol 字段
+        DataFrame，包含 date/open/high/low/close/volume 等字段；取不到返回 None
     """
-    try:
-        import akshare as ak
-        
-        if end_date is None:
-            end_date = datetime.now().strftime("%Y%m%d")
-        if start_date is None:
-            start = datetime.now() - timedelta(days=730)
-            start_date = start.strftime("%Y%m%d")
-        
-        df = ak.fund_etf_hist_em(
-            symbol=code,
-            period="daily",
-            start_date=start_date.replace("-", ""),
-            end_date=end_date.replace("-", ""),
-            adjust="qfq",
-        )
-        
-        if df is None or df.empty:
-            return None
-        
-        # 标准化列名
-        df = df.rename(columns={
-            "日期": "date",
-            "开盘": "open",
-            "收盘": "close",
-            "最高": "high",
-            "最低": "low",
-            "成交量": "volume",
-            "成交额": "turnover",
-            "涨跌幅": "change_pct",
-            "涨跌额": "change",
-            "换手率": "turnover_rate",
-        })
-        
-        df["date"] = pd.to_datetime(df["date"])
-        df = df.sort_values("date").reset_index(drop=True)
-        
-        return df
-    
-    except ImportError:
+    from data_access.market.ohlcv import fetch_etf_ohlcv
+
+    res = fetch_etf_ohlcv(code, start_date=start_date, end_date=end_date, adjust="qfq")
+    df = res.get("df")
+    if df is None or df.empty:
+        print(f"[知行趋势线] 获取ETF {code} 历史数据失败: {res.get('error')}")
         return None
-    except Exception as e:
-        print(f"[知行趋势线] 获取ETF {code} 历史数据失败: {e}")
-        return None
+    return df
 
 
 def fetch_index_history_xalpha(
@@ -195,82 +112,48 @@ def fetch_index_history_xalpha(
     end_date: Optional[str] = None,
 ) -> Optional[pd.DataFrame]:
     """
-    通过 xalpha 获取指数历史数据（替代 ETF 历史数据，数据更完整）。
-    
+    通过 xalpha 获取指数历史数据（取数下沉到 data_access.market.ohlcv）。
+
     xalpha 指数代码格式：
         A股中证: ZZ930601
         港股: HKHSTECH, HKHSIII
         深证: SZ399673
         上证: SH000688
         国证: GZ987018
-    
+
+    数据层不伪造缺失字段：若上游只提供 close，此处按既有口径用 close 填充
+    open/high/low 以便 KDJ 可计算（结果退化为中性 K=D=J=50），并打印口径提示。
+
     Args:
         xa_code: xalpha 指数代码
         start_date: 开始日期 "YYYYMMDD" 或 "YYYY-MM-DD"
         end_date: 结束日期
-    
+
     Returns:
-        DataFrame，包含 date/open/high/low/close/volume 字段
-        与 fetch_etf_history 返回格式一致，可直接用于知行指标计算
+        DataFrame，包含 date/open/high/low/close(/volume) 字段；取不到返回 None
     """
-    try:
-        import xalpha as xa
-        
-        # 设置默认日期范围（2年）
-        if end_date is None:
-            end_date = datetime.now().strftime("%Y%m%d")
-        if start_date is None:
-            start = datetime.now() - timedelta(days=730)
-            start_date = start.strftime("%Y%m%d")
-        
-        # 创建指数对象并获取价格数据
-        info = xa.indexinfo(code=xa_code)
-        df = info.price
-        
-        if df is None or df.empty:
-            return None
-        
-        # 标准化列名：xalpha 返回 date/open/close/high/low/volume/percent/...
-        # 已经是标准格式，只需过滤日期范围并确保列名一致
-        df = df.copy()
-        
-        # 确保 date 列是 datetime 类型
-        if not pd.api.types.is_datetime64_any_dtype(df["date"]):
-            df["date"] = pd.to_datetime(df["date"])
-        
-        # 过滤日期范围
-        start_dt = pd.to_datetime(start_date.replace("-", "")[:8])
-        end_dt = pd.to_datetime(end_date.replace("-", "")[:8])
-        df = df[(df["date"] >= start_dt) & (df["date"] <= end_dt)]
-        
-        if df.empty:
-            return None
-        
-        # 只保留需要的列
-        needed_cols = ["date", "open", "high", "low", "close"]
-        for col in needed_cols:
-            if col not in df.columns:
-                df[col] = np.nan
-        
-        if "volume" in df.columns:
-            needed_cols.append("volume")
-        
-        df = df[needed_cols].sort_values("date").reset_index(drop=True)
-        
-        # 修复缺失的 OHLC 数据（新浪回退源可能只提供 close）
-        # 用 close 填充缺失的 open/high/low，使 KDJ 计算可用（结果为中性 K=50 D=50 J=50）
-        for col in ["open", "high", "low"]:
-            if df[col].isna().all() or df[col].isna().sum() > len(df) * 0.5:
-                df[col] = df["close"]
-        
-        return df
-    
-    except ImportError:
-        print("[知行趋势线] xalpha 未安装，请执行: pip install xalpha")
+    from data_access.market.ohlcv import fetch_index_ohlcv
+
+    res = fetch_index_ohlcv(xa_code, start_date=start_date, end_date=end_date)
+    df = res.get("df")
+    if df is None or df.empty:
+        print(f"[知行趋势线] 获取指数 {xa_code} 历史数据失败: {res.get('error')}")
         return None
-    except Exception as e:
-        print(f"[知行趋势线] 获取指数 {xa_code} 历史数据失败: {e}")
-        return None
+
+    filled = []
+    for col in ["open", "high", "low"]:
+        if col not in df.columns:
+            df[col] = np.nan
+        if df[col].isna().all() or df[col].isna().sum() > len(df) * 0.5:
+            df[col] = df["close"]
+            filled.append(col)
+    if filled:
+        print(f"[知行趋势线] {xa_code} 缺失 {filled}，已用 close 填充（KDJ 退化为中性）")
+
+    columns = ["date", "open", "high", "low", "close"]
+    if "volume" in df.columns:
+        columns.append("volume")
+    return df[columns].sort_values("date").reset_index(drop=True)
 
 
 # ── 知行趋势线计算 ─────────────────────────────────────────────────────────────

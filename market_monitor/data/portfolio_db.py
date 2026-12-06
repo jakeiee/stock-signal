@@ -335,34 +335,41 @@ class PortfolioDB:
             "avg_return_7d": round(row['avg_return'] or 0, 2),
         }
     
-    def update_tracking(self, etf_code: str, rec_date: str, 
-                        current_price: float, checked_date: str) -> bool:
+    def update_tracking(self, etf_code: str, rec_date: str,
+                        current_price: float, checked_date: str,
+                        price_at_rec: Optional[float] = None) -> bool:
         """更新追踪记录：填写7天后实际价格和涨跌。
-        
+
         Args:
             etf_code: ETF代码
             rec_date: 推荐日期
             current_price: 当前价格
             checked_date: 检查日期
+            price_at_rec: 可选，传入时覆盖库中推荐价，用于保证两端价格口径一致
         """
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT price_at_rec FROM selection_recommendations WHERE etf_code = ? AND rec_date = ?",
                 (etf_code, rec_date)
             ).fetchone()
-            
-            if not row or not row['price_at_rec']:
+
+            if not row:
                 return False
-            
-            price_at_rec = row['price_at_rec']
-            actual_return = (current_price - price_at_rec) / price_at_rec * 100 if price_at_rec else 0
+
+            base_price = price_at_rec if price_at_rec else row['price_at_rec']
+            if not base_price:
+                return False
+
+            actual_return = (current_price - base_price) / base_price * 100
             hit_status = "hit" if actual_return > 0 else "miss"
-            
+
             conn.execute(
-                """UPDATE selection_recommendations 
-                   SET price_at_check = ?, actual_return_7d = ?, hit_status = ?, checked_date = ?
+                """UPDATE selection_recommendations
+                   SET price_at_rec = ?, price_at_check = ?, actual_return_7d = ?,
+                       hit_status = ?, checked_date = ?
                    WHERE etf_code = ? AND rec_date = ?""",
-                (current_price, actual_return, hit_status, checked_date, etf_code, rec_date)
+                (base_price, current_price, actual_return, hit_status,
+                 checked_date, etf_code, rec_date)
             )
             conn.commit()
             return True

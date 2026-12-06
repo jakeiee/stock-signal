@@ -46,87 +46,12 @@ class FetchDataStep(Step):
         return data
 
 
-class FetchWindDataStep(Step):
-    """
-    Wind 数据采集步骤
-
-    从 Wind 终端获取数据。
-    """
-
-    name = "fetch_wind_data"
-
-    def __init__(
-        self,
-        wind_codes: list,
-        fields: Optional[list] = None,
-        options: Optional[Dict[str, Any]] = None,
-        data_key: str = "wind_data",
-        config: Optional[StepConfig] = None,
-    ):
-        """
-        Args:
-            wind_codes: Wind 代码列表
-            fields: 要获取的字段列表
-            options: Wind 选项参数
-            data_key: 存储到上下文的数据键名
-        """
-        super().__init__(config)
-        self.wind_codes = wind_codes
-        self.fields = fields or []
-        self.options = options or {}
-        self.data_key = data_key
-
-    def validate(self) -> bool:
-        return len(self.wind_codes) > 0
-
-    def execute(self, context: ExecutionContext) -> Any:
-        """执行 Wind 数据获取"""
-        try:
-            # 尝试导入 WindPy
-            from WindPy import w
-
-            if not w.isconnected():
-                context.warning("Wind is not connected, attempting to connect...")
-                w.start()
-
-            # 构建参数
-            wind_codes_str = ",".join(self.wind_codes)
-            fields_str = ",".join(self.fields) if self.fields else ""
-
-            # 获取数据
-            if fields_str:
-                result = w.edb(wind_codes_str, fields=fields_str, **self.options)
-            else:
-                result = w.edb(wind_codes_str, **self.options)
-
-            # 转换数据
-            data = self._process_wind_result(result)
-            context.set(self.data_key, data)
-
-            return data
-
-        except ImportError:
-            raise RuntimeError("WindPy is not installed")
-        except Exception as e:
-            context.error(f"Failed to fetch Wind data: {str(e)}")
-            raise
-
-    def _process_wind_result(self, result) -> Dict[str, Any]:
-        """处理 Wind 返回结果"""
-        return {
-            "codes": self.wind_codes,
-            "fields": self.fields,
-            "data": result.Data if hasattr(result, "Data") else None,
-            "times": result.Times if hasattr(result, "Times") else None,
-            "error_code": result.ErrorCode if hasattr(result, "ErrorCode") else 0,
-        }
-
-
 class FetchXalphaDataStep(Step):
     """
-    xalpha 数据采集步骤
+    指数数据采集步骤
 
-    从 xalpha 获取指数数据。
+    取数下沉到 data_access.market.ohlcv（内部可能使用 xalpha），
+    Harness 只负责编排与写入上下文，不再直接调用三方行情客户端。
     """
 
     name = "fetch_xalpha_data"
@@ -156,31 +81,44 @@ class FetchXalphaDataStep(Step):
         return bool(self.index_code)
 
     def execute(self, context: ExecutionContext) -> Any:
-        """执行 xalpha 数据获取"""
+        """执行指数数据获取（经 data_access）"""
+        from data_access.market.ohlcv import fetch_index_ohlcv
+
         try:
-            import xalpha
+            res = fetch_index_ohlcv(
+                self.index_code,
+                start_date=self.start_date,
+                end_date=self.end_date,
+            )
+            frame = res.get("df")
+            if frame is None or frame.empty:
+                raise RuntimeError(
+                    f"no index data for {self.index_code}: {res.get('error')}"
+                )
 
-            # 创建指数信息对象
-            info = xalpha.indexinfo(code=self.index_code)
+            missing = res.get("missing_fields") or []
+            if missing:
+                context.warning(
+                    f"{self.index_code} 缺失字段 {missing}（来源 {res.get('source')}）"
+                )
 
-            # 获取价格数据
             data = {
-                "code": info.code,
-                "name": info.name,
-                "price": info.price,
-                "start": info.start,
-                "end": info.end,
+                "code": self.index_code,
+                "name": self.index_code,
+                "price": frame,
+                "start": str(frame["date"].iloc[0]),
+                "end": str(frame["date"].iloc[-1]),
+                "source": res.get("source"),
+                "data_date": res.get("data_date"),
+                "is_stale": res.get("is_stale"),
+                "missing_fields": missing,
             }
 
             context.set(self.data_key, data)
-            context.set(f"{self.data_key}_info", info)
-
             return data
 
-        except ImportError:
-            raise RuntimeError("xalpha is not installed. Run: pip install xalpha")
         except Exception as e:
-            context.error(f"Failed to fetch xalpha data: {str(e)}")
+            context.error(f"Failed to fetch index data: {str(e)}")
             raise
 
 
@@ -235,75 +173,4 @@ class FetchCSVDataStep(Step):
             raise RuntimeError(f"CSV file not found: {self.file_path}")
         except Exception as e:
             context.error(f"Failed to read CSV: {str(e)}")
-            raise
-
-
-class FetchAPIDataStep(Step):
-    """
-    API 数据采集步骤
-
-    从 HTTP API 获取数据。
-    """
-
-    name = "fetch_api_data"
-
-    def __init__(
-        self,
-        url: str,
-        method: str = "GET",
-        headers: Optional[Dict[str, str]] = None,
-        params: Optional[Dict[str, Any]] = None,
-        json_data: Optional[Dict[str, Any]] = None,
-        data_key: str = "api_data",
-        config: Optional[StepConfig] = None,
-    ):
-        """
-        Args:
-            url: API URL
-            method: HTTP 方法
-            headers: 请求头
-            params: URL 参数
-            json_data: JSON 请求体
-            data_key: 存储到上下文的数据键名
-        """
-        super().__init__(config)
-        self.url = url
-        self.method = method
-        self.headers = headers or {}
-        self.params = params or {}
-        self.json_data = json_data
-        self.data_key = data_key
-
-    def validate(self) -> bool:
-        return bool(self.url)
-
-    def execute(self, context: ExecutionContext) -> Any:
-        """执行 API 请求"""
-        try:
-            import requests
-
-            response = requests.request(
-                method=self.method,
-                url=self.url,
-                headers=self.headers,
-                params=self.params,
-                json=self.json_data,
-                timeout=30,
-            )
-
-            response.raise_for_status()
-
-            # 尝试解析 JSON
-            try:
-                data = response.json()
-            except ValueError:
-                data = {"text": response.text}
-
-            context.set(self.data_key, data)
-            return data
-
-        except ImportError:
-            raise RuntimeError("requests library is not installed")
-        except Exception as e:
-            context.error(f"API request failed: {str(e)}")
             raise

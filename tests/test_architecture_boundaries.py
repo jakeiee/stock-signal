@@ -14,6 +14,10 @@ LEGACY_MODULES = {
     "signals.backtest",
 }
 
+MARKET_DATA_CLIENTS = ("akshare", "xalpha", "tushare", "baostock", "WindPy")
+
+BUSINESS_PACKAGES = ("market_monitor", "dividend_monitor", "signals", "backtesting", "tools")
+
 
 def python_files(base: Path):
     return [
@@ -62,6 +66,20 @@ class ArchitectureBoundaryTest(unittest.TestCase):
             for module in imported_modules(path):
                 if module.startswith(forbidden):
                     violations.append(f"{path.relative_to(ROOT)}: {module}")
+        self.assertEqual([], violations)
+
+    def test_business_layers_do_not_import_market_data_clients(self):
+        """业务层与 Harness 不得直接调用三方市场数据客户端，取数必须经 data_access。"""
+        violations = []
+        for package in BUSINESS_PACKAGES:
+            base = ROOT / package
+            if not base.is_dir():
+                continue
+            for path in python_files(base):
+                for module in imported_modules(path):
+                    root_module = module.split(".")[0]
+                    if root_module in MARKET_DATA_CLIENTS:
+                        violations.append(f"{path.relative_to(ROOT)}: {module}")
         self.assertEqual([], violations)
 
 
