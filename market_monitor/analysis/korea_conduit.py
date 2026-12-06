@@ -51,20 +51,26 @@ LAST_KOSPI_SOURCE = "unknown"
 
 
 def _fetch_xalpha_kospi(days: int = 30) -> pd.DataFrame:
-    """xalpha 取 KOSPI（YH-^KS11 走雅虎财经），需网络可访问雅虎。"""
-    import xalpha as xa
+    """xalpha 取 KOSPI（YH-^KS11 走雅虎财经），需网络可访问雅虎。
+
+    取数已下沉到 data_access.market.ohlcv；本函数只做涨跌幅加工。
+    """
+    from data_access.market.ohlcv import fetch_index_ohlcv
+
     start = (datetime.today() - timedelta(days=days + 20)).strftime("%Y%m%d")
-    info = xa.indexinfo(code="YH-^KS11")
-    hist = info.history(start=start)
-    if hist is None or len(hist) == 0:
+    res = fetch_index_ohlcv("YH-^KS11", start_date=start)
+    df = res.get("df")
+    if df is None or df.empty:
         return pd.DataFrame()
-    close = pd.to_numeric(hist.get("close"), errors="coerce")
-    df = pd.DataFrame({"date": pd.to_datetime(hist.index), "close": close})
-    df["change_pct"] = close.pct_change() * 100
-    df = df.dropna().reset_index(drop=True)
-    if len(df) > days:
-        df = df.tail(days)
-    return df
+    out = pd.DataFrame({
+        "date": pd.to_datetime(df["date"]),
+        "close": pd.to_numeric(df["close"], errors="coerce"),
+    })
+    out["change_pct"] = out["close"].pct_change() * 100
+    out = out.dropna().reset_index(drop=True)
+    if len(out) > days:
+        out = out.tail(days).reset_index(drop=True)
+    return out
 
 
 def fetch_kospi_data(days: int = 30, prefer_xalpha: bool = PREFER_XALPHA) -> pd.DataFrame:
@@ -84,6 +90,7 @@ def fetch_kospi_data(days: int = 30, prefer_xalpha: bool = PREFER_XALPHA) -> pd.
       故以该 ETF 日线涨跌幅作为 KOSPI 代理。
 
     优先级：xalpha(若 PREFER_XALPHA=True 且有代理) → 中韩半导体ETF(513310)。
+    取数下沉到 data_access.market.ohlcv；本函数只保留选源策略与涨跌幅加工。
     """
     global LAST_KOSPI_SOURCE
 
@@ -103,20 +110,26 @@ def fetch_kospi_data(days: int = 30, prefer_xalpha: bool = PREFER_XALPHA) -> pd.
 
     # 2) 中韩半导体ETF(513310) 作为韩国半导体映射代理（国内源，无墙）
     try:
-        import akshare as ak
-        df = _retry(lambda: ak.fund_etf_hist_em(symbol="513310", period="daily", adjust=""), tries=3, delay=1.5)
+        from data_access.market.ohlcv import fetch_etf_ohlcv
+
+        res = _retry(
+            lambda: fetch_etf_ohlcv("513310", start_date="20050101", adjust=""),
+            tries=3,
+            delay=1.5,
+        )
+        df = res.get("df")
         if df is None or df.empty:
             LAST_KOSPI_SOURCE = "none"
+            print(f"[韩股传导] ETF 代理获取失败: {res.get('error')}")
             return pd.DataFrame()
-        df["日期"] = pd.to_datetime(df["日期"])
-        close = pd.to_numeric(df["收盘"], errors="coerce")
-        change_pct = close.pct_change() * 100
         result = pd.DataFrame({
-            "date": df["日期"], "close": close, "change_pct": change_pct,
-        }).dropna()
+            "date": pd.to_datetime(df["date"]),
+            "close": pd.to_numeric(df["close"], errors="coerce"),
+        })
+        result["change_pct"] = result["close"].pct_change() * 100
+        result = result.dropna().reset_index(drop=True)
         if len(result) > days:
-            result = result.tail(days)
-        result = result.reset_index(drop=True)
+            result = result.tail(days).reset_index(drop=True)
         LAST_KOSPI_SOURCE = "中韩半导体ETF(513310)"
         print("[韩股传导] KOSPI 数据源: 中韩半导体ETF(513310) 作为韩国半导体代理")
         return result

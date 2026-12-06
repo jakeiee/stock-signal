@@ -20,31 +20,27 @@ from datetime import datetime
 from typing import List, Dict, Any
 
 
-def _safe_float(val, default: float = 0.0) -> float:
-    try: return float(str(val).replace(",", ""))
-    except: return default
+def fetch_concept_snapshot() -> List[Dict]:
+    """获取概念板块当日快照（复用 lone_survivor 的数据源）。
 
+    取数下沉到 data_access.market.sector_spot；噪声过滤属业务规则，保留在此。
+    注意：data_access.market.sector.fetch_all_sector_data 返回 dict 且语义不同，
+    故本函数改名为 fetch_concept_snapshot 以避免同名混淆。
+    """
+    from data_access.market.sector_spot import fetch_board_change_snapshot
+    from market_monitor.analysis.lone_survivor import _is_concept_noise
 
-def fetch_all_sector_data() -> List[Dict]:
-    """获取概念板块行情（复用 lone_survivor 的数据源）。"""
-    try:
-        import akshare as ak
-        from market_monitor.analysis.lone_survivor import _is_concept_noise
-        df = ak.stock_board_change_em()
-        if df is None or df.empty: return []
-
-        sectors = []
-        for _, row in df.iterrows():
-            name = str(row.get("板块名称", ""))
-            if _is_concept_noise(name): continue
-            sectors.append({
-                "name": name,
-                "change_pct": _safe_float(row.get("涨跌幅", 0)),
-            })
-        return sectors
-    except Exception as e:
-        print(f"[最弱预警] 数据获取失败: {e}")
+    res = fetch_board_change_snapshot()
+    rows = res.get("rows") or []
+    if not rows:
+        print(f"[最弱预警] 数据获取失败: {res.get('error')}")
         return []
+
+    return [
+        {"name": row["name"], "change_pct": row["change_pct"]}
+        for row in rows
+        if not _is_concept_noise(row["name"])
+    ]
 
 
 def find_extreme_sectors(sectors: List[Dict]) -> Dict[str, Any]:
@@ -108,7 +104,7 @@ def find_extreme_sectors(sectors: List[Dict]) -> Dict[str, Any]:
 
 class WeakestAlertDetector:
     def detect(self) -> Dict[str, Any]:
-        sectors = fetch_all_sector_data()
+        sectors = fetch_concept_snapshot()
         result = find_extreme_sectors(sectors)
         result["date"] = datetime.now().strftime("%Y-%m-%d")
         print(f"[最弱预警] 得分={result['alert_score']} [{result['level']}]")

@@ -86,114 +86,59 @@ SELLOFF_TYPES = {
 
 # ── 辅助函数 ─────────────────────────────────────────────────────────────────
 
-def _safe_float(val, default: float = 0.0) -> float:
-    try:
-        return float(str(val).replace(",", ""))
-    except (ValueError, TypeError):
-        return default
-
-
-# ═════════════════════════════════════════════════════════════════════════════
-# 数据获取
-# ═════════════════════════════════════════════════════════════════════════════
-
 def fetch_bond_data(days: int = 5) -> Dict[str, Any]:
     """
     获取美债 10 年期 + 中债 10 年期收益率。
 
     美债(US10Y) 为全球定价锚，是博主「情绪利空 vs 逻辑利空」方法论的核心判据；
     中债仅作为辅助，用于观察中美10Y利差（资本流动压力）。
-    数据源：akshare bond_zh_us_rate（同一接口同时返回中美两国国债收益率）。
+    取数下沉到 data_access.market.cross_asset；本函数只负责把收益率变动折算为
+    bp 与近似债券价格变动（久期假设 BOND_DURATION 属投资判断，保留在业务层）。
     """
-    try:
-        import akshare as ak
-        df = ak.bond_zh_us_rate()
+    from data_access.market.cross_asset import fetch_cn_us_10y
 
-        if df is None or df.empty:
-            return {"available": False, "reason": "无数据"}
+    res = fetch_cn_us_10y()
+    if not res.get("available"):
+        return {"available": False, "reason": str(res.get("error") or "无数据")[:100]}
 
-        latest = df.iloc[-1]
-        prev = df.iloc[-2] if len(df) > 1 else latest
-
-        # ── 美债（核心判据）──
-        us_cur = _safe_float(latest.get("美国国债收益率10年", 0))
-        us_prev = _safe_float(prev.get("美国国债收益率10年", 0))
-        us_chg = us_cur - us_prev if us_prev != 0 else 0
-
-        # ── 中债（辅助：中美利差）──
-        cn_cur = _safe_float(latest.get("中国国债收益率10年", 0))
-        cn_prev = _safe_float(prev.get("中国国债收益率10年", 0))
-        cn_chg = cn_cur - cn_prev if cn_prev != 0 else 0
-
-        # 中美10Y利差（美债-中债，单位%）；走阔=资本外流压力
-        spread = us_cur - cn_cur
-
+    def _bond(side: Dict[str, Any]) -> Dict[str, float]:
+        cur = float(side.get("yield_pct", 0.0))
+        prev = float(side.get("prev_yield_pct", 0.0))
+        chg = cur - prev if prev != 0 else 0.0
         return {
-            "available": True,
-            "source": "美债10Y(US10Y)+中债10Y",
-            "us": {
-                "current_yield_pct": round(us_cur, 4),
-                "yield_change_bp": round(us_chg * 100, 1),
-                "bond_price_change_pct": round(-us_chg * BOND_DURATION, 2),
-            },
-            "cn": {
-                "current_yield_pct": round(cn_cur, 4),
-                "yield_change_bp": round(cn_chg * 100, 1),
-                "bond_price_change_pct": round(-cn_chg * BOND_DURATION, 2),
-            },
-            "spread_bp": round(spread * 100, 1),
-            "data_date": str(latest.get("日期", "")) if "日期" in df.columns else "",
+            "current_yield_pct": round(cur, 4),
+            "yield_change_bp": round(chg * 100, 1),
+            "bond_price_change_pct": round(-chg * BOND_DURATION, 2),
         }
 
-    except ImportError:
-        return {"available": False, "reason": "akshare 未安装"}
-    except Exception as e:
-        return {"available": False, "reason": str(e)[:100]}
+    return {
+        "available": True,
+        "source": "美债10Y(US10Y)+中债10Y",
+        "us": _bond(res.get("us", {})),
+        "cn": _bond(res.get("cn", {})),
+        "spread_bp": round(float(res.get("spread_pct", 0.0)) * 100, 1),
+        "data_date": res.get("data_date", ""),
+    }
 
 
 def fetch_gold_data(days: int = 5) -> Dict[str, Any]:
     """
-    获取 COMEX 黄金期货数据。
+    获取黄金当日涨跌（COMEX 优先，上海金现货兜底）。
 
-    Data source: akshare futures_foreign_hist
+    取数下沉到 data_access.market.cross_asset.fetch_gold_daily_change。
     """
-    try:
-        import akshare as ak
-        df = ak.futures_foreign_hist(symbol="黄金")
+    from data_access.market.cross_asset import fetch_gold_daily_change
 
-        if df is None or df.empty:
-            # 备用：尝试用中国黄金现货
-            df = ak.spot_golden_benchmark_sge()
+    res = fetch_gold_daily_change()
+    if not res.get("available"):
+        return {"available": False, "reason": str(res.get("error") or "无数据")[:100]}
 
-        if df is None or df.empty:
-            return {"available": False, "reason": "无数据"}
-
-        # 标准化
-        if "收盘价" in df.columns:
-            close_col = "收盘价"
-        elif "close" in df.columns:
-            close_col = "close"
-        elif "latest_price" in df.columns:
-            close_col = "latest_price"
-        else:
-            return {"available": False, "reason": "无法识别价格列"}
-
-        latest_price = _safe_float(df[close_col].iloc[-1])
-        prev_price = _safe_float(df[close_col].iloc[-2]) if len(df) > 1 else latest_price
-
-        change_pct = ((latest_price - prev_price) / prev_price * 100) if prev_price > 0 else 0
-
-        return {
-            "available": True,
-            "source": "COMEX黄金",
-            "current_price": round(latest_price, 2),
-            "change_pct": round(change_pct, 2),
-        }
-
-    except ImportError:
-        return {"available": False, "reason": "akshare 未安装"}
-    except Exception as e:
-        return {"available": False, "reason": str(e)[:100]}
+    return {
+        "available": True,
+        "source": res.get("source", "COMEX黄金"),
+        "current_price": res.get("current_price", 0.0),
+        "change_pct": res.get("change_pct", 0.0),
+    }
 
 
 # ═════════════════════════════════════════════════════════════════════════════

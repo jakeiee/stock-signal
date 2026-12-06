@@ -47,8 +47,6 @@ from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional
 
 import pandas as pd
-import xalpha as xa
-import tushare as ts
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -74,31 +72,24 @@ from market_monitor.analysis.zhixing import comprehensive_score as _comprehensiv
 # ── 数据获取 ──────────────────────────────────────────────────────────────────
 
 def get_index_data(index_code_xalpha: str) -> pd.DataFrame:
-    """使用 xalpha 获取指数历史数据"""
-    try:
-        info = xa.indexinfo(code=index_code_xalpha)
-        df = info.price.copy()
+    """获取指数历史数据（取数下沉到 data_access.market.ohlcv）。"""
+    from data_access.market.ohlcv import fetch_index_ohlcv
 
-        if "date" not in df.columns:
-            df = df.reset_index()
-        df.columns = [c.lower() for c in df.columns]
-
-        # 补全缺失列
-        if "high" not in df.columns:
-            df["high"] = df["close"]
-        if "low" not in df.columns:
-            df["low"] = df["close"]
-        if "open" not in df.columns:
-            df["open"] = df["close"]
-        if "volume" not in df.columns:
-            df["volume"] = 0.0
-
-        df["date"] = pd.to_datetime(df["date"])
-        df = df.sort_values("date").reset_index(drop=True)
-        return df
-    except Exception as e:
-        print(f"  [错误] 获取 {index_code_xalpha} 数据失败: {e}")
+    res = fetch_index_ohlcv(index_code_xalpha)
+    df = res.get("df")
+    if df is None or df.empty:
+        print(f"  [错误] 获取 {index_code_xalpha} 数据失败: {res.get('error')}")
         return pd.DataFrame()
+
+    df = df.copy()
+    # 补全缺失列（上游只提供 close 时以 close 填充，KDJ 将退化为中性）
+    for col in ["high", "low", "open"]:
+        if col not in df.columns:
+            df[col] = df["close"]
+    if "volume" not in df.columns:
+        df["volume"] = 0.0
+    df["date"] = pd.to_datetime(df["date"])
+    return df.sort_values("date").reset_index(drop=True)
 
 
 def calculate_technical(df: pd.DataFrame) -> pd.DataFrame:
@@ -220,31 +211,36 @@ def analyze_etf(etf_code: str, etf_name: str, index_code: str, index_name: str) 
 
 
 def get_realtime_price(codes: list) -> dict:
-    """通过Tushare获取ETF实时价格"""
-    try:
-        df = ts.get_realtime_quotes(codes)
-        prices = {}
-        if not df.empty:
-            for _, row in df.iterrows():
-                code = row['code']
-                price = float(row['price']) if row['price'] else 0
-                prices[code] = price
-        return prices
-    except Exception as e:
-        print(f"  [警告] Tushare获取实时价格失败: {e}")
-        return {}
+    """获取ETF实时价格（取数下沉到 data_access.market.realtime）。"""
+    from data_access.market.realtime import fetch_etf_realtime_prices
+
+    res = fetch_etf_realtime_prices(codes)
+    prices = res.get("prices") or {}
+    if not prices:
+        print(f"  [警告] 实时价格获取失败: {res.get('error')}")
+    elif res.get("missing"):
+        print(f"  [警告] 以下ETF无有效报价: {', '.join(res['missing'])}")
+    return prices
 
 
 def get_etf_nav(code: str) -> tuple:
-    """通过xalpha获取ETF净值和日期（作为参考）"""
+    """获取ETF最新累计净值与日期（仅作参考展示）。
+
+    口径说明：data_access.market.etf_history.PublicFundTotalValue 提供**累计净值**
+    （单位净值 + 累计分红），与原 xalpha FundInfo 的单位净值口径不同。
+    本函数不参与市值与盈亏计算（市值使用实时价），仅用于展示。
+    """
+    from pathlib import Path
+    from data_access.market.etf_history import PublicFundTotalValue
+
     try:
-        info = xa.FundInfo(code)
-        if info and hasattr(info, 'price') and not info.price.empty:
-            latest = info.price.iloc[-1]
-            nav = float(latest['netvalue'])
-            date = str(latest['date'])[:10]
-            return nav, date
-        return 0.0, None
+        cache_dir = Path(__file__).resolve().parents[2] / "data" / "history" / "fund_total_value"
+        result = PublicFundTotalValue(cache_dir).fetch(code)
+        frame = result.frame
+        if frame is None or frame.empty:
+            return 0.0, None
+        latest = frame.iloc[-1]
+        return float(latest["close"]), str(pd.to_datetime(latest["date"]).date())
     except Exception as e:
         print(f"  [警告] 获取 {code} 净值失败: {e}")
         return 0.0, None
@@ -1876,8 +1872,8 @@ def main():
     # 获取ETF代码列表（从统一映射模块查询）
     etf_codes = [p.get('code', '') for p in positions if _lookup_etf(p.get('code', ''))]
     
-    # 通过Tushare获取实时价格
-    print("📡 通过Tushare获取实时价格...")
+    # 获取ETF实时价格（data_access.market.realtime）
+    print("📡 获取ETF实时价格...")
     realtime_prices = get_realtime_price(etf_codes)
     print(f"   获取到 {len(realtime_prices)} 只ETF的实时价格\n")
 
@@ -1900,7 +1896,7 @@ def main():
                 result['shares'] = p.get('shares', 0)
                 result['cost_price'] = p.get('cost_price', 0)
                 
-                # 优先使用Tushare实时价格
+                # 优先使用实时价格
                 realtime_price = realtime_prices.get(code, 0)
                 cost = result['cost_price']
                 
@@ -1919,16 +1915,17 @@ def main():
                 result['profit_pct'] = ((current - cost) / cost * 100) if cost > 0 else 0  # 盈亏比例
                 result['profit_value'] = result['market_value'] - result['cost_value']  # 盈亏金额
                 
-                # 通过xalpha获取基金净值作为参考
+                # 获取累计净值作为参考（不参与市值与盈亏计算）
                 print(f"  [{code}] {mapping['name']}")
                 print(f"         实时价: {current:.3f}, 成本: {cost:.3f}, 市值: {result['market_value']:.0f}元")
                 print(f"         盈亏: {result['profit_pct']:+.2f}% ({result['profit_value']:+.0f}元)")
-                
+
                 nav, nav_date = get_etf_nav(code)
                 if nav > 0:
                     result['nav'] = nav
                     result['nav_date'] = nav_date
-                    print(f"         基金净值: {nav:.4f} ({nav_date})")
+                    result['nav_type'] = 'cumulative'
+                    print(f"         累计净值: {nav:.4f} ({nav_date})")
 
                 results.append(result)
 

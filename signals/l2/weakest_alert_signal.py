@@ -11,8 +11,8 @@ class WeakestAlertSignal(Signal):
     dependencies = []
 
     def fetch_data(self):
-        from market_monitor.analysis.weakest_alert import fetch_all_sector_data
-        sectors = fetch_all_sector_data()
+        from market_monitor.analysis.weakest_alert import fetch_concept_snapshot
+        sectors = fetch_concept_snapshot()
         return {
             "sectors": sectors,
             "data_source": "eastmoney(概念板块涨跌)",
