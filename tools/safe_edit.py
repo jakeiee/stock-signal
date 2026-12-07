@@ -12,6 +12,18 @@ from pathlib import Path
 from typing import Dict, List, Set, Tuple, Optional
 
 
+EXCLUDED_SCAN_DIRS = {
+    ".git",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    "node_modules",
+    "cache_data",
+    "downloads",
+    "outputs",
+}
+
+
 # 风险等级
 class RiskLevel:
     HIGH = "HIGH"
@@ -32,10 +44,13 @@ class ImpactAnalyzer:
         """扫描项目，构建依赖图"""
         print("🔍 扫描项目文件...")
 
+        self.python_files.clear()
+        self.import_graph.clear()
+        self.function_calls.clear()
+
         # 收集所有Python文件
         for root, dirs, files in os.walk(self.project_root):
-            # 跳过某些目录
-            dirs[:] = [d for d in dirs if d not in ['.git', '__pycache__', '.pytest_cache', 'node_modules']]
+            dirs[:] = [d for d in dirs if d not in EXCLUDED_SCAN_DIRS]
 
             for file in files:
                 if file.endswith('.py'):
