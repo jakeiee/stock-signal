@@ -85,6 +85,7 @@ PYTHONPATH=. .venv/bin/python -m tools.source_healthcheck -m cn_10y -m hsi_valua
 - 固定权重和季度再平衡；
 - 动态目标权重；
 - 条件因子和估值信号；
+- 月度估值择时与目标波动暴露（同起点、滞后一月、含成本）；
 - 风险平价；
 - 滚动提款测试；
 - 历史序列拼接；

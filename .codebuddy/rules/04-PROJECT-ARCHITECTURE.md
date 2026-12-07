@@ -65,7 +65,8 @@ reports and outputs
 - `portfolio.py`：固定权重、再平衡、交易成本和组合指标；
 - `dynamic.py`：动态目标权重；
 - `conditional.py`：条件因子和目标权重；
-- `valuation.py`：估值信号历史验证；
+- `valuation.py`：估值与未来收益关系验证；
+- `monthly_exposure.py`：月度估值暴露、目标波动和同起点策略比较；
 - `risk_parity.py`：风险平价；
 - `withdrawal.py`：提款压力测试；
 - `accumulation.py`：累积与定投规则；
