@@ -105,11 +105,16 @@ def cleanup_workspaces(dry_run: bool = False) -> Tuple[int, int, int]:
         
         # 判断是否有价值
         if has_valuable_artifacts(d):
-            # 有价值：归档
+            # 有价值：归档（大小需在移动前统计）
+            size = format_size(get_dir_size(d))
             if not dry_run:
-                archive_to_cold_storage(d)
+                try:
+                    archive_to_cold_storage(d)
+                except OSError as e:
+                    print(f"  ✗ 归档失败: {d.name} ({e})")
+                    continue
             archived_count += 1
-            print(f"  📦 归档: {d.name} (年龄: {age}天, 大小: {format_size(get_dir_size(d))})")
+            print(f"  📦 归档: {d.name} (年龄: {age}天, 大小: {size})")
         else:
             # 无价值：删除
             if not dry_run:
@@ -130,16 +135,30 @@ def cleanup_workspaces(dry_run: bool = False) -> Tuple[int, int, int]:
     return len(recent_dirs), archived_count, deleted_count
 
 
-def archive_to_cold_storage(dir_path: Path):
-    """归档到冷存储"""
-    ARCHIVE_DIR.mkdir(exist_ok=True)
+def archive_to_cold_storage(dir_path: Path) -> Path:
+    """归档到冷存储
+
+    归档目录已存在时自动追加序号，避免同名目录被静默跳过或覆盖。
+
+    Args:
+        dir_path: 待归档的时间戳目录
+
+    Returns:
+        实际归档后的目标路径
+    """
+    if not ARCHIVE_DIR.exists():
+        ARCHIVE_DIR.mkdir(parents=True)
+
     target = ARCHIVE_DIR / dir_path.name
-    
     if target.exists():
-        print(f"⚠ 归档目录已存在: {target}")
-        return
-    
+        suffix = 2
+        while (ARCHIVE_DIR / f"{dir_path.name}_{suffix}").exists():
+            suffix += 1
+        target = ARCHIVE_DIR / f"{dir_path.name}_{suffix}"
+        print(f"⚠ 同名归档已存在，改用: {target.name}")
+
     shutil.move(str(dir_path), str(target))
+    return target
 
 
 def list_archived():
