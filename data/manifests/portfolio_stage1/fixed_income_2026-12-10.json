@@ -1,0 +1,90 @@
+{
+  "retrieved_at_utc": "2026-12-10T16:28:37.236283+00:00",
+  "as_of": "2026-12-10",
+  "sources": {
+    "chinabond_treasury_1-3.csv": {
+      "provider": "中央国债登记结算有限责任公司/中债指数",
+      "series": "中债-国债总指数，1-3年，财富",
+      "url": "https://yield.chinabond.com.cn/cbweb-mn/indices/singleIndexQueryResult?indexid=2c9081e50e8767dc010e879acb220021&qxlxt=02&ltcslx=&zslxt=CFZS&zslxt1=CFZS&lx=1&locale=zh_CN",
+      "method": "POST",
+      "raw_sha256": "b058f4b0bbae96fbb18cdeaf31d534f1f423ced855c2de980dbe80313c98c662",
+      "series_definition": "RMB wealth index with interest reinvestment; not yield or exchange execution.",
+      "availability_note": "Snapshot history; it does not establish point-in-time availability before index launch.",
+      "first_date": "2002-01-04",
+      "last_date": "2026-12-10",
+      "rows": 6237,
+      "max_calendar_days_between_reports": 11,
+      "csv_sha256": "21fe076be92460ae6c92bd58a4a69fa54ce1ac5ae441a58f8502b9b8db2ba2be"
+    },
+    "chinabond_treasury_3-5.csv": {
+      "provider": "中央国债登记结算有限责任公司/中债指数",
+      "series": "中债-国债总指数，3-5年，财富",
+      "url": "https://yield.chinabond.com.cn/cbweb-mn/indices/singleIndexQueryResult?indexid=2c9081e50e8767dc010e879acb220021&qxlxt=03&ltcslx=&zslxt=CFZS&zslxt1=CFZS&lx=1&locale=zh_CN",
+      "method": "POST",
+      "raw_sha256": "462fefe04b30bda1b0d37729dad3ac963082982f120af3ca7db67e40cf440035",
+      "series_definition": "RMB wealth index with interest reinvestment; not yield or exchange execution.",
+      "availability_note": "Snapshot history; it does not establish point-in-time availability before index launch.",
+      "first_date": "2002-01-04",
+      "last_date": "2026-12-10",
+      "rows": 6237,
+      "max_calendar_days_between_reports": 11,
+      "csv_sha256": "8bf7a10ff5e9acc83777776e217d9c3fc583f70b9758a573d10aa20a358c7021"
+    },
+    "chinabond_treasury_5-7.csv": {
+      "provider": "中央国债登记结算有限责任公司/中债指数",
+      "series": "中债-国债总指数，5-7年，财富",
+      "url": "https://yield.chinabond.com.cn/cbweb-mn/indices/singleIndexQueryResult?indexid=2c9081e50e8767dc010e879acb220021&qxlxt=04&ltcslx=&zslxt=CFZS&zslxt1=CFZS&lx=1&locale=zh_CN",
+      "method": "POST",
+      "raw_sha256": "9c836f2841730f08fce74c9f5139cc557054b436a638b985d2cec905767eddf0",
+      "series_definition": "RMB wealth index with interest reinvestment; not yield or exchange execution.",
+      "availability_note": "Snapshot history; it does not establish point-in-time availability before index launch.",
+      "first_date": "2002-01-04",
+      "last_date": "2026-12-10",
+      "rows": 6237,
+      "max_calendar_days_between_reports": 11,
+      "csv_sha256": "ad7c7ba514536ea4da3bd1d4cfc187cc30069df2699def3d492dbf8d1807085e"
+    },
+    "cash_fund_003003.csv": {
+      "provider": "东方财富历史每万份收益，基金公司为华夏基金",
+      "series": "华夏现金增利货币A/E 003003",
+      "url": "https://fund.eastmoney.com/pingzhongdata/003003.js",
+      "public_fund_overview": "https://www.chinaamc.com/fund/003003/",
+      "raw_sha256": "ddcc76c6917e7f1895e8b715cdaa0242e9dfe866b285af48244bbfe117f64aa9",
+      "checks": [
+        {
+          "span": [
+            "",
+            "2026-12-10"
+          ],
+          "overlap": 20,
+          "matches": 20,
+          "provider": "same-vendor history table"
+        },
+        {
+          "span": [
+            "2013-12-20",
+            "2014-01-12"
+          ],
+          "overlap": 20,
+          "matches": 20,
+          "provider": "same-vendor history table"
+        },
+        {
+          "span": [
+            "2005-12-15",
+            "2005-12-31"
+          ],
+          "overlap": 15,
+          "matches": 15,
+          "provider": "same-vendor history table"
+        }
+      ],
+      "series_definition": "cash wealth starts at 100 on first reported date; compounds each observed income-per-10000 amount once, not annualized seven-day rate. Date gaps are retained; disclosures may combine several days, so do not fill zero or make up daily accrual. Observations are ex-post fund outcomes, not a signal available before disclosure. Money fund is a cash proxy, not guaranteed deposit, and subscriptions can be restricted.",
+      "first_date": "2004-04-12",
+      "last_date": "2026-12-10",
+      "rows": 7526,
+      "max_calendar_days_between_reports": 12,
+      "csv_sha256": "f8b8a8ce6f3c76fd6101bbb256337c0bb2986be30acf4cb7975f567dc49b9d71"
+    }
+  }
+}

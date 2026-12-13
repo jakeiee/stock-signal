@@ -130,6 +130,26 @@ class OhlcvTest(unittest.TestCase):
         self.assertIn("fund_etf_hist_em", res["error"])
         self.assertTrue(res["is_stale"])
 
+    def test_etf_ohlcv_uses_sina_for_unadjusted_fallback(self):
+        sina = pd.DataFrame({
+            "date": ["2026-12-11"],
+            "open": [4.0], "high": [4.1], "low": [3.9],
+            "close": [4.05], "volume": [100],
+        })
+        fake = fake_module(
+            "akshare",
+            fund_etf_hist_em=lambda **kwargs: pd.DataFrame(),
+            fund_etf_hist_sina=lambda **kwargs: sina,
+        )
+        with mock.patch.dict(sys.modules, {"akshare": fake}):
+            res = ohlcv.fetch_etf_ohlcv(
+                "510300", start_date="20261201", end_date="20261212", adjust=""
+            )
+
+        self.assertEqual(res["source"], "sina fund_etf_hist_sina(adjust=none)")
+        self.assertEqual(res["data_date"], "2026-12-11")
+        self.assertEqual(len(res["df"]), 1)
+
     def test_index_ohlcv_declares_missing_fields(self):
         price = pd.DataFrame({
             "date": pd.to_datetime(["2026-12-04", "2026-12-05"]),

@@ -65,7 +65,8 @@ reports and outputs
 - `portfolio.py`：固定权重、再平衡、交易成本和组合指标；
 - `dynamic.py`：动态目标权重；
 - `conditional.py`：条件因子和目标权重；
-- `valuation.py`：估值信号历史验证；
+- `valuation.py`：估值与未来收益关系验证；
+- `monthly_exposure.py`：月度估值暴露、目标波动和同起点策略比较；
 - `risk_parity.py`：风险平价；
 - `withdrawal.py`：提款压力测试；
 - `accumulation.py`：累积与定投规则；
@@ -86,7 +87,7 @@ reports and outputs
 ### `market_monitor`
 
 - `analysis/`：资金面、趋势和市场状态判断；
-- `investment/`：模型组合和投资政策；
+- `investment/`：模型组合、投资政策、四组纸面组合配置校验与账本更新服务；
 - `report/`：终端、飞书和持仓报告；
 - `main.py`：市场监控入口；
 - `portfolio_selection_workflow.py`：组合筛选流程。
@@ -106,6 +107,15 @@ reports and outputs
 - `replay.py`：as-of 历史重放；
 - `registry.py`：信号注册；
 - `snapshot_evaluator.py`：当前快照登记。
+
+## 纸面组合边界
+
+- `config/paper_portfolios.json` 是四组研究账户的唯一权威配置；
+- `data_access/market/paper_portfolio.py` 负责报价与基金事件；
+- `data_access/paper_ledger.py` 负责SQLite持久化；
+- `market_monitor/investment/paper_portfolio_service.py` 负责调仓、归因、漂移和对账；
+- `scripts/update_paper_portfolios.py` 只编排以上模块，不得连接券商或依赖研究脚本；
+- 运行数据库位于 `var/`，历史研究缓存位于 `cache_data/`，两者都不作为生产配置提交。
 
 ## Harness
 
@@ -146,4 +156,4 @@ PYTHONPATH=. .venv/bin/python -m compileall -q \
 
 ## 当前技术债
 
-少量旧分析、报告和 Harness Step 仍直接调用 AkShare、xalpha、Tushare 或自行读取缓存。新增代码不得复制这种模式；后续迁移应将获取和缓存下沉到 `data_access`，业务模块只保留加工和判断。
+部分旧数据适配器尚未统一为 `DataResult`，报告发送模块仍保留各自的外部写入实现。行情和持仓取数不得回流到业务分析层；新增适配器必须登记到 `source_registry`，严格调度模式不得执行未登记provider。

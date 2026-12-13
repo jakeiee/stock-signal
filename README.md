@@ -85,6 +85,7 @@ PYTHONPATH=. .venv/bin/python -m tools.source_healthcheck -m cn_10y -m hsi_valua
 - 固定权重和季度再平衡；
 - 动态目标权重；
 - 条件因子和估值信号；
+- 月度估值择时与目标波动暴露（同起点、滞后一月、含成本）；
 - 风险平价；
 - 滚动提款测试；
 - 历史序列拼接；
@@ -92,6 +93,23 @@ PYTHONPATH=. .venv/bin/python -m tools.source_healthcheck -m cn_10y -m hsi_valua
 - 定投与累积策略。
 
 分析入口位于 `scripts/analyze_*.py`、`scripts/compare_*.py` 和部分 `scripts/backtest_*.py`。
+
+### 四组纸面组合
+
+`config/paper_portfolios.json` 是15%／20%／25%研究档和机械股债对照的唯一机器配置。`scripts/update_paper_portfolios.py` 只更新研究账本，不连接券商或产生真实订单；运行状态保存在忽略版本控制的 `var/paper_portfolios.db`。
+
+```bash
+# 仅检查冻结日后是否有完整、不过期的共同报价
+.venv/bin/python scripts/update_paper_portfolios.py --check
+
+# 幂等更新四组纸面账户
+.venv/bin/python scripts/update_paper_portfolios.py
+
+# 查看账户、最新净值、漂移、归因和最近运行
+.venv/bin/python scripts/update_paper_portfolios.py --status
+```
+
+工作日自动任务位于 `.github/workflows/paper-portfolios.yml`。它保留账本缓存并上传审计快照；取数、归因对账或事件处理失败时任务失败，不使用旧价伪造更新。
 
 ### 信号回测
 
@@ -102,7 +120,7 @@ PYTHONPATH=. .venv/bin/python -m tools.source_healthcheck -m cn_10y -m hsi_valua
 3. 构建信号、可用性和前向收益面板；
 4. 计算 IC、方向胜率和板块相对收益；
 5. 执行 Walk-forward 样本外权重优化；
-6. 将研究结果写入 `outputs/`，将实盘权重写入 `config/signal_weights.json`。
+6. 默认只将研究结果写入 `outputs/`；只有显式执行 `python backtesting/signals/engine.py --publish-weights` 才会更新生产权重 `config/signal_weights.json`。
 
 `signals/snapshot_evaluator.py` 只运行当前信号并登记待验证预测，不遍历历史日期，不能作为历史回测结果使用。
 

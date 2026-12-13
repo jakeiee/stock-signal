@@ -10,6 +10,7 @@ import pandas as pd
 
 from data_access.market.choice_valuation import (
     COLUMN_MAP,
+    DEFAULT_IMPORT_DIR,
     INDEX_FILES,
     SOURCE,
     _validate,
@@ -156,6 +157,9 @@ class ExpandingPercentileTest(unittest.TestCase):
 
 
 class FetchTest(unittest.TestCase):
+    def test_default_import_dir_is_repository_relative(self):
+        self.assertEqual(ROOT / "data" / "choice_import", DEFAULT_IMPORT_DIR)
+
     def test_unregistered_index_code_fails(self):
         result = fetch_choice_valuation_history("NOT_A_CODE")
         self.assertFalse(result.available)

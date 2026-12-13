@@ -99,6 +99,25 @@ def _stock_symbol(code: str) -> str:
     return code.replace(".SH", "").replace(".SZ", "").replace(".BJ", "")
 
 
+def _sina_etf_symbol(code: str) -> str:
+    symbol = _stock_symbol(code)
+    return ("sh" if symbol.startswith(("5", "6")) else "sz") + symbol
+
+
+def _fetch_sina_etf_ohlcv(code: str, start: str, end: str) -> pd.DataFrame:
+    import akshare as ak
+
+    frame = ak.fund_etf_hist_sina(symbol=_sina_etf_symbol(code))
+    if frame is None or frame.empty:
+        return pd.DataFrame()
+    frame = _normalize_em(frame)
+    start_date = pd.to_datetime(start[:8])
+    end_date = pd.to_datetime(end[:8])
+    return frame.loc[
+        (frame["date"] >= start_date) & (frame["date"] <= end_date)
+    ].reset_index(drop=True)
+
+
 def fetch_stock_ohlcv(
     code: str,
     period: str = "daily",
@@ -130,6 +149,7 @@ def fetch_etf_ohlcv(
 ) -> DataResult:
     """场内 ETF 日线 OHLCV（东方财富 fund_etf_hist_em）。"""
     start, end = _date_range(start_date, end_date)
+    eastmoney_error = None
     try:
         import akshare as ak
 
@@ -137,10 +157,32 @@ def fetch_etf_ohlcv(
             symbol=code, period="daily", start_date=start, end_date=end, adjust=adjust,
         )
     except Exception as exc:
-        return _result(pd.DataFrame(), "none", f"fund_etf_hist_em:{type(exc).__name__}:{exc}")
-    if df is None or df.empty:
-        return _result(pd.DataFrame(), "none", f"fund_etf_hist_em empty for {code}")
-    return _result(_normalize_em(df), f"eastmoney fund_etf_hist_em(adjust={adjust or 'none'})")
+        df = pd.DataFrame()
+        eastmoney_error = f"fund_etf_hist_em:{type(exc).__name__}:{exc}"
+    if df is not None and not df.empty:
+        return _result(
+            _normalize_em(df), f"eastmoney fund_etf_hist_em(adjust={adjust or 'none'})"
+        )
+    if eastmoney_error is None:
+        eastmoney_error = f"fund_etf_hist_em empty for {code}"
+
+    if adjust == "":
+        try:
+            fallback = _fetch_sina_etf_ohlcv(code, start, end)
+        except Exception as exc:
+            fallback = pd.DataFrame()
+            sina_error = f"fund_etf_hist_sina:{type(exc).__name__}:{exc}"
+        else:
+            sina_error = None
+        if not fallback.empty:
+            return _result(fallback, "sina fund_etf_hist_sina(adjust=none)")
+    else:
+        sina_error = "sina fallback supports unadjusted history only"
+
+    errors = [value for value in (eastmoney_error, sina_error) if value]
+    if not errors:
+        errors.append(f"fund_etf_hist_em empty for {code}")
+    return _result(pd.DataFrame(), "none", " | ".join(errors))
 
 
 def _xalpha_frame(info, start: str) -> pd.DataFrame:

@@ -13,68 +13,12 @@ from typing import Optional, List, Dict
 # 处理导入：支持直接执行和模块执行
 if __package__:
     from ..config import INDEXES
+    from data_access.market.miaoxiang import query_miaoxiang
 else:
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     from dividend_monitor.config import INDEXES
+    from data_access.market.miaoxiang import query_miaoxiang
 
-
-# ─────────────────────────── 妙想API封装 ───────────────────────────
-
-API_BASE = "https://mkapi2.dfcfs.com/finskillshub/api/claw"
-# API Key 只能来自环境变量，不得写入代码（项目安全规则）。
-# 未配置时 mx_query 会明确报错，由调用方降级到中证官网自算。
-APIKEY = os.environ.get("MX_APIKEY", "").strip()
-
-
-def _mx_headers() -> dict:
-    """构造妙想请求头；未配置 API Key 时抛出明确错误。"""
-    if not APIKEY:
-        raise RuntimeError(
-            "未配置 MX_APIKEY 环境变量，妙想 API 不可用；"
-            "请设置后重试，或使用中证官网自算 KDJ"
-        )
-    return {"Content-Type": "application/json", "apikey": APIKEY}
-
-
-def mx_query(question: str, timeout: int = 30) -> list:
-    """
-    调用妙想 API 查询自然语言问题。
-
-    Returns:
-        items: API 返回的 table 数据列表
-
-    Raises:
-        RuntimeError: 配额用尽（status=113）或其他致命错误
-    """
-    import requests, json
-
-    payload = {
-        "question": question,
-        "api_type": "stock",
-        "req_num": 10,
-    }
-
-    try:
-        resp = requests.post(API_BASE, headers=_mx_headers(), json=payload, timeout=timeout)
-        data = resp.json()
-
-        status = data.get("status", "")
-        if status == "113":
-            raise RuntimeError("妙想API今日配额已用尽（status=113）")
-
-        if status != "000":
-            raise RuntimeError(f"妙想API错误: status={status}, msg={data.get('msg', '')}")
-
-        results = data.get("results", [])
-        if not results:
-            raise RuntimeError("妙想API返回空结果")
-
-        return results
-
-    except requests.exceptions.Timeout:
-        raise RuntimeError("妙想API请求超时")
-    except requests.exceptions.RequestException as e:
-        raise RuntimeError(f"妙想API网络错误: {e}")
 
 
 def parse_float(v: any) -> Optional[float]:
@@ -236,7 +180,10 @@ def fetch(idx: dict) -> list:
 
     # ── 降级：妙想 API ──
     try:
-        items = mx_query(f"{idx['query_name']}最近30天周线KDJ指标")
+        response = query_miaoxiang(f"{idx['query_name']}最近30天周线KDJ指标")
+        if not response.available:
+            raise RuntimeError(response.error or "妙想API不可用")
+        items = response["items"]
         if items:
             item  = items[0]
             table = item.get("table", {})

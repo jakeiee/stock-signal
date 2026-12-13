@@ -56,6 +56,7 @@ from typing import Dict, Optional, Tuple
 import pandas as pd
 
 from data_access.contracts import DataResult
+from data_access.paths import DATA_DIR
 
 SOURCE = "choice_terminal_export"
 PROVIDER = "Choice 金融终端"
@@ -117,7 +118,7 @@ INDEX_FILES: Dict[str, Dict[str, object]] = {
     },
 }
 
-DEFAULT_IMPORT_DIR = Path("data/choice_import")
+DEFAULT_IMPORT_DIR = DATA_DIR / "choice_import"
 
 
 def _validate(frame: pd.DataFrame, index_code: str) -> pd.DataFrame:
@@ -137,7 +138,7 @@ def _validate(frame: pd.DataFrame, index_code: str) -> pd.DataFrame:
     ]
     clean = clean[keep]
 
-    clean["date"] = pd.to_datetime(clean["date"], errors="coerce")
+    clean["date"] = pd.to_datetime(clean["date"], format="mixed", errors="coerce")
     clean = clean.dropna(subset=["date"])
     if clean.empty:
         raise ValueError(f"{index_code} 无有效日期")

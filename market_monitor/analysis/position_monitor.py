@@ -18,31 +18,15 @@
 
 import json
 import os
-import ssl
-import time
-import urllib.parse
-import urllib.request
 from datetime import datetime
 from typing import Optional, List, Dict
+
+from data_access.market.miaoxiang import fetch_miaoxiang_positions
 
 from .zhixing import (
     analyze_stock, calculate_zhixing, generate_signal,
     comprehensive_score, analyze_position_with_score
 )
-
-# ── SSL 配置 ─────────────────────────────────────────────────────────────────
-_SSL_CTX = ssl.create_default_context()
-_SSL_CTX.check_hostname = False
-_SSL_CTX.verify_mode = ssl.CERT_NONE
-
-# ── 妙想API配置 ─────────────────────────────────────────────────────────────
-_MX_API_URL = "https://miaoxiang.mxapi.com/api/selfselect/list"
-_MX_HEADERS = {
-    "Accept": "application/json, text/plain, */*",
-    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-    "Content-Type": "application/json",
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
-}
 
 # ── 持仓数据结构 ─────────────────────────────────────────────────────────────
 
@@ -52,97 +36,6 @@ POSITION_STRUCT = {
     "amount": float,   # 持股数量
     "cost": float,     # 成本价
 }
-
-
-# ── 妙想API调用 ─────────────────────────────────────────────────────────────
-
-def _call_miaoxiang_api(api_key: str) -> Optional[dict]:
-    """调用妙想自选股API"""
-    # 尝试妙想标准接口
-    urls_to_try = [
-        ("https://miaoxiang.mxapi.com/api/selfselect/list", "POST"),
-        ("https://miaoxiang.mxapi.com/api/position/list", "POST"),
-        ("https://api.miaoxiang.cn/selfselect/list", "POST"),
-    ]
-    
-    body = json.dumps({
-        "apikey": api_key,
-        "timestamp": int(time.time() * 1000),
-    }, ensure_ascii=False).encode("utf-8")
-    
-    for url, method in urls_to_try:
-        try:
-            headers = {**_MX_HEADERS, "X-API-Key": api_key}
-            req = urllib.request.Request(url, data=body, headers=headers, method=method)
-            with urllib.request.urlopen(req, context=_SSL_CTX, timeout=30) as resp:
-                result = json.loads(resp.read().decode("utf-8"))
-                if result.get("code") == 0 or result.get("success"):
-                    return result
-        except Exception as e:
-            continue
-    
-    return None
-
-
-def _parse_miaoxiang_response(data: dict) -> List[Dict]:
-    """解析妙想API响应"""
-    positions = []
-    
-    # 尝试不同的响应格式
-    records = data.get("data", []) or data.get("result", []) or data.get("list", [])
-    
-    if isinstance(records, dict):
-        records = [records]
-    
-    for item in records:
-        position = {
-            "code": item.get("code", item.get("stock_code", "")),
-            "name": item.get("name", item.get("stock_name", "")),
-            "amount": float(item.get("amount", item.get("shares", 0))),
-            "cost": float(item.get("cost", item.get("avg_cost", 0))),
-        }
-        
-        if position["code"]:
-            positions.append(position)
-    
-    return positions
-
-
-# ── 东方财富自选股 ────────────────────────────────────────────────────────────
-
-def _fetch_from_eastmoney() -> List[Dict]:
-    """
-    从东方财富获取自选股列表（备用方案）。
-    
-    注：需要登录态，这里仅作为示例结构
-    """
-    # 东方财富自选股API（需要登录）
-    url = "https://np-anotice-stock.eastmoney.com/securitystock/index"
-    
-    headers = {
-        "Accept": "application/json",
-        "Accept-Language": "zh-CN,zh;q=0.9",
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-        "Referer": "https://data.eastmoney.com/myestock/",
-    }
-    
-    try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, context=_SSL_CTX, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            
-            positions = []
-            for item in data.get("data", []):
-                positions.append({
-                    "code": item.get("code", ""),
-                    "name": item.get("name", ""),
-                    "amount": float(item.get("holdAmount", 0)),
-                    "cost": float(item.get("cost", 0)),
-                })
-            
-            return positions
-    except Exception:
-        return []
 
 
 # ── 配置文件方式 ─────────────────────────────────────────────────────────────
@@ -210,23 +103,19 @@ def get_positions(
         持仓列表
     """
     positions = []
-    
-    # 方式1：妙想API
-    if use_miaoxiang and api_key:
+    miaoxiang_loaded = False
+
+    if use_miaoxiang:
         print("[持仓监控] 尝试从妙想API获取持仓...")
-        data = _call_miaoxiang_api(api_key)
-        if data:
-            positions = _parse_miaoxiang_response(data)
+        result = fetch_miaoxiang_positions(api_key)
+        if result.available:
+            miaoxiang_loaded = True
+            positions = result["positions"]
             print(f"[持仓监控] 妙想API获取到 {len(positions)} 只持仓")
-    
-    # 方式2：东方财富（需要登录）
-    if not positions:
-        print("[持仓监控] 尝试从东方财富获取持仓...")
-        positions = _fetch_from_eastmoney()
-        print(f"[持仓监控] 东方财富获取到 {len(positions)} 只持仓")
-    
-    # 方式3：配置文件
-    if not positions and use_config:
+        else:
+            print(f"[持仓监控] 妙想API不可用: {result.error}")
+
+    if not positions and use_config and not miaoxiang_loaded:
         print("[持仓监控] 从本地配置文件加载持仓...")
         positions = load_positions_from_file()
         print(f"[持仓监控] 配置文件加载了 {len(positions)} 只持仓")

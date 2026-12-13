@@ -22,6 +22,8 @@ MIGRATED_MODULES = {
     "data_access.market.realtime",
     "data_access.market.market_index",
     "data_access.market.choice_valuation",
+    "data_access.market.miaoxiang",
+    "data_access.market.paper_portfolio",
 }
 
 CACHE_RESULT_MODULES = {
@@ -34,6 +36,7 @@ INFRASTRUCTURE_MODULES = {
     "data_access.cache",
     "data_access.contracts",
     "data_access.paths",
+    "data_access.paper_ledger",
     "data_access.source_registry",
     "data_access.source_scheduler",
     "data_access.market.fundamental_common",

@@ -71,7 +71,7 @@ print(registry.list_modules())
 
 历史信号验证位于 `backtesting/signals/engine.py`，数据由 `data_access.signal_history` 提供，信号按 `signals.replay` 的 as-of 语义重放。
 
-`signals/snapshot_evaluator.py` 只登记当前快照，不得称为完整回测。研究输出写入 `outputs/`，实盘使用的已验证权重写入 `config/signal_weights.json`。
+`signals/snapshot_evaluator.py` 只登记当前快照，不得称为完整回测。研究输出默认只写入 `outputs/`；实盘权重仅在显式执行 `python backtesting/signals/engine.py --publish-weights` 时更新 `config/signal_weights.json`。
 
 ### 实证要求
 
