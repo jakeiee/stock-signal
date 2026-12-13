@@ -16,6 +16,11 @@ LEGACY_MODULES = {
 }
 
 MARKET_DATA_CLIENTS = ("akshare", "xalpha", "tushare", "baostock", "WindPy")
+HTTP_CLIENTS = ("requests", "urllib", "httpx", "aiohttp")
+DATA_ANALYSIS_DIRS = (
+    "market_monitor/analysis",
+    "dividend_monitor/analysis",
+)
 
 BUSINESS_PACKAGES = ("market_monitor", "dividend_monitor", "signals", "backtesting", "tools")
 
@@ -82,6 +87,18 @@ class ArchitectureBoundaryTest(unittest.TestCase):
                     root_module = module.split(".")[0]
                     if root_module in MARKET_DATA_CLIENTS:
                         violations.append(f"{path.relative_to(ROOT)}: {module}")
+        self.assertEqual([], violations)
+    def test_analysis_layers_do_not_import_http_clients(self):
+        violations = []
+        for relative in DATA_ANALYSIS_DIRS:
+            base = ROOT / relative
+            for path in python_files(base):
+                for module in imported_modules(path):
+                    if module.split(".")[0] in HTTP_CLIENTS:
+                        violations.append(f"{path.relative_to(ROOT)}: {module}")
+                text = path.read_text(encoding="utf-8")
+                if "ssl.CERT_NONE" in text or "check_hostname = False" in text:
+                    violations.append(f"{path.relative_to(ROOT)}: TLS verification disabled")
         self.assertEqual([], violations)
 
 

@@ -120,6 +120,15 @@ class ResolveFailureTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             resolve("no_such_metric", {"x": lambda: 1})
 
+    def test_strict_mode_does_not_execute_unregistered_provider(self):
+        called = []
+        res = resolve(
+            "etf_realtime",
+            {"unregistered": lambda: called.append(True) or {"v": 1}},
+        )
+        self.assertFalse(res.ok)
+        self.assertEqual(called, [])
+
     def test_unregistered_metric_allowed_in_loose_mode(self):
         res = resolve("no_such_metric", {"x": lambda: 1}, strict_registry=False)
         self.assertTrue(res.ok)

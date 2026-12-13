@@ -1,0 +1,75 @@
+name: 四组纸面组合监控
+
+on:
+  schedule:
+    - cron: '30 10 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paper-portfolios-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置Python环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements/runtime.txt
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/runtime.txt
+
+      - name: 恢复纸面账本
+        uses: actions/cache/restore@v4
+        with:
+          path: var/paper_portfolios.db
+          key: paper-portfolios-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            paper-portfolios-${{ runner.os }}-${{ github.ref_name }}-
+
+      - name: 更新四组纸面组合
+        id: paper_update
+        continue-on-error: true
+        run: python scripts/update_paper_portfolios.py
+
+      - name: 导出纸面账本状态
+        if: always()
+        run: |
+          mkdir -p var
+          python scripts/update_paper_portfolios.py --status > var/paper_status.json
+
+      - name: 保存纸面账本缓存
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: var/paper_portfolios.db
+          key: paper-portfolios-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
+
+      - name: 上传纸面账本审计快照
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paper-portfolios-${{ github.run_id }}
+          path: |
+            var/paper_portfolios.db
+            var/paper_status.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: 传播更新失败
+        if: steps.paper_update.outcome == 'failure'
+        run: exit 1

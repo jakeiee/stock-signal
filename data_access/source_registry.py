@@ -225,6 +225,32 @@ SOURCES: Tuple[DataSource, ...] = (
              "恢复后无需改代码；若长期不可用需接入替代源。",
     ),
     DataSource(
+        key="sina_etf_hist",
+        name="新浪 ETF 历史行情",
+        provider="新浪财经",
+        category="market",
+        status=SourceStatus.ACTIVE,
+        metrics=("etf_ohlcv",),
+        priority=2,
+        scope="fund_etf_hist_sina，未复权日线",
+        module="data_access/market/ohlcv.py",
+        verified_at="2026-12-12",
+        note="东财 push2his 不可达时的未复权历史备用源。",
+    ),
+    DataSource(
+        key="em_fund_events",
+        name="东财基金分红拆分",
+        provider="东方财富",
+        category="market",
+        status=SourceStatus.ACTIVE,
+        metrics=("etf_corporate_events",),
+        priority=1,
+        scope="基金除息、派付和份额折算事件",
+        module="data_access/market/paper_portfolio.py",
+        verified_at="2026-12-12",
+        note="纸面账本使用；分红仅在派付日转为可用现金。",
+    ),
+    DataSource(
         key="em_etf_realtime",
         name="东财 ETF 实时报价",
         provider="东方财富",
@@ -665,13 +691,23 @@ SOURCES: Tuple[DataSource, ...] = (
         status=SourceStatus.ACTIVE,
         metrics=("dividend_kdj", "dividend_index_valuation"),
         priority=2,
-        scope="红利指数 KDJ 与估值的降级源",
-        module="（业务层直连，未下沉到 data_access）",
-        verified_at="2026-12-06",
-        note="备用源。当前在业务层直接调用，违反「业务层不得直连市场"
-             "数据 HTTP 接口」规则，应下沉到 data_access。"
-             "另：代码中 APIKEY 存在硬编码默认值，违反项目"
-             "「禁止将 API Key 写入代码」规则，需改为仅读环境变量。",
+        scope="红利指数 KDJ、估值与授权持仓读取的降级源",
+        module="data_access/market/miaoxiang.py",
+        verified_at="2026-12-12",
+        note="备用源。API Key 仅读取 MX_APIKEY 环境变量，使用默认 TLS 校验。",
+    ),
+    DataSource(
+        key="mx_positions",
+        name="妙想持仓 API",
+        provider="东方财富妙想",
+        category="market",
+        status=SourceStatus.ACTIVE,
+        metrics=("portfolio_positions",),
+        priority=1,
+        scope="授权账户的持仓列表",
+        module="data_access/market/miaoxiang.py",
+        verified_at="2026-12-12",
+        note="API Key 仅读取 MX_APIKEY 环境变量，使用默认 TLS 校验。",
     ),
     DataSource(
         key="em_bond_realtime",
@@ -742,7 +778,6 @@ UNAVAILABLE_METRICS: Dict[str, str] = {
              "东财 push2his 亦不可达。【2026-12-06 决策：暂不继续排查】"
              "外汇评分维度保持不可用，全球市场评分按缺失处理；"
              "后续如需恢复，优先调研央行中间价或专业外汇数据源。",
-    "etf_ohlcv": "依赖东财 fund_etf_hist_em（push2his），当前被代理阻断。",
     "stock_ohlcv": "依赖东财 stock_zh_a_hist（push2his），当前被代理阻断。",
 }
 

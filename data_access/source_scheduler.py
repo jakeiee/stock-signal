@@ -107,16 +107,17 @@ def resolve(
     attempts: List[Attempt] = []
     errors: List[str] = []
 
-    # 候选顺序：注册表 priority 升序；未登记的 provider 排在其后
+    # 候选顺序：严格模式只允许注册表 provider；宽松模式才追加未登记 provider。
     ordered: List[Tuple[Optional[DataSource], str]] = []
     seen = set()
     for src in registered:
         if src.key in providers:
             ordered.append((src, src.key))
             seen.add(src.key)
-    for key in providers:
-        if key not in seen:
-            ordered.append((None, key))
+    if not strict_registry:
+        for key in providers:
+            if key not in seen:
+                ordered.append((None, key))
 
     for src, key in ordered:
         priority = src.priority if src else 99
