@@ -15,6 +15,7 @@
   position_t = clip(base + beta × composite_t, floor, cap)
   composite_t = Σ w_i × eff_tilt_it
 """
+import argparse
 import os
 import sys
 import json
@@ -377,8 +378,21 @@ def _golden_pit_oos_study(gp_verdicts, oos_fwd, oos_position) -> Dict[str, Any]:
     return out
 
 
+def _persist_results(result, weights, save: bool, publish_weights: bool) -> None:
+    if save:
+        outputs_dir = os.path.join(_PROJECT_ROOT, "outputs")
+        os.makedirs(outputs_dir, exist_ok=True)
+        with open(os.path.join(outputs_dir, "backtest_results.json"), "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2, default=str)
+    if publish_weights:
+        config_dir = os.path.join(_PROJECT_ROOT, "config")
+        os.makedirs(config_dir, exist_ok=True)
+        with open(os.path.join(config_dir, "signal_weights.json"), "w", encoding="utf-8") as f:
+            json.dump(weights, f, ensure_ascii=False, indent=2)
+
+
 def run(start="2020-01-01", end="2026-07-10", horizon: int = HORIZON,
-        save: bool = True) -> Dict[str, Any]:
+        save: bool = True, publish_weights: bool = False) -> Dict[str, Any]:
     bd = BacktestData()
     print("构建信号面板（预计算全样本 tilt）...")
     panel = build_panel(bd, start, end, horizon)
@@ -421,15 +435,7 @@ def run(start="2020-01-01", end="2026-07-10", horizon: int = HORIZON,
         "equity_bench": wf["equity_bench"].tolist(),
     }
 
-    if save:
-        outputs_dir = os.path.join(_PROJECT_ROOT, "outputs")
-        config_dir = os.path.join(_PROJECT_ROOT, "config")
-        os.makedirs(outputs_dir, exist_ok=True)
-        os.makedirs(config_dir, exist_ok=True)
-        with open(os.path.join(outputs_dir, "backtest_results.json"), "w", encoding="utf-8") as f:
-            json.dump(result, f, ensure_ascii=False, indent=2, default=str)
-        with open(os.path.join(config_dir, "signal_weights.json"), "w", encoding="utf-8") as f:
-            json.dump(wf["avg_weights"], f, ensure_ascii=False, indent=2)
+    _persist_results(result, wf["avg_weights"], save, publish_weights)
 
     print(f"\n样本外夏普  策略={wf['sharpe_strat']:.3f}  基准={wf['sharpe_bench']:.3f}")
     print(f"样本外最大回撤  策略={wf['mdd_strat']:.2%}  基准={wf['mdd_bench']:.2%}")
@@ -469,4 +475,8 @@ def run(start="2020-01-01", end="2026-07-10", horizon: int = HORIZON,
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-save", action="store_true")
+    parser.add_argument("--publish-weights", action="store_true")
+    args = parser.parse_args()
+    run(save=not args.no_save, publish_weights=args.publish_weights)
