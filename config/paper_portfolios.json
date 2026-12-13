@@ -1,0 +1,95 @@
+{
+  "schema_version": 2,
+  "spec_id": "paper-portfolios-v2-2026-12-12",
+  "frozen_at": "2026-12-12",
+  "effective_after": "2026-12-12",
+  "status": "research_only_no_orders",
+  "currency": "CNY",
+  "initial_nav": 1.0,
+  "source_cutoff": "2026-11-30",
+  "research_band_status": "scenario_not_user_limit_or_drawdown_guarantee",
+  "execution": {
+    "rebalance_frequency": "quarterly",
+    "rebalance_rule": "first_complete_common_close_after_quarter_start",
+    "transaction_cost_bps": 30,
+    "fractional_shares": true,
+    "forward_start_rule": "first_complete_common_quote_strictly_after_frozen_at",
+    "historical_backfill_allowed": false
+  },
+  "assets": {
+    "china": {
+      "code": "510300",
+      "name": "沪深300ETF",
+      "role": "china_equity"
+    },
+    "us": {
+      "code": "513500",
+      "name": "标普500ETF",
+      "role": "us_equity"
+    },
+    "bond_sse5": {
+      "code": "511010",
+      "name": "国债ETF",
+      "role": "treasury_3_5y_proxy"
+    },
+    "bond_active_5_10": {
+      "code": "511020",
+      "name": "活跃国债ETF",
+      "role": "treasury_5_10y_proxy"
+    }
+  },
+  "portfolios": {
+    "research_15": {
+      "label": "15%回撤研究档",
+      "purpose": "defensive_candidate",
+      "research_drawdown_band": 0.15,
+      "weights": {
+        "china": 0.075,
+        "us": 0.175,
+        "bond_sse5": 0.375,
+        "bond_active_5_10": 0.375
+      }
+    },
+    "research_20": {
+      "label": "20%回撤研究档",
+      "purpose": "balanced_candidate",
+      "research_drawdown_band": 0.20,
+      "weights": {
+        "china": 0.09,
+        "us": 0.21,
+        "bond_sse5": 0.35,
+        "bond_active_5_10": 0.35
+      }
+    },
+    "research_25": {
+      "label": "25%回撤研究档",
+      "purpose": "growth_candidate",
+      "research_drawdown_band": 0.25,
+      "weights": {
+        "china": 0.12,
+        "us": 0.28,
+        "bond_sse5": 0.30,
+        "bond_active_5_10": 0.30
+      }
+    },
+    "mechanical_50_50": {
+      "label": "机械股债对照",
+      "purpose": "benchmark_only",
+      "research_drawdown_band": null,
+      "weights": {
+        "china": 0.25,
+        "us": 0.25,
+        "bond_sse5": 0.50
+      }
+    }
+  },
+  "benchmarks": {
+    "cash_opportunity_cost": "003003_cash_wealth_proxy"
+  },
+  "limitations": [
+    "Historical drawdown is not a future loss limit.",
+    "Bond ETFs are execution proxies, not exact copies of the 5-7 year wealth index.",
+    "Close-price paper fills omit order-book depth, minimum lots, taxes and purchase restrictions.",
+    "No portfolio may be promoted to production without explicit user confirmation."
+  ]
+}

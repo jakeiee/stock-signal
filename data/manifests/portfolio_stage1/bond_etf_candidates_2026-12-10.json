@@ -1,0 +1,73 @@
+{
+  "retrieved_at_utc": "2026-12-10T16:48:39.195656+00:00",
+  "files": {
+    "511020_ohlcv_raw.csv": {
+      "rows": 1798,
+      "source": "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.511020&klt=101&fqt=0&beg=20050101&end=20261210&lmt=1000000&fields1=f1%2Cf2%2Cf3%2Cf4%2Cf5%2Cf6&fields2=f51%2Cf52%2Cf53%2Cf54%2Cf55%2Cf56%2Cf57",
+      "raw_sha256": "380c606df6b1e034304bb4a10222f2164288d0e4a9d43d896b2ca493ece58632",
+      "csv_sha256": "3e5fb75bdac7aa7b93de2edf7c519bcf7beec8c903376fefee81e5476c3c9597"
+    },
+    "511020_distributions.csv": {
+      "rows": 4,
+      "source": "https://fundf10.eastmoney.com/fhsp_511020.html",
+      "raw_sha256": "9ba8a4eff16876e7cdca854d0f69d08af99cdd1229c348a8f0888c00b1e32e84",
+      "csv_sha256": "18dcc5ac0de66ec3d5eed74a9e125674353051c71c94168e3b5ef6864187443c"
+    },
+    "511020_splits.csv": {
+      "rows": 1,
+      "source": "https://fundf10.eastmoney.com/fhsp_511020.html",
+      "raw_sha256": "9ba8a4eff16876e7cdca854d0f69d08af99cdd1229c348a8f0888c00b1e32e84",
+      "csv_sha256": "4282063cb8d154490988b3203b23486726632b2493d1715f6d3c97fdaf9c01c8"
+    },
+    "511020_unit_nav.csv": {
+      "rows": 1908,
+      "source": "https://fund.eastmoney.com/pingzhongdata/511020.js",
+      "raw_sha256": "b22fa2886f75fbcd576519a9c5b80a183352d9d4d7c8070bac7f80288880d88e",
+      "csv_sha256": "c8f6eeb01c234651b3147256acff4d824234dcd1cf2e2a88dcbe292fc8c3babf"
+    },
+    "511020": {
+      "name": "国债ETF平安",
+      "quote_dates": [
+        "2019-02-22",
+        "2026-12-10"
+      ],
+      "dividend_date_disagreements": [],
+      "split_date_disagreements": [
+        "2019-01-24 00:00:00"
+      ]
+    },
+    "511260_ohlcv_raw.csv": {
+      "rows": 2255,
+      "source": "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.511260&klt=101&fqt=0&beg=20050101&end=20261210&lmt=1000000&fields1=f1%2Cf2%2Cf3%2Cf4%2Cf5%2Cf6&fields2=f51%2Cf52%2Cf53%2Cf54%2Cf55%2Cf56%2Cf57",
+      "raw_sha256": "27ee3d114c6421a69e8df79dd3f38b9c5a111a22732e652e6500a2ed37cc4562",
+      "csv_sha256": "cf148243086578296d42cdc6f1ae787a45cc73560d19388299ffadb09eef3567"
+    },
+    "511260_distributions.csv": {
+      "rows": 5,
+      "source": "https://fundf10.eastmoney.com/fhsp_511260.html",
+      "raw_sha256": "38f871c644a141ba7d5149c925aea8ababc7bd84a2ef1b2d7b0fc2fcef0c2a46",
+      "csv_sha256": "b8496f28203a4ddf23e3ffb0426a4f9fc51c200a364a455c0a99b6ad80fecfd7"
+    },
+    "511260_splits.csv": {
+      "rows": 1,
+      "source": "https://fundf10.eastmoney.com/fhsp_511260.html",
+      "raw_sha256": "38f871c644a141ba7d5149c925aea8ababc7bd84a2ef1b2d7b0fc2fcef0c2a46",
+      "csv_sha256": "63583c3907b7b396b8ede858a61fb2506e0ec3c15024452697caca7ce165f3d6"
+    },
+    "511260_unit_nav.csv": {
+      "rows": 2267,
+      "source": "https://fund.eastmoney.com/pingzhongdata/511260.js",
+      "raw_sha256": "531bb7577d4f73494a4ca9ff380b116cd8d57bad584a514a5ab51f4b57939659",
+      "csv_sha256": "f62e5ff96257ab28180c6f91ffb0e100232794de56108dca7141de4ccdaab5b1"
+    },
+    "511260": {
+      "name": "十年国债ETF国泰",
+      "quote_dates": [
+        "2017-08-24",
+        "2026-12-10"
+      ],
+      "dividend_date_disagreements": [],
+      "split_date_disagreements": []
+    }
+  }
+}

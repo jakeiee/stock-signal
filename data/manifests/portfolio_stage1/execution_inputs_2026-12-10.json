@@ -1,0 +1,101 @@
+{
+  "retrieved_at_utc": "2026-12-10T16:29:59.349075+00:00",
+  "common_raw_quote_dates": [
+    "2014-01-15",
+    "2026-12-10",
+    3136
+  ],
+  "qualification": "Candidate execution inputs from a public data vendor; dates and rates still need event-by-event reconciliation. Same-date later published unit NAV cannot be used as a decision feature. No historical bid/ask, orders, or buy-limit/market interruptions were verified. No executable backtest or total-return reconstruction was made.",
+  "files": {
+    "510300_ohlcv_raw.csv": {
+      "source_url": "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.510300&klt=101&fqt=0&beg=20050101&end=20261210&lmt=1000000&fields1=f1%2Cf2%2Cf3%2Cf4%2Cf5%2Cf6&fields2=f51%2Cf52%2Cf53%2Cf54%2Cf55%2Cf56%2Cf57",
+      "raw_sha256": "0216282350343d953a686fc9fe0d156f64d6513a2efa08a24fff25bce966a243",
+      "rows": 3534,
+      "first_date": "2012-05-28",
+      "last_date": "2026-12-10",
+      "name": "沪深300ETF华泰柏瑞",
+      "fqt": 0,
+      "csv_sha256": "59de1c0e10fd6ce5cfc6040cd38b3f84f182a17e1b46324959d33b0963167ebe"
+    },
+    "510300_distributions.csv": {
+      "source_url": "https://fundf10.eastmoney.com/fhsp_510300.html",
+      "raw_sha256": "364a54537c1df8477bf98a751968c207ddd07133f8e6bf34e6bbd537d05de9cf",
+      "rows": 14,
+      "unit_nav_flag_table_disagreement": [],
+      "csv_sha256": "9d0996a52118ac04657baf678ef2200e2bd9c58f939e04af30b9cfdbe9b2bb1e"
+    },
+    "510300_splits.csv": {
+      "source_url": "https://fundf10.eastmoney.com/fhsp_510300.html",
+      "raw_sha256": "364a54537c1df8477bf98a751968c207ddd07133f8e6bf34e6bbd537d05de9cf",
+      "rows": 1,
+      "unit_nav_flag_table_disagreement": [],
+      "csv_sha256": "1fed9f085165caf2b33e906b9c3d46986e9e30b0a6d69a15b8b2e4549b623ee7"
+    },
+    "510300_unit_nav.csv": {
+      "source_url": "https://fund.eastmoney.com/pingzhongdata/510300.js",
+      "raw_sha256": "e0a72ebcd644ea90cf1c4be67b301530bc4da28bae82c73b48de391186183779",
+      "rows": 3550,
+      "csv_sha256": "157698ff2cef3abb36d1e0f0dd8a9871a91b76c02903826c47c8807427df1d4a"
+    },
+    "513500_ohlcv_raw.csv": {
+      "source_url": "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.513500&klt=101&fqt=0&beg=20050101&end=20261210&lmt=1000000&fields1=f1%2Cf2%2Cf3%2Cf4%2Cf5%2Cf6&fields2=f51%2Cf52%2Cf53%2Cf54%2Cf55%2Cf56%2Cf57",
+      "raw_sha256": "4deab1cb15e7fe5eb687d813ccc833e73a76dcbf6f5ac313100c0fc548b556ca",
+      "rows": 3136,
+      "first_date": "2014-01-15",
+      "last_date": "2026-12-10",
+      "name": "标普500ETF博时",
+      "fqt": 0,
+      "csv_sha256": "72af570e3296f56168e6476431d5638747872fa7aa9d44d043f60667922cd142"
+    },
+    "513500_distributions.csv": {
+      "source_url": "https://fundf10.eastmoney.com/fhsp_513500.html",
+      "raw_sha256": "8e30e77f9057512e5ceeccd727f437e1e8e61c95f8412f729e917b4af1b39794",
+      "rows": 0,
+      "unit_nav_flag_table_disagreement": [],
+      "csv_sha256": "d4de785c3322a239dd2439dba5788d5e8c38e25e4519d68f3d481117273c4a66"
+    },
+    "513500_splits.csv": {
+      "source_url": "https://fundf10.eastmoney.com/fhsp_513500.html",
+      "raw_sha256": "8e30e77f9057512e5ceeccd727f437e1e8e61c95f8412f729e917b4af1b39794",
+      "rows": 1,
+      "unit_nav_flag_table_disagreement": [],
+      "csv_sha256": "28af0b1c8ecb991782587c386164fe673630b7459a2f52931c06384caf99d341"
+    },
+    "513500_unit_nav.csv": {
+      "source_url": "https://fund.eastmoney.com/pingzhongdata/513500.js",
+      "raw_sha256": "f4fb7adcd8ea7fbac3b53cb6e023187999c9427ba2745da539e4dbea76248f5b",
+      "rows": 3067,
+      "csv_sha256": "00282eafd73aa9be1fdafd511794e67bec7d6a4640400cd6051e59bbc09ab827"
+    },
+    "511010_ohlcv_raw.csv": {
+      "source_url": "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.511010&klt=101&fqt=0&beg=20050101&end=20261210&lmt=1000000&fields1=f1%2Cf2%2Cf3%2Cf4%2Cf5%2Cf6&fields2=f51%2Cf52%2Cf53%2Cf54%2Cf55%2Cf56%2Cf57",
+      "raw_sha256": "85123e3ae8de41f39515a8439a7b7eac90072981ec97ace9c399af20d80fec15",
+      "rows": 3333,
+      "first_date": "2013-03-25",
+      "last_date": "2026-12-10",
+      "name": "国债ETF国泰",
+      "fqt": 0,
+      "csv_sha256": "4d3c55da1f3c11ccdf59b1861dd9035628061e8611c60a3e5e54ae59adc1bbdc"
+    },
+    "511010_distributions.csv": {
+      "source_url": "https://fundf10.eastmoney.com/fhsp_511010.html",
+      "raw_sha256": "48adb5fd6a0a1272be6c609b21e5f9d8320288b367be4684d5380b7e45029979",
+      "rows": 7,
+      "unit_nav_flag_table_disagreement": [],
+      "csv_sha256": "5e714b594d1bf830075fc426efdc925870b82dfd3f1617fe6c66bbe602e37896"
+    },
+    "511010_splits.csv": {
+      "source_url": "https://fundf10.eastmoney.com/fhsp_511010.html",
+      "raw_sha256": "48adb5fd6a0a1272be6c609b21e5f9d8320288b367be4684d5380b7e45029979",
+      "rows": 1,
+      "unit_nav_flag_table_disagreement": [],
+      "csv_sha256": "3b66854a3b3b6321f91e6da62422df22ffc28ba8001ab7d259fc87c33865ea90"
+    },
+    "511010_unit_nav.csv": {
+      "source_url": "https://fund.eastmoney.com/pingzhongdata/511010.js",
+      "raw_sha256": "008b8cfc10f6bb4fa080f36745658ba16da524a8e969d112dc5aacd25fa19f8f",
+      "rows": 3347,
+      "csv_sha256": "b019d90f32ff359b2f4f116cb6435a965a17fc9d8af59cd8fa6a17f1f78bc365"
+    }
+  }
+}
