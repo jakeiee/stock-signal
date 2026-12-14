@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ETF V3.2 · 资产与支出对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5f1;color:#152f39;font:15px/1.65 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1020px;margin:auto;padding:32px 16px}h1,h2,p{margin:0 0 12px}small,p,label{color:#44626d}
+header{border-top:4px solid #096c63;padding-top:14px}h1{font-size:clamp(23px,4vw,36px)}h2{font-size:21px}
+section{border:1px solid #dcded8;border-radius:14px;background:white;padding:22px;margin:18px 0}
+nav,.row{display:flex;flex-wrap:wrap;gap:12px}label,.card{flex:1;min-width:134px}
+select{width:100%;display:block;padding:8px;font:inherit;background:white;color:#183847;border:1px solid #b6c4c8;border-radius:6px}
+.row{margin:18px 0}.card{background:#edf5f4;border-radius:8px;padding:11px}.card b{display:block;font-size:25px;color:#006d63}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:14px;margin:7px 0 18px}.band{display:flex;height:25px;overflow:hidden;border-radius:5px;margin-top:20px}
+.scroll{overflow:auto}table{width:100%;white-space:nowrap;border-collapse:collapse;margin-bottom:12px}td,th{text-align:right;padding:7px;border-bottom:1px solid #e3e7e5}td:first-child,th:first-child{text-align:left}
+aside{padding:12px;background:#fdf4e3;border-left:3px solid #c58121;margin-top:10px}strong{color:#006d63}
+@media(max-width:570px){main{padding:14px 8px}section{padding:12px}table{font-size:13px}.card b{font-size:21px}}
+</style><main>
+<header><small>STOCK SIGNAL　/　ETF V3.2</small><h1>红利和黄金改善了哪些结果？</h1>
+<p>股票内部按国内 30%、美国 70% 分配。红利低波只替换沪深300，黄金只替换国债。现金维持 10%。</p></header>
+<nav>
+<label>股票占组合（%）<select id="e"><option>30</option><option selected>35</option><option>40</option></select></label>
+<label>黄金占组合（%）<select id="g"><option>0</option><option selected>5</option><option>10</option><option>15</option></select></label>
+<label>红利占国内股票（%）<select id="r"><option>0</option><option selected>50</option><option>100</option></select></label>
+<label>观察样本<select id="p"><option value="published">发布后 · 2013.12 起</option><option value="history">含回溯 · 2005.12 起</option><option value="exchange">场内 · 2019.03 起</option></select></label>
+</nav><section>
+<h2>组合拆分与历史表现</h2>
+<div class="band" id="band"></div><div class="legend" id="legend"></div>
+<div class="row" id="cards"></div><p id="period"></p>
+<div class="scroll"><table><thead><tr><th>同一时段对照</th><th>年化</th><th>最大净值回撤</th><th>前高至恢复</th></tr></thead><tbody id="table"></tbody></table></div>
+<h2>逐月更换建仓时间，持有五年</h2><p id="windows"></p>
+<div class="scroll"><table><thead><tr><th>单项变化</th><th>年化更高</th><th>月度回撤更小</th><th>年化差中位数</th></tr></thead><tbody id="pair"></tbody></table></div>
+<aside id="risk"></aside>
+</section>
+<section><h2>少提了多少钱，账户多留了多少？</h2>
+<p id="scope"></p>
+<nav><label>持有年数<select id="years"><option>3</option><option>5</option><option selected>10</option><option>15</option><option>20</option></select></label>
+<label>初始年提款率（%）<select id="rate"><option>2</option><option selected>3</option><option>4</option></select></label></nav>
+<p id="anchor"></p>
+<div class="scroll"><table><thead><tr><th>每 100 元本金</th><th>累计提取</th><th>实际期末余额</th><th>少提的贡献</th><th>时点贡献</th></tr></thead><tbody id="spending"></tbody></table></div>
+<p>温和规则在月末净值回撤达到 10%、20%、30% 时分别削减 10%、20%、30%。原弹性规则在 5%、10%、15%、25% 时分别削减 10%、25%、40%、50%。</p>
+<small>累计提取是名义总额。实际余额按 2% 假设年通胀折现。两项贡献与余额同口径，用等额分摊同一累计支出的事后对照分解，不能提前知道最终提款金额。</small></section>
+<p>研究截止 2026 年 11 月。2005 年底至 2013 年 12 月 19 日发布前的红利指数为回溯历史。长期代理和场内基金的资产、期限及成交口径不同，历史结果不构成配置指令。</p>
+</main><script>
+const data=__V32_DATA__, $=id=>document.getElementById(id),v=id=>$(id).value;
+const money=x=>(x*100).toFixed(2),pct=x=>money(x)+'%',row=a=>'<tr>'+a.map(x=>'<td>'+x+'</td>').join('')+'</tr>';
+const colors=['#00685b','#53a08e','#294c74','#c6932d','#89b5d6','#a6aaaf'];
+const names=['沪深300','红利低波','标普500','黄金','国债','现金'];
+function render(){
+ const e=v('e'),g=v('g'),r=v('r'),p=v('p'),key='E'+e+'_G'+g+'_D'+r;
+ const w=data.weights[key],list=data.metrics[p],m=list[key],rows=data.pairs[p][key];
+ $('band').innerHTML=w.map((x,i)=>'<div style="background:'+colors[i]+';width:'+pct(x)+'"></div>').join('');
+ $('legend').innerHTML=w.map((x,i)=>'<span><b style="color:'+colors[i]+'">●</b> '+names[i]+' '+pct(x)+'</span>').join('');
+ $('cards').innerHTML=[['年化收益',pct(m.cagr)],['最大净值回撤',pct(m.dd)],['提款后余额回撤',pct(m.balance_dd)]].map(a=>'<div class="card">'+a[0]+'<b>'+a[1]+'</b></div>').join('');
+ $('period').textContent=m.start+' 至 '+m.end+'，每年分月固定提取初始本金的 3%，每三个月再平衡，按 30bp 计成本。';
+ $('table').innerHTML=[['当前选择',key],['不配红利','E'+e+'_G'+g+'_D0'],['不配黄金','E'+e+'_G0_D'+r]].map(([n,k])=>{const a=list[k];return row([n,pct(a.cagr),pct(a.dd),a.days_to_recover==null?'未恢复':a.days_to_recover+' 天'])}).join('');
+ $('windows').textContent=rows.n+' 个重叠窗口，最多 '+Math.floor((rows.n+59)/60)+' 个互不重叠。比较使用相同起点，频数不能解释为未来概率。'+(p==='exchange'?'场内按每月首个共同报价日采样。':'长期代理按月末采样。');
+ $('pair').innerHTML=[['红利替换沪深300','red',r],['黄金替换国债','gold',g]].map(([n,k,x])=>+x?row([n,rows[k+'_up'],rows[k+'_down'],money(rows[k+'_delta'])+' 个百分点']):row([n,'未配置','—','—'])).join('');
+ const b=data.risk[key];
+ $('risk').textContent='按指数发布后代理序列统一测算，股票对组合方差的贡献中位数为 '+pct(b.median_equity_risk)+'。假设股票跌 40%、黄金跌 20%、国债跌 5%，同时冲击下组合损失 '+pct(b.stress_loss)+'。此项不随样本切换。';
+ $('scope').textContent='只随上方股票比例变化（当前 '+e+'%）。固定黄金 5%、红利 0%，使用从 2005 年底开始的长期代理。';
+ const z=data.spending[e+'_'+v('years')+'_'+v('rate')],a=z.gentle;
+ $('anchor').textContent='以固定提款最差窗口为准，'+a.anchor_start+' 至 '+a.anchor_end+'。三个规则均从同一天开始。';
+ $('spending').innerHTML=row(['固定',money(a.anchor_fixed_spent),money(a.anchor_fixed_real),'—','—'])+[['温和',z.gentle],['原弹性',z.flex]].map(([n,s])=>row([n,money(s.anchor_actual_spent),money(s.anchor_flex_real),s.anchor_amount_effect==null?'未匹配':money(s.anchor_amount_effect),s.anchor_timing_effect==null?'未匹配':money(s.anchor_timing_effect)])).join('');
+}
+document.querySelectorAll('select').forEach(x=>x.addEventListener('change',render));render();
+</script></html>
