@@ -309,7 +309,18 @@ def _probe_wa_valuation() -> Tuple[bool, str]:
     return True, f"PE {data.get('pe')} @ {data.get('date')}"
 
 
+def _probe_fund_wealth_v3() -> Tuple[bool, str]:
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from data_access.market.etf_v3 import fetch_fund
+
+    with TemporaryDirectory() as tmp:
+        result = fetch_fund("510300", Path(tmp), refresh=True)
+        return result.available, result.error or f"510300 @ {result.data_date}"
+
+
 PROBES: Dict[str, Callable[[], Tuple[bool, str]]] = {
+    "fund_wealth_v3": _probe_fund_wealth_v3,
     "cn_10y": _probe_cn_10y,
     "market_turnover": _probe_market_turnover,
     "index_daily": _probe_index_daily,

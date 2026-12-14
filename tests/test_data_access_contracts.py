@@ -16,6 +16,7 @@ from data_access.contracts import METADATA_FIELDS, DataResult
 ROOT = Path(__file__).resolve().parents[1]
 
 MIGRATED_MODULES = {
+    "data_access.market.etf_v3",
     "data_access.market.ohlcv",
     "data_access.market.sector_spot",
     "data_access.market.cross_asset",

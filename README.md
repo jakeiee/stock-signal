@@ -2,6 +2,14 @@
 
 ETF 组合研究、市场监控、红利监控和多层信号验证系统。项目将业务监控、共享数据接入、历史回测、研究脚本和生成结果分开管理。
 
+## ETF V3 长期配置与提款研究
+
+[使用说明、回测口径和本地账户模板](docs/research/etf_v3.md)。独立比较 40% 至 80% 权益、四种提款规则及原四组权重。仅作研究，保留 V2 纸面账本。
+
+```bash
+.venv/bin/python scripts/research_etf_v3.py --refresh --output outputs/v3-first
+```
+
 ## 架构
 
 ```text
