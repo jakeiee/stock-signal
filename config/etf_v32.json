@@ -1,0 +1,13 @@
+{
+  "version": "v3.2-research-only",
+  "equity_pct": [30, 35, 40],
+  "domestic_share_pct": 30,
+  "cash_pct": 10,
+  "gold_pct": [0, 5, 10, 15],
+  "dividend_share_of_domestic_pct": [0, 50, 100],
+  "withdrawal_control": {"gold_pct": 5, "dividend_share_of_domestic_pct": 0},
+  "gentle_guardrails": [[0.10, 0.90], [0.20, 0.80], [0.30, 0.70]],
+  "joint_stress_pct": {"domestic": -40, "us": -40, "gold": -20, "bond": -5, "cash": 0},
+  "research_loss_budgets": [0.15, 0.20, 0.25],
+  "risk_window_months": 36
+}

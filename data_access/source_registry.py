@@ -229,6 +229,13 @@ SOURCES: Tuple[DataSource, ...] = (
         verified_at="2026-12-14", note="仅供独立历史研究，缺失时报错。",
     ),
     DataSource(
+        key="csindex_h20269", name="中证红利低波动全收益", provider="中证指数",
+        category="market", status=SourceStatus.ACTIVE, metrics=("dividend_low_vol_tr",),
+        priority=1, scope="H20269 全收益历史，2005-12 至 2026-11",
+        module="data_access/market/dividend_total_return.py", verified_at="2026-12-15",
+        note="2013-12-19 发布，此前为回溯数据。不得替换为价格指数 H30269。",
+    ),
+    DataSource(
         key="em_fund_wealth",
         name="东财基金净值涨幅与万份收益",
         provider="东方财富",
