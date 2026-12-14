@@ -319,7 +319,20 @@ def _probe_fund_wealth_v3() -> Tuple[bool, str]:
         return result.available, result.error or f"510300 @ {result.data_date}"
 
 
+def _probe_crisis(name: str) -> Tuple[bool, str]:
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from data_access.market.etf_crisis import fetch_series
+
+    with TemporaryDirectory() as tmp:
+        result = fetch_series(name, Path(tmp), refresh=True)
+        return result.available, result.error or f"{name} @ {result.data_date}"
+
+
 PROBES: Dict[str, Callable[[], Tuple[bool, str]]] = {
+    "etf_crisis_adjusted": lambda: _probe_crisis("SPY"),
+    "etf_crisis_fx": lambda: _probe_crisis("fx"),
+    "etf_crisis_bond": lambda: _probe_crisis("bond"),
     "fund_wealth_v3": _probe_fund_wealth_v3,
     "cn_10y": _probe_cn_10y,
     "market_turnover": _probe_market_turnover,

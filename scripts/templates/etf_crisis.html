@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ETF V3.1 · 历史回撤与提款</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f7;color:#183240;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1100px;margin:auto;padding:32px 18px}header{border-top:5px solid #127366;padding-top:18px}h1,h2,p{margin:0 0 12px}h1{font-size:clamp(24px,4vw,36px)}h2{font-size:20px}
+small,p,label{color:#4d636d}section{padding:22px;margin:20px 0;background:white;border:1px solid #dfe6e8;border-radius:12px}
+nav,.choices,.metrics{display:flex;gap:14px;flex-wrap:wrap}label,.metric{flex:1;min-width:146px}
+select{display:block;font:inherit;color:#183240;width:100%;padding:7px;background:white;border:1px solid #b5c7cb;border-radius:6px}
+.metrics{margin:18px 0}.metric b{display:block;font-size:26px}.a{color:#006f64}.b{color:#be521e}
+svg{width:100%;display:block}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:right;padding:8px;border-bottom:1px solid #e5e9eb}
+td:first-child,th:first-child{text-align:left}.scroll{overflow:auto}.note{padding:12px;border-left:3px solid #006f64;background:#edf7f5}
+@media(max-width:600px){main{padding:14px 8px}section{padding:14px}label,.metric{min-width:128px}table{font-size:13px}}
+</style>
+<main>
+<header><small>STOCK SIGNAL　/　ETF V3.1　·　2005.04 – 2026.11</small>
+<h1>提高股票比例，要承受多大回撤？</h1>
+<p>对比两组长期代理组合。每 100 元初始本金中，黄金占 5 元、货币基金占 10 元，股票以外的余款投入国债。</p></header>
+<nav><label class="a">组合 A · 股票比例<select id="a"></select></label>
+<label class="b">组合 B · 股票比例<select id="b"></select></label>
+<label>两组的股票内部配置<select id="split"><option value="grid">国内 50% / 美国 50%</option><option value="cn30_">国内 30% / 美国 70%</option></select></label></nav>
+<section>
+<h2>长期净值回撤</h2>
+<p>从 2005 年 4 月末建仓，每年固定提取初始本金的 3%，分月提取。下图显示各月最深的单日净值回撤，已剔除提款影响。</p>
+<div id="metrics" class="metrics"></div>
+<svg id="chart" viewBox="0 0 930 235" role="img" aria-label="两组组合逐月最深回撤曲线"></svg>
+<div class="scroll"><table><thead><tr><th>组合</th><th>年化</th><th>余额回撤</th><th>净值最低点日期¹</th><th>收复前高日期</th></tr></thead><tbody id="peaks"></tbody></table></div>
+<small>¹ 指最大回撤的低点。余额回撤同时受提款影响。季度再平衡，基础成本 30bp。</small>
+</section>
+<section>
+<h2>不同月份开始提款，最差会剩多少？</h2>
+<div class="choices">
+<label>持有期限<select id="years"><option>3</option><option>5</option><option selected>10</option><option>15</option><option>20</option></select></label>
+<label>初始年提款率<select id="rate"><option>2%</option><option selected>3%</option><option>4%</option></select></label></div>
+<p id="context"></p>
+<div class="scroll"><table><thead><tr><th>组合与规则</th><th>最差起点</th><th>累计提取</th><th>实际期末本金</th></tr></thead><tbody id="worst"></tbody></table></div>
+<p class="note" id="trade"></p>
+<small>每行分别选取实际期末本金最低的窗口。累计提款按名义金额合计，余额按假设年通胀 2% 折算。弹性规则在月末回撤达到 5%、10%、15%、25% 时分别少提 10%、25%、40%、50%。</small>
+</section>
+<section>
+<h2>若在危机前重新建仓</h2>
+<p>各次独立计算，每年固定提取初始本金的 3%。表中为窗口内最大净值回撤。</p>
+<div class="scroll"><table><thead><tr><th>危机</th><th>窗口</th><th class="a">组合 A</th><th class="b">组合 B</th></tr></thead><tbody id="events"></tbody></table></div>
+</section>
+<p>数据采用沪深300全收益、SPY 和 GLD 人民币代理、中债 5–7 年国债财富指数及 003003。历史代理不代表当时可买到的场内 ETF。资产之间存在时差，费率和通胀是假设。重叠窗口的表现不能推算未来成功率。低权益组是在观察到危机结果后加入的探索性对照。</p>
+</main>
+<script>
+const d=__ETF_DATA__;
+const el=id=>document.getElementById(id), pct=n=>(100*n).toFixed(2)+'%',money=n=>(100*n).toFixed(2);
+for(const [key,def] of [['a',35],['b',60]]){
+ for(const n of d.stocks)el(key).add(new Option(n+'%',n,false,n===def))
+}
+function render(){
+ const keys=['a','b'].map(k=>el('split').value+el(k).value);
+ const labels=['A','B'].map((s,i)=>s+' · '+el(i?'b':'a').value+'%');
+ const label=i=>'<b class="'+(i?'b':'a')+'">'+labels[i]+'</b>';
+ const td=arr=>'<tr>'+arr.map(v=>'<td>'+v+'</td>').join('')+'</tr>';
+ el('metrics').innerHTML=keys.map((k,i)=>{
+  const v=d.metrics[k];return '<div class="metric">'+label(i)+' 最大净值回撤 '+pct(v.dd)+'<br>前高至恢复 '+(v.days_to_recover??'尚未恢复')+' 天</div>'
+ }).join('');
+ const X=i=>55+i*863/(d.dates.length-1),Y=n=>12+345*n;
+ const grid=[0,.1,.2,.3,.4,.5].map(n=>'<path stroke="#dae3e5" d="M55 '+Y(n)+'H918"/><text x="2" y="'+(Y(n)+5)+'">'+Math.round(n*100)+'%</text>').join('');
+ const ticks=d.dates.map((t,i)=>t.endsWith('-01')&&Number(t.slice(0,4))%4===0?'<text x="'+(X(i)-16)+'" y="224">'+t.slice(0,4)+'</text>':'').join('');
+ el('chart').innerHTML=grid+ticks+keys.map((k,i)=>'<polyline fill="none" stroke="'+['#006f64','#be521e'][i]+'" stroke-width="2.2" points="'+d.dd[k].map((n,j)=>X(j)+','+Y(n)).join(' ')+'"/>').join('');
+ el('peaks').innerHTML=keys.map((k,i)=>{const v=d.metrics[k];return td([label(i),pct(v.cagr),pct(v.balance_dd),v.trough,v.recovery||'未恢复'])}).join('');
+ const y=Number(el('years').value),r=parseInt(el('rate').value);
+ const rows=keys.flatMap((k,i)=>['fixed','flex'].map(rule=>d.worst[k+'_'+y+'_'+r+'_'+rule]));
+ el('context').textContent='每 100 元初始本金 · '+y+' 年有 '+(d.dates.length-y*12)+' 个滚动窗口，最多 '+Math.floor((d.dates.length-1)/(y*12))+' 个互不重叠。';
+ el('worst').innerHTML=rows.map((v,i)=>td([label(Math.floor(i/2))+(i%2?' 弹性':' 固定'),v.start,money(v.spent),money(v.real_ending)])).join('');
+ el('trade').textContent='固定提款下，组合 A 最差期末购买力为 '+money(rows[0].real_ending)+' 元，组合 B 为 '+money(rows[2].real_ending)+' 元。比较弹性规则时，也要看为保住本金少花了多少钱。';
+ el('events').innerHTML=d.events.map(e=>td([e.name,e.window,...keys.map(k=>pct(e[k]))])).join('');
+}
+document.querySelectorAll('select').forEach(s=>s.addEventListener('change',render));render();
+</script></html>

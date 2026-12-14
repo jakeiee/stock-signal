@@ -211,6 +211,24 @@ SOURCES: Tuple[DataSource, ...] = (
         note="指数可用（ZZ930601 至 2026-12-04）。",
     ),
     DataSource(
+        key="crisis_yahoo", name="SPY、GLD 美元复权行情及上海 ETF 人民币复权收盘", provider="Yahoo Finance",
+        category="market", status=SourceStatus.ACTIVE, metrics=("etf_crisis_adjusted",),
+        priority=1, scope="SPY、GLD 美元复权行情及上海 ETF 人民币复权收盘", module="data_access/market/etf_crisis.py",
+        verified_at="2026-12-14", note="仅供独立历史研究，缺失时报错。",
+    ),
+    DataSource(
+        key="crisis_fred", name="DEXCHUS，人民币元/美元", provider="美联储 FRED",
+        category="market", status=SourceStatus.ACTIVE, metrics=("etf_crisis_fx",),
+        priority=1, scope="DEXCHUS，人民币元/美元", module="data_access/market/etf_crisis.py",
+        verified_at="2026-12-14", note="仅供独立历史研究，缺失时报错。",
+    ),
+    DataSource(
+        key="crisis_chinabond", name="中债国债总指数 5–7 年财富指数 CFZS_04", provider="中债指数",
+        category="market", status=SourceStatus.ACTIVE, metrics=("etf_crisis_bond",),
+        priority=1, scope="中债国债总指数 5–7 年财富指数 CFZS_04", module="data_access/market/etf_crisis.py",
+        verified_at="2026-12-14", note="仅供独立历史研究，缺失时报错。",
+    ),
+    DataSource(
         key="em_fund_wealth",
         name="东财基金净值涨幅与万份收益",
         provider="东方财富",

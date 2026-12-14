@@ -42,11 +42,12 @@ def portfolios(cfg, v2, long=False):
     return pd.DataFrame.from_dict(models, orient="index").fillna(0.0)
 
 
-def simulate(gross, weights, rates, rules, cash_idx, cfg, interval=3):
+def simulate(gross, weights, rates, rules, cash_idx, cfg, interval=3, *, observe=None):
     """Run aligned paths. Rebalance after spending, every interval months from inception.
 
     gross is [path, month, asset]. Each path has a target, rate and rule.
     NAV is unitized excluding external cash flow. Fees affect NAV and capital.
+    Optional observer receives copies of the post-trade state at each monthly mark.
     """
     g = np.asarray(gross, float)
     w = np.asarray(weights, float)
@@ -83,6 +84,8 @@ def simulate(gross, weights, rates, rules, cash_idx, cfg, interval=3):
     reduced = np.zeros(n)
     minimum = balance.copy()
     sales = np.zeros(n, int)
+    if observe is not None:
+        observe(0, holding.copy(), nav.copy())
     for month in range(1, months + 1):
         holding *= g[:, month - 1]
         before = holding.sum(1)
@@ -121,6 +124,8 @@ def simulate(gross, weights, rates, rules, cash_idx, cfg, interval=3):
         longest = np.maximum(longest, underwater)
         balance = holding.sum(1)
         minimum = np.minimum(minimum, balance)
+        if observe is not None:
+            observe(month, holding.copy(), nav.copy())
     return pd.DataFrame(dict(ending=balance, real_ending=balance / cpi, minimum=minimum,
                              spent=spent, cut=reduced, unpaid=unmet, fees=fees,
                              sale_months=sales, max_dd=worst, underwater_months=longest,
