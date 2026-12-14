@@ -10,6 +10,14 @@ ETF 组合研究、市场监控、红利监控和多层信号验证系统。项�
 .venv/bin/python scripts/research_etf_v3.py --refresh --output outputs/v3-first
 ```
 
+### V3.1 长期危机与场内复核
+
+[研究协议与首轮结果](docs/research/etf_v31_crisis.md)覆盖 2008 年等六次冲击。运行后打开输出目录中的 `compare.html` 比较回撤、恢复时间和提款后的购买力，或查阅 `report.md` 中的场内对照。
+
+```bash
+.venv/bin/python scripts/research_etf_crisis.py --refresh --cache cache_data/v31 --output outputs/crisis-first
+```
+
 ## 架构
 
 ```text
