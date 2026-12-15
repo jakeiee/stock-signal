@@ -177,6 +177,7 @@ class ProfessionalETFReportGenerator(PortfolioFormatMixin, PortfolioValuationMix
 
         # 计算总盈亏
         total_market_value = sum(r.get('market_value', 0) for r in self.results)
+        complete = bool(self.results) and all(r.get('market_value', 0) > 0 for r in self.results)
         total_cost_value = sum(r.get('cost_value', 0) for r in self.results)
         total_profit_value = total_market_value - total_cost_value
         total_profit_pct = (total_profit_value / total_cost_value * 100) if total_cost_value > 0 else 0
@@ -206,14 +207,17 @@ class ProfessionalETFReportGenerator(PortfolioFormatMixin, PortfolioValuationMix
                 score = r.get('pattern_score', 0)
                 summary_text = f"评分{score:.0f}" if score > 0 else f"评分{score:.0f}"
             
+            weight_text = (f"{r['market_value']/total_market_value:.1%}"
+                           if complete else "待核对")
             position_rows += f"""<tr>
   <td>{r.get('etf_code', '')}</td>
   <td>{self._escape(r.get('etf_name', ''))}</td>
+  <td>{weight_text}</td>
+  <td>{profit_str}</td>
   <td>{zx_emoji}</td>
   <td>{self._escape(summary_text[:35])}</td>
   <td>{rsi_str}</td>
   <td>{kdj_str}</td>
-  <td>{profit_str}</td>
   <td>{action}</td>
 </tr>"""
 
@@ -258,9 +262,28 @@ class ProfessionalETFReportGenerator(PortfolioFormatMixin, PortfolioValuationMix
   <tbody>
     <tr><td>持仓数量</td><td>{total} 只ETF</td></tr>
     <tr><td>整体盈亏</td><td>{self._fmt_profit(total_profit_pct)}</td></tr>
-    <tr><td>信号状态</td><td>{status}{reversal_note}</td></tr>
+    <tr><td>持仓集中度</td><td>{self._concentration()}</td></tr>
   </tbody>
 </table>
+
+<h1>二、持仓明细</h1>
+<table>
+  <thead><tr>
+    <th>代码</th>
+    <th>名称</th>
+    <th>市值占比</th>
+    <th>盈亏</th>
+    <th>信号</th>
+    <th>评估</th>
+    <th>RSI</th>
+    <th>KDJ</th>
+    <th>建议</th>
+  </tr></thead>
+  <tbody>{position_rows}</tbody>
+</table>
+
+<h1>三、短期信号与仓位参考</h1>
+<p>{status}{reversal_note}</p>
 
 <h2>信号分布</h2>
 <table>
@@ -272,23 +295,6 @@ class ProfessionalETFReportGenerator(PortfolioFormatMixin, PortfolioValuationMix
     <tr><td>🔴 空头持有</td><td>{bear_count} 只</td><td>{bear_pct:.0f}%</td></tr>
   </tbody>
 </table>
-
-<h1>二、持仓明细</h1>
-<table>
-  <thead><tr>
-    <th>代码</th>
-    <th>名称</th>
-    <th>信号</th>
-    <th>评估</th>
-    <th>RSI</th>
-    <th>KDJ</th>
-    <th>盈亏</th>
-    <th>建议</th>
-  </tr></thead>
-  <tbody>{position_rows}</tbody>
-</table>
-
-<h1>三、操作与仓位</h1>
 
 <h2>操作建议</h2>
 {advice_content}
