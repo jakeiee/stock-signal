@@ -1,0 +1,54 @@
+<section id="transition" hidden>
+  <div class="box details">
+    <div class="line">
+      <h2>未来 12 个月</h2>
+      <div class="group"><button id="sample">载入虚构样例</button><button id="savePlan" class="primary">下载复核计划</button></div>
+    </div>
+    <div class="plan-fields">
+      <label>首月额外资金（元）<input id="upfront" type="number" min="0" step="0.01" value="0" autocomplete="off"></label>
+      <label>每月净新增（元）<input id="monthly" type="number" min="0" step="0.01" value="0" autocomplete="off"></label>
+      <label>分批周期<select id="duration"><option value="3">3 个月</option><option value="6" selected>6 个月</option><option value="12">12 个月</option></select></label>
+      <label>单边费率（基点）<input id="bps" type="number" min="0" max="200" step="1" autocomplete="off"></label>
+      <label>可承受跌幅（%）<input id="planLimit" type="number" min="0" max="100" step="0.1" placeholder="选填" autocomplete="off"></label>
+    </div>
+    <p>按快照的下个月起算。净新增请先扣除生活支出，首月另加一次额外资金。按不变价格比较，买卖分别计费，30 基点为 0.30%。</p>
+    <div id="planSummary" role="status" class="note"></div>
+  </div>
+  <div id="planBody">
+    <div class="box details">
+      <div class="line"><h2>三种路径对照</h2><small>金额单位为人民币元</small></div>
+      <div class="scroll"><table id="routes"><thead><tr><th>方案</th><th>全年卖出</th><th>全年费用</th><th>期末权益</th><th>期末最大偏离</th><th>期末情景损失</th><th>超线月数</th></tr></thead>
+        <tbody id="planResults"></tbody></table></div>
+      <div class="line details"><h2>各月调整后的压力损失</h2>
+        <div class="switch" id="axis"><button data-axis="risk" aria-pressed="true">占总资产</button><button data-axis="loss" aria-pressed="false">金额</button></div>
+      </div>
+      <div id="planLegend" class="group sub"></div>
+      <div id="pathChart" role="img" aria-label="期初与未来十二个月的情景损失对比"></div>
+      <p id="shockText"></p><div class="note" id="planWarning"></div>
+    </div>
+    <div class="box details">
+      <div class="line"><h2>月度调整明细</h2><div class="group">
+        <select id="strategy" aria-label="查看方案"></select><select id="period" aria-label="查看月份"></select>
+      </div></div>
+      <p class="sub" id="flow"></p>
+      <div class="scroll"><table><thead><tr><th>资产</th><th>月初市值</th><th>市值变化</th><th>调整后市值</th><th>实际权重</th><th>目标权重</th></tr></thead><tbody id="planAssets"></tbody></table></div>
+      <p id="monthRisk" class="sub"></p>
+      <details class="sub"><summary>计算规则与局限</summary>
+        <p>只用新增资金时，先补现金至目标比例，再按其余各项正缺口分摊新钱，不卖旧仓。一次调整在首月恢复目标，分批调整每月先考虑新增资金，再向目标缩小剩余差距的 1 / 剩余期数。达标后两者都只分配新增资金。</p>
+        <p>同一资产当月只计算净变化，费用按非现金资产买入和卖出金额之和估算。现金变化包括入金、买卖及费用，分以下余数留在现金。未模拟交易单位、滑点、限购、分红或涨跌，不代表实际可成交金额。单项偏离按期末各资产权重与目标的最大绝对差计算。</p>
+      </details>
+    </div>
+    <div class="box details">
+      <div class="line"><h2>年度执行纪律</h2><label class="field">计划外操作先等<select id="cooldown"><option>24</option><option selected>48</option><option>72</option></select>小时</label></div>
+      <p id="discipline" class="sub"></p>
+      <div id="checks">
+        <label><input type="checkbox">已核对最新持仓和新增资金，生活费与应急储备另有安排。</label>
+        <label><input type="checkbox">已对照可承受损失金额，行情下跌或希望尽快回本都不单独作为调仓理由。</label>
+        <label><input type="checkbox">计划外变更先写下理由，冷静期后再复核。</label>
+      </div>
+      <label class="muted" for="reason">本次复核理由（自愿填写，仅随下载文件保存）</label>
+      <textarea id="reason" rows="2" maxlength="500" autocomplete="off" placeholder="例如，未来半年收入有变化，需优先保留现金。"></textarea>
+      <p>清单仅供自己复核，不执行交易、不锁定账户。下载文件含个人金额和填写内容，请妥善保管。</p>
+    </div>
+  </div>
+</section>

@@ -21,6 +21,7 @@ class DashboardTests(unittest.TestCase):
         data = dashboard_data(self.spec, self.rows)
         self.assertEqual(data["source"], "前向模拟")
         self.assertEqual(data["annual"], 3000)
+        self.assertEqual(data["costBps"], 30)
         self.assertEqual(set(data["series"]), set(MODELS))
         self.assertEqual(set(sum(data["groups"].values(), [])), set(ASSETS))
         self.assertEqual(set(data["shock"]), set(data["groups"]))
@@ -31,9 +32,11 @@ class DashboardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as dest:
             export_dashboard(Path(dest), self.spec, self.rows)
             page = (Path(dest) / "dashboard.html").read_text()
-        for value in ("connect-src 'none'", "历史回放", "2027-03", "E30_G5_D50", "E35_G5_D50"):
+        for value in ("connect-src 'none'", "历史回放", "2027-03", "E30_G5_D50", "E35_G5_D50",
+                      "过渡计划", "下载复核计划", "年度执行纪律"):
             self.assertIn(value, page)
-        for value in ("__DATA__", "__MATH__", "__UI__", "SECRET_NOTE", "localStorage",
+        for value in ("__DATA__", "__MATH__", "__UI__", "__PLAN__", "__ENGINE__", "__PLANNER__",
+                      "SECRET_NOTE", "localStorage",
                       "sessionStorage", "fetch(", "https://", "<script src"):
             self.assertNotIn(value, page)
 
