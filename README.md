@@ -43,6 +43,14 @@ ETF 组合研究、市场监控、红利监控和多层信号验证系统。项�
 .venv/bin/python scripts/plan_etf_v34.py docs/examples/etf_v34.csv --deposit 10000
 ```
 
+### V3.5 个人资产驾驶舱
+
+用浏览器打开 V3.3 报告目录或 V3.4 自动账本存档中的 `dashboard.html`。可比较长期收益、提款预算、现金覆盖、压力损失和未来 12 个月的再平衡计划。支持在浏览器本地导入个人持仓，无需上传。[使用说明](docs/research/etf_v35.md) · [CSV 示例](docs/examples/etf_v35.csv)
+
+```bash
+.venv/bin/python scripts/track_etf_v33.py replay --output outputs/v35-history
+```
+
 ## 架构
 
 ```text

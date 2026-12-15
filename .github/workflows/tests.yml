@@ -32,6 +32,9 @@ jobs:
       - name: 运行测试
         run: python -m unittest discover -s tests -p 'test_*.py'
 
+      - name: 验证离线驾驶舱计算
+        run: node --test tests/etf_dashboard.test.cjs
+
       - name: 检查正式入口
         run: |
           python -m market_monitor --check

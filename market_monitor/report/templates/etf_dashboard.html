@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>ETF 资产驾驶舱 · stock-signal</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142e38;--sub:#536c76;--line:#e0e8e7;--green:#067968;--light:#ecf6f2;--amber:#935700}
+body{margin:0;color:var(--ink);background:#f3f6f6;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
+main,.wrap{width:min(1150px,93%);margin:auto}header{background:white;border-bottom:1px solid var(--line)}
+header .wrap,.line,.group,.switch,.legend div{display:flex;align-items:center;gap:10px}
+.line,header .wrap,.legend div{justify-content:space-between}.group,.line{flex-wrap:wrap}header .wrap{min-height:70px;flex-wrap:wrap;padding:12px 0}
+.brand{font-size:18px;font-weight:680;letter-spacing:-.5px}.brand svg{vertical-align:middle}.brand span{color:var(--sub);font-weight:450;font-size:13px;border-left:1px solid var(--line);padding-left:13px;margin-left:4px}
+button,select,input{font:inherit;border-radius:8px;border:1px solid #ccd8d8;background:white;color:var(--ink);padding:7px 12px;min-height:37px;max-width:100%}
+button,select,summary{cursor:pointer}button:hover,select:hover{border-color:var(--green);color:var(--green)}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible,#plot:focus-visible{outline:3px solid #82c8c0}
+.primary{background:#0b665e;color:white;border-color:transparent}.primary:hover{background:#0b4f4a;color:white}.primary svg{vertical-align:-3px;margin-right:6px}
+.switch{border-radius:10px;background:#e6ecec;padding:3px;gap:2px}.switch button{background:transparent;min-height:30px;padding:5px 14px;font-size:13px;border:none;color:#486069}.switch [aria-pressed=true]{background:white;color:#0b665e;box-shadow:0 1px 4px #102f391a;font-weight:600}
+main{padding:28px 0 40px}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:.02em;line-height:1.3}h2{font-size:17px;letter-spacing:.02em}p,small,footer,.muted{font-size:13px;color:var(--sub)}.sub{margin-top:6px}.tag{border-radius:6px;padding:3px 9px;background:#e0efeb;color:#116655;font-size:12px}
+.box{border-radius:16px;padding:22px;background:white;border:1px solid var(--line);min-width:0}
+.metrics,.grid{margin-top:17px;display:grid;gap:17px}.metrics{grid-template-columns:repeat(4,minmax(0,1fr));gap:0;padding:21px 0}
+.metrics div{padding:0 22px}.metrics div+div{border-left:1px solid var(--line)}
+.metrics b{display:block;font-size:clamp(21px,2.3vw,30px);line-height:1.36;margin:5px 0;letter-spacing:-.7px;overflow-wrap:anywhere}
+.grid{grid-template-columns:1.74fr 1fr}.half{grid-template-columns:1fr 1fr}.positive{color:var(--green)}.negative{color:var(--amber)}
+#plot{position:relative;margin:14px 0 6px;width:100%;height:238px;touch-action:pan-y}
+#plot svg{width:100%;height:100%;display:block}
+#tooltip{position:absolute;pointer-events:none;padding:7px 12px;border-radius:8px;box-shadow:0 4px 16px #09263826;background:#183841;color:#fff;font-size:13px;max-width:94%}
+#range button{padding:4px 10px}.legend{flex:1;min-width:140px}.legend div{margin:7px 0}.dot{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:7px}
+#donut{width:140px;max-width:46%}.breakdown{margin:25px 0;flex-wrap:nowrap;gap:20px}
+.note{margin-top:12px;font-size:13px;background:var(--light);color:#125f55;border-radius:9px;padding:11px 14px}.note.warn{color:#834e03;background:#fff4df}
+.details{margin-top:17px}details summary{font-weight:600;font-size:15px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-size:13px;margin-top:10px}th,td{padding:9px;border-bottom:1px solid var(--line)}th{font-weight:500;color:var(--sub)}td:first-child,th:first-child{text-align:left}
+.progress{height:8px;background:#e6eeed;border-radius:6px;margin:14px 0 8px}.progress div{background:#158879;height:100%;border-radius:inherit}
+.field{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--sub)}input{padding:5px 8px;width:118px;min-height:32px}
+#riskLimit{width:72px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:17px 0 0}.pair b{display:block;font-size:21px;overflow-wrap:anywhere}
+#calendar{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:7px;margin:16px 0 10px}
+.month{background:#f2f5f6;border-radius:8px;text-align:center;padding:10px 0;font-size:13px}.month.review{background:#dff1eb;color:#086d5f;font-weight:bold}.month span{display:block;font-size:12px}
+#reset,#template{font-size:13px}footer{margin-top:20px}dialog{padding:24px;border-radius:15px;border:0;color:inherit;max-width:min(92%,480px)}dialog::backdrop{background:#18343d70}dialog p{margin:12px 0}dialog input{width:100%;padding:12px;margin-bottom:10px}
+[hidden]{display:none!important}
+@media(max-width:970px){.grid{grid-template-columns:1fr}.half{grid-template-columns:1fr 1fr}.metrics div{padding:0 12px}.breakdown{margin:14px auto;max-width:490px;gap:32px}#calendar{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@media(max-width:710px){.brand span{display:none}.metrics,.half{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr;padding:0}.metrics div{padding:14px 12px}.metrics div:nth-child(3){border-left:0}.metrics div:nth-child(n+3){border-top:1px solid var(--line)}.metrics b{font-size:21px}.box:not(.metrics){padding:16px}.metrics small{font-size:12px}.group,.line{gap:8px}.grid{gap:12px}.grid,.details,.metrics{margin-top:12px}main{padding-top:18px}h1{font-size:24px}.switch button{padding:5px 9px}#calendar{grid-template-columns:repeat(4,1fr)}#plot{height:205px}.breakdown{gap:14px}.brand{font-size:16px}button,select{padding:6px 9px}.pair b{font-size:18px}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<div class="brand group"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="9" fill="#0b665e"/><path d="M7 21V15M14 21V10M21 21V6" stroke="#e5fff7" stroke-width="3.4" stroke-linecap="round"/></svg>stock-signal<span>ETF 资产驾驶舱</span></div>
+<div class="group"><button id="reset" hidden>清除持仓</button><button id="import" class="primary"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 13V2M5 7l5-5 5 5M3 12v5h14v-5"/></svg>导入持仓</button></div>
+</div></header>
+<main>
+<div class="line">
+<div><div class="group"><h1>资产总览</h1><span class="tag" id="source"></span></div><p class="sub" id="date"></p></div>
+<div class="group"><small id="switchTitle">模拟组合</small><div class="switch" id="models" role="group" aria-label="选择配置"></div></div>
+</div>
+<section class="box metrics" id="metrics" aria-label="账户概览"></section>
+<div class="grid">
+<section class="box">
+<div class="line"><h2>长期表现</h2><div class="group"><select id="metric" aria-label="图表指标"><option value="gain">累计收益率</option><option value="balance">账户余额</option><option value="dd">净值回撤</option></select><div id="range" class="switch" role="group" aria-label="展示区间"><button data-span="1">1 年</button><button data-span="3">3 年</button><button data-span="0">全部</button></div></div></div>
+<div id="plot" tabindex="0" role="img" aria-label="历史曲线，使用左右方向键查看数据"></div><p id="basis"></p>
+</section>
+<section class="box">
+<div class="line"><h2>资产配置</h2><small id="equity"></small></div>
+<div class="group breakdown"><div id="donut"></div><div class="legend" id="legend"></div></div>
+<div id="drift" class="note"></div>
+</section>
+</div>
+<div class="grid half">
+<section class="box">
+<div class="line"><h2 id="budgetTitle">年度提款</h2><label class="field">年预算（元）<input id="annual" type="number" step="0.01" min="0.01" placeholder="填写预算" autocomplete="off"></label></div>
+<div class="pair" id="budgetMetrics"></div>
+<div class="progress"><div id="bar"></div></div>
+<div class="line"><small id="spent"></small><label class="field" id="manualBox" hidden>本年已提（元）<input id="manual" type="number" min="0" step="0.01" placeholder="可补录" autocomplete="off"></label></div>
+<div id="reserve" class="note"></div>
+</section>
+<section class="box">
+<div class="line"><h2>风险承受力对照</h2><label class="field">可承受跌幅（%）<input type="number" id="riskLimit" min="0" max="100" step="0.1" placeholder="自填" value="15" autocomplete="off"></label></div>
+<div class="pair" id="loss"></div>
+<p class="sub" id="scenario"></p>
+<div id="stress" class="note"></div>
+</section>
+</div>
+<section class="box details">
+<div class="line"><h2>再平衡日历</h2><div class="group"><small id="next"></small><select id="firstReview" aria-label="下次复核月份" hidden></select></div></div>
+<div id="calendar"></div><p id="reviewHint"></p>
+</section>
+<details class="box details"><summary>逐项持仓与目标偏差</summary><div class="scroll"><table><thead><tr><th>资产</th><th>市值（元）</th><th>实际占比</th><th>目标占比</th><th>偏离（百分点）</th></tr></thead><tbody id="assets"></tbody></table></div></details>
+<footer>个人数据仅在本页计算。模拟数据按基金净值估算，未计场内溢价和实际成交限制。压力测试仅用于复核，未来亏损可能超过历史回撤和情景估计。调整预算和风险参数不会改动账本。</footer>
+</main>
+<dialog id="dialog">
+<div class="line"><h2>本地导入持仓</h2><button id="close">关闭</button></div>
+<p>选择 UTF-8 CSV。每个日期都要有完整持仓和 CASH 行，已清仓填零。市值单位为元，代码保留前导零。</p>
+<p>可选列 external 只在 CASH 行记录当日净出入金，存入为正，提取为负。首日填零。没有这一列时只分析余额和配置。</p>
+<p>仅在浏览器内存中计算，刷新或清除后移除。不会上传文件或改动模拟账本。</p>
+<input type="file" id="file" accept=".csv,text/csv" aria-label="选择持仓 CSV">
+<p class="negative" role="alert" id="error"></p>
+<button id="template">下载 CSV 模板</button></dialog>
+<script>
+__MATH__
+const DATA = __DATA__;
+__UI__
+</script>
+</body></html>
