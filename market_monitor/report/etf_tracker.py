@@ -5,6 +5,7 @@ from pathlib import Path
 
 from data_access.market.etf_v3 import CASH
 from market_monitor.investment.etf_tracker import ASSETS, MODELS, summarize
+from market_monitor.report.etf_dashboard import export_dashboard
 
 
 def _csv(path, records):
@@ -38,6 +39,7 @@ def _monthly(months):
 
 
 def export(dest, spec, rows):
+    export_dashboard(dest, spec, rows)
     months = summarize(rows)
     policy = spec["policy"]
     title = "历史回放" if spec["mode"] == "replay" else "前向模拟"

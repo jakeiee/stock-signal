@@ -86,6 +86,7 @@ jobs:
             var/etf_v34_cloud/state.json
             var/etf_v34_cloud/ledger.db
             var/etf_v34_cloud/report.html
+            var/etf_v34_cloud/dashboard.html
             var/etf_v34_cloud/report.md
             var/etf_v34_cloud/monthly.csv
             var/etf_v34_cloud/preview.txt

@@ -153,7 +153,7 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(etf_ledger.notes(self.db)[0]["reason"], secret)
         spec, rows = etf_ledger.read(self.db)
         export(self.dest, spec, rows)
-        for name in ("daily.csv", "monthly.csv", "report.html", "report.md"):
+        for name in ("daily.csv", "monthly.csv", "report.html", "report.md", "dashboard.html"):
             content = (self.dest / name).read_text()
             self.assertNotIn(secret, content)
             self.assertNotIn("__PAYLOAD__", content)
