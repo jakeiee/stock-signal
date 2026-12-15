@@ -152,54 +152,36 @@ class PortfolioPublishMixin:
     def _parse_inline_text(text: str):
         return parse_inline_text(text)
 
+    def _concentration(self):
+        values = sorted((r.get("market_value", 0) for r in self.results), reverse=True)
+        if not values or min(values) <= 0:
+            return "市值数据不足，暂不计算集中度"
+        return f"最大单项占已分析 ETF 市值 {values[0] / sum(values):.1%}"
+
     def build_feishu_card(self, doc_url: str = None) -> dict:
-        """构建飞书卡片消息 v2 — 精简单列表（信号+名称+评估+盈亏+建议）"""
-        # 分类统计
-        buy_count = sum(1 for r in self.results if r.get('signal') == 'BUY')
-        bull_count = sum(1 for r in self.results if r.get('signal') == 'HOLD_BULL')
-        neutral_count = sum(1 for r in self.results if r.get('signal') == 'HOLD_NEUTRAL')
-        bear_count = sum(1 for r in self.results if r.get('signal') == 'HOLD_BEAR')
-        
-        # 整体盈亏
-        total_cost = sum(r.get('cost_value', 0) for r in self.results)
-        total_mv = sum(r.get('market_value', 0) for r in self.results)
-        total_pct = (total_mv - total_cost) / total_cost * 100 if total_cost > 0 else 0
-        pnl_emoji = "🔴" if total_pct < 0 else "🟢"
-        
-        # 概览行
-        overview = f"**持仓 {len(self.results)}只** | 🟢{buy_count} 🟡{bull_count} ⚪{neutral_count} 🔴{bear_count} | {pnl_emoji} {total_pct:+.1f}%"
-        
-        # 核心列表：每只ETF一行
-        sig_emoji_map = {"BUY": "🟢", "HOLD_BULL": "🟡", "HOLD_NEUTRAL": "⚪", "HOLD_BEAR": "🔴", "SELL": "🛑"}
-        sorted_results = sorted(self.results, key=lambda x: x.get('market_value', 0), reverse=True)
-        
-        list_lines = ["**▼ 持仓明细**", ""]
-        for r in sorted_results:
-            sig = r.get('signal', '')
-            emoji = sig_emoji_map.get(sig, "⚪")
-            name = r.get('etf_name', r.get('index_name', '')[:12])
-            pnl = r.get('profit_pct', 0)
-            pnl_str = f"{pnl:+.1f}%"
-            action = self._get_action(r)
-            summary = r.get('summary', '')[:20] or f"评分{r.get('pattern_score',0):.0f}"
-            
-            list_lines.append(f"• {emoji} **{name}** | {summary} | {pnl_str} | {action}")
-        
-        content = overview + "\n\n" + "\n".join(list_lines)
-        
+        """Show concentration and returns first. Technical details stay in the linked report."""
+        ordered = sorted(self.results, key=lambda r: r.get("market_value", 0), reverse=True)
+        total = sum(r.get("market_value", 0) for r in ordered)
+        cost = sum(r.get("cost_value", 0) for r in ordered)
+        complete = bool(ordered) and all(r.get("market_value", 0) > 0 for r in ordered)
+        known_cost = all(r.get("cost_value", 0) > 0 for r in ordered)
+        pnl = f"{total/cost-1:+.1%}" if complete and known_cost else "数据不足"
+        lines = [f"**持仓 {len(ordered)} 只**　整体盈亏 {pnl}", self._concentration(), "",
+                 "**持仓明细 · 市值占比与盈亏**"]
+        for r in ordered:
+            name = r.get("etf_name") or r.get("index_name", "")[:12]
+            weight = f"{r['market_value']/total:.1%}" if complete else "待核对"
+            profit = f"{r['profit_pct']:+.1f}%" if "profit_pct" in r else "待核对"
+            lines.append(f"• **{name}**　{weight}　{profit}")
+        if doc_url:
+            lines.extend(["", "短期信号和仓位分析见完整报告。"])
+        content = "\n".join(lines)
+
         # 构建卡片
         elements = [
             {'tag': 'hr'},
             {'tag': 'div', 'text': {'tag': 'lark_md', 'content': content}}
         ]
-        
-        # ── 仓位管理区块（精简版） ──────────────────────────────────────
-        pm_result = self._calculate_position_manager()
-        if pm_result and "error" not in pm_result:
-            pm_block = self._build_pm_feishu_block(pm_result, style="compact")
-            if pm_block:
-                elements.append({'tag': 'hr'})
-                elements.append({'tag': 'div', 'text': {'tag': 'lark_md', 'content': pm_block}})
         
         # 添加文档链接按钮
         if doc_url:

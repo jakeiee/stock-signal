@@ -35,6 +35,14 @@ ETF 组合研究、市场监控、红利监控和多层信号验证系统。项�
 .venv/bin/python scripts/track_etf_v33.py replay --output outputs/v33-history
 ```
 
+### V3.4 自动模拟月报与本地资金规划
+
+[使用与隐私说明](docs/research/etf_v34.md)。主线工作流在工作日北京时间 22:20 更新独立模拟账本。飞书默认只生成预览。个人持仓只在本地录入，支持对照新增资金分配与完整再平衡。以下命令使用虚构示例。
+
+```bash
+.venv/bin/python scripts/plan_etf_v34.py docs/examples/etf_v34.csv --deposit 10000
+```
+
 ## 架构
 
 ```text
