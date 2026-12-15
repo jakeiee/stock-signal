@@ -40,6 +40,7 @@ INFRASTRUCTURE_MODULES = {
     "data_access.contracts",
     "data_access.paths",
     "data_access.paper_ledger",
+    "data_access.etf_ledger",
     "data_access.source_registry",
     "data_access.source_scheduler",
     "data_access.market.fundamental_common",

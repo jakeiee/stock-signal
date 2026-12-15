@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>双组合月报 · ETF V3.3</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f3;color:#1a3535;font:15px/1.65 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1060px;margin:auto;padding:30px 4% 60px}header,.line{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,34px);letter-spacing:.03em}h2{font-size:18px}small,p,footer{color:#526867;font-size:13px}select{background:white;border:1px solid #bccfcb;border-radius:8px;padding:10px;color:inherit;font-size:16px}
+section{margin-top:18px;background:white;border-radius:14px;padding:20px;border:1px solid #dce5e3}
+#cards,.metrics{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+.metrics{gap:12px;margin:15px 0}.metrics b{display:block;font-size:17px}
+.large{font-size:30px;font-weight:600;letter-spacing:-.025em}aside{background:#f1f6f3;padding:10px;border-radius:6px;font-size:13px;margin-top:10px}.warn{background:#fff0dd;color:#894800}
+.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap;font-size:14px}td,th{border-bottom:1px solid #edf1ef;padding:10px 7px}td:first-child,th:first-child{text-align:left}th{color:#526867;font-weight:500}
+.chart{position:relative;margin:14px 0 0 44px}.axis{position:absolute;left:-44px;font-size:12px;color:#627777}svg{width:100%;height:145px;display:block}footer{margin-top:18px}
+@media(max-width:680px){#cards{grid-template-columns:1fr}section{padding:15px}main{padding-top:18px}.large{font-size:27px}td,th{font-size:13px}}
+</style>
+<main>
+<header><div><small id="kind"></small><h1>ETF 双组合月报</h1></div><label>观察月　<select id="month"></select></label></header>
+<p id="period"></p>
+<div id="cards"></div>
+<section><div class="line"><h2>净值回撤</h2><small id="legend"></small></div>
+<p>从建仓至所选月份，剔除提款。横轴按共同净值日排列。</p>
+<div class="chart"><span class="axis">0%</span><span class="axis" id="low" style="bottom:0"></span>
+<svg id="chart" viewBox="0 0 800 150" preserveAspectRatio="none" role="img" aria-label="两个组合的净值回撤曲线"></svg>
+<div class="line"><small id="start"></small><small id="end"></small></div></div></section>
+<section><h2>模拟持仓与目标权重</h2><div class="scroll"><table><thead><tr><th>资产</th><th>30% 权益</th><th>目标</th><th>35% 权益</th><th>目标</th></tr></thead><tbody id="weights"></tbody></table></div></section>
+<section><h2>本月操作与复核记录</h2><div id="reviews"></div></section>
+<footer id="foot"></footer>
+</main>
+<script>
+const d=__PAYLOAD__;
+const el=id=>document.getElementById(id), models=Object.keys(d.names), colors=['#04796c','#a9601c'];
+const money=x=>x.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}), pct=x=>(100*x).toFixed(2)+'%';
+const p=d.policy;
+el('kind').textContent='V3.3　/　'+d.title+'　/　仅供研究';
+el('month').innerHTML=Object.keys(d.months).reverse().map(k=>'<option>'+k+'</option>').join('');
+el('foot').textContent='每组初始 '+money(p.initial_cny)+' 元，固定年提款率 '+pct(p.annual_withdrawal)+'，首次建仓后从下月开始提款。按单边 '+p.cost_bps+' bp 估算成本。现金覆盖按货币基金余额除以年提款额计算，未考虑未来收益与通胀。基金净值可能延迟披露，未模拟场内溢价或实际成交。提醒只用于复核，不触发临时调仓。';
+const metric=(title,value)=>'<div><small>'+title+'</small><b>'+value+'</b></div>';
+function show(){
+ const month=el('month').value, a=d.months[month], day=a[models[0]].last.date;
+ el('period').textContent='共同净值截至 '+day+'　·　人民币元　·　'+(day===d.last && d.title==='前向模拟'?'最新可用记录，可能未满整月':'历史月份');
+ const series=d.series.filter(x=>x[0]<=day);
+ const worst=models.map((_,i)=>series.reduce((v,x)=>Math.max(v,x[i+1]),0));
+ const limit=Math.max(.05, Math.ceil(Math.max(...worst)*20)/20);
+ el('cards').innerHTML=models.map((k,i)=>{
+  const m=a[k], s=m.last;
+  return '<section style="border-top:4px solid '+colors[i]+'"><div class="line"><h2>'+d.names[k]+'</h2><small>本月净值收益 '+pct(m.change)+'</small></div><small>提款后余额</small><div class="large">'+money(s.balance)+'</div><div class="metrics">'+
+  metric('当前净值回撤',pct(s.drawdown))+metric('当前余额回撤',pct(s.balance_drawdown))+
+  metric('货币基金余额',money(s.values['003003']))+metric('可覆盖提款',s.cash_years.toFixed(2)+' 年')+
+  metric('本月提款',money(m.paid))+metric('累计提款',money(m.withdrawn))+
+  '</div><aside class="'+(s.alerts.length?'warn':'')+'">'+(s.alerts.join('。')||'当前无提醒')+' · 下次再平衡 '+s.next_review+'</aside></section>';
+ }).join('');
+ el('low').textContent='−'+Math.round(limit*100)+'%';
+ el('start').textContent=d.first;el('end').textContent=day;
+ el('legend').innerHTML=models.map((k,i)=>'<span style="color:'+colors[i]+'">● '+d.names[k]+' 最大 '+pct(worst[i])+'</span>').join('　');
+ el('chart').innerHTML='<path d="M0 1H800 M0 75H800 M0 149H800" stroke="#dce5e3"/>'+models.map((k,i)=>{
+  const points=series.map((r,j)=>(800*j/Math.max(1,series.length-1)).toFixed(2)+','+(2+r[i+1]*146/limit).toFixed(2));
+  return '<polyline points="'+points.join(' ')+'" fill="none" stroke="'+colors[i]+'" stroke-width="1.6" vector-effect="non-scaling-stroke"/><circle cx="'+(points.length===1?3:797)+'" cy="'+points.at(-1).split(',')[1]+'" r="3" fill="'+colors[i]+'"/>';
+ }).join('');
+ el('weights').innerHTML=Object.entries(d.assets).map(([c,n])=>'<tr><td>'+n+' '+c+'</td>'+models.map(k=>'<td>'+pct(a[k].last.values[c]/a[k].last.balance)+'</td><td>'+pct(p.models[k][c])+'</td>').join('')+'</tr>').join('');
+ el('reviews').innerHTML=models.map(k=>{
+  const m=a[k];return '<aside><b>'+d.names[k]+'</b>　'+m.actions.join(' · ')+'<br>市场盈亏 '+money(m.market)+' 元，费用 '+money(m.fee)+' 元，单项最大偏离 '+(100*m.last.drift).toFixed(2)+' 个百分点。'+(m.alerts.length?'<br>月内提醒　'+m.alerts.join('。'):'')+'</aside>';
+ }).join('');
+}
+el('month').addEventListener('change',show);show();
+</script></html>
