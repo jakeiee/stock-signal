@@ -56,12 +56,19 @@ main{padding:28px 0 40px}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:.0
   #routes td:not(:first-child):before{content:attr(data-label);font-size:13px;color:var(--sub)}
   #planAssets td:first-child{position:sticky;left:0;background:white;border-right:1px solid var(--line)}
 }
+.dxMetrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:18px 0}
+.dxMetrics b{display:block;font-size:21px;overflow-wrap:anywhere}
+.dxBar{display:grid;grid-template-columns:1.8fr 1fr 66px;gap:8px;margin:14px 0;align-items:center}
+.dxBar i{height:8px;display:block;background:#e6eeed;border-radius:5px}.dxBar i i{background:#138272}.dxBar b{text-align:right}
+#diagnosis p,#dxError{overflow-wrap:anywhere}
+@media(max-width:810px){.dxMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}.dxMetrics b{font-size:18px}
+#diagnosis .half{grid-template-columns:1fr}#view button{white-space:nowrap;padding:6px 4px}#diagnosis td:first-child{position:sticky;left:0;background:white;max-width:140px;white-space:normal;overflow-wrap:anywhere}}
 </style>
 </head>
 <body>
 <header><div class="wrap">
 <div class="brand group"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="9" fill="#0b665e"/><path d="M7 21V15M14 21V10M21 21V6" stroke="#e5fff7" stroke-width="3.4" stroke-linecap="round"/></svg>stock-signal<span>ETF 资产驾驶舱</span></div>
-<nav id="view" class="switch" aria-label="账户视图"><button id="overviewBtn" aria-pressed="true">资产总览</button><button id="planBtn" aria-pressed="false">过渡计划</button></nav>
+<nav id="view" class="switch" aria-label="账户视图"><button id="overviewBtn" aria-pressed="true">资产总览</button><button id="dxBtn" aria-pressed="false">持仓诊断</button><button id="planBtn" aria-pressed="false">过渡计划</button></nav>
 <div class="group"><button id="reset" hidden>清除持仓</button><button id="import" class="primary"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 13V2M5 7l5-5 5 5M3 12v5h14v-5"/></svg>导入持仓</button></div>
 </div></header>
 <main>
@@ -103,6 +110,7 @@ main{padding:28px 0 40px}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:.0
 </section>
 <details class="box details"><summary>逐项持仓与目标偏差</summary><div class="scroll"><table><thead><tr><th>资产</th><th>市值（元）</th><th>实际占比</th><th>目标占比</th><th>偏离（百分点）</th></tr></thead><tbody id="assets"></tbody></table></div></details>
 </div>
+__DIAGNOSIS__
 __PLAN__
 <footer>个人数据仅在本页计算。模拟数据按基金净值估算，未计场内溢价和实际成交限制。压力测试仅用于复核，未来亏损可能超过历史回撤和情景估计。调整预算和风险参数不会改动账本。</footer>
 </main>
@@ -110,6 +118,7 @@ __PLAN__
 <div class="line"><h2>本地导入持仓</h2><button id="close">关闭</button></div>
 <p>选择 UTF-8 CSV。每个日期都要有完整持仓和 CASH 行，已清仓填零。市值单位为元，代码保留前导零。</p>
 <p>可选列 external 只在 CASH 行记录当日净出入金，存入为正，提取为负。首日填零。没有这一列时只分析余额和配置。</p>
+<p>单项盈亏还需 net_buy、fee、income 三列，按期填写净买入、费用及已到账收入。模板可在持仓诊断页下载。</p>
 <p>仅在浏览器内存中计算，刷新或清除后移除。不会上传文件或改动模拟账本。</p>
 <input type="file" id="file" accept=".csv,text/csv" aria-label="选择持仓 CSV">
 <p class="negative" role="alert" id="error"></p>
@@ -117,7 +126,9 @@ __PLAN__
 <script>
 __MATH__
 __ENGINE__
+__DIAGNOSIS_CORE__
 const DATA = __DATA__;
+__DIAGNOSIS_UI__
 __PLANNER__
 __UI__
 </script>

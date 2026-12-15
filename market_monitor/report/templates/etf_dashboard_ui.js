@@ -182,6 +182,7 @@ function render(reset=false) {
     el('riskLimit').value=local?.example?18:local?'':15;
     el('planLimit').value=el('riskLimit').value;
     planner.reset();
+    diagnosis.reset();
     el('metric').value=point.gain===null?'balance':'gain';
     span=0;
     for (const b of el('range').children) b.setAttribute('aria-pressed',Number(b.dataset.span)===0);
@@ -194,14 +195,16 @@ function render(reset=false) {
     metric('当前净值回撤',pct(point.dd),noNav?'数据不足':'历史最大 '+pct(point.worst))+
     '<div><small>现金可覆盖</small><b id="coverage"></b><small>按下方年预算估算</small></div>';
   drawHoldings(); drawBudget(); drawRisk(); drawCalendar();
-  if (planner.active()) planner.update(); else drawChart();
+  if (planner.active()) planner.update();
+  else if (diagnosis.active()) diagnosis.draw();
+  else drawChart();
 }
 for (const [k,s] of Object.entries(DATA.series)) {
   const button=document.createElement('button');
   button.dataset.model=k; button.textContent=s.title;
   button.onclick=()=>{
     if (planner.active()) planner.select(k);
-    else {model=k; planner.select(k); render();}
+    else {if (model!==k && !local) diagnosis.reset(); model=k; planner.select(k); render();}
   };
   el('models').append(button);
 }
@@ -237,6 +240,7 @@ el('file').onchange=async e=>{
     local=data;render(true);el('dialog').close();
   } catch(error) {el('error').textContent=error.message;}
 };
-window.addEventListener('resize',()=>{if (!planner.active()) drawChart();});
+window.addEventListener('resize',()=>{if (!el('overview').hidden) drawChart();});
+const diagnosis=createDiagnosis();
 const planner=createPlanner();
 render(true);

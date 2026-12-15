@@ -67,7 +67,7 @@ def run(args):
                 raise ValueError("source predates the active ledger")
             print(f"等待 {policy['frozen_at']} 之后的完整共同净值，尚未建仓。")
             return
-    spec, rows = etf_ledger.read(path)
+    spec, rows = etf_ledger.read(path, with_prices=True)
     if spec["mode"] != ("replay" if replay else "forward"):
         raise ValueError("wrong ledger mode")
     export(dest, spec, rows)

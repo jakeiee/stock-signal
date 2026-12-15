@@ -69,11 +69,13 @@ def append(path, policy, mode, as_of, levels, sources, advance):
         return count
 
 
-def read(path):
+def read(path, *, with_prices=False):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db, db:
         db.execute("BEGIN")
         spec = json.loads(db.execute("SELECT body FROM spec").fetchone()[0])
         rows = [json.loads(s) for s, in db.execute("SELECT states FROM marks ORDER BY day")]
+        if with_prices:
+            spec["prices"] = [json.loads(p) for p, in db.execute("SELECT prices FROM marks ORDER BY day")]
         return spec, rows
 
 

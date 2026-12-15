@@ -1,0 +1,21 @@
+<section id="diagnosis" hidden>
+  <div class="line details">
+    <div class="group"><button id="demoDx">查看虚构样例</button><button id="dxAccount">下载盈亏模板</button><button id="dxHoldings">下载成分模板</button></div>
+    <button id="dxSave" class="primary">保存诊断摘要</button>
+  </div>
+  <div class="box details">
+    <div class="line"><h2>盈亏从哪里来</h2><select id="dxInterval" aria-label="盈亏分析区间"><option value="all">全部记录</option><option value="last">最近一期</option><option value="worst">最大净值回撤区间</option></select></div>
+    <div id="pnl"></div>
+  </div>
+  <div id="concentration" class="grid half"></div>
+  <div class="box details">
+    <div class="line"><h2>ETF 成分重叠</h2><div class="group"><button hidden id="dxClear">移除明细</button><button id="dxLoad">导入成分 CSV</button></div></div>
+    <input type="file" hidden id="dxFile" accept=".csv,text/csv" aria-label="选择成分文件">
+    <p role="alert" class="negative" id="dxError"></p>
+    <div id="lookthrough"></div>
+  </div>
+  <div class="box details">
+    <div class="line"><h2>下一次复核</h2><button id="dxPlan">比较过渡方案</button></div>
+    <p id="dxReview" class="sub"></p>
+  </div>
+</section>

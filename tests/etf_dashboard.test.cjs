@@ -171,3 +171,78 @@ test('every month reconciles for varied holdings, costs and targets',()=>{
     }
   }
 });
+
+const Dx = require('../market_monitor/report/templates/etf_diagnosis.js');
+const ledger = sample('etf_v37.csv');
+const components = sample('etf_v37_components.csv');
+
+test('diagnosis reconciles transactions, distributions and external flows in cents',()=>{
+  const a=D.personal(ledger);
+  const p=Dx.profit(a,{},'all');
+  assert.deepEqual([p.net,p.fees,p.flow],[-491600,1600,50000]);
+  assert.equal(p.parts.reduce((s,x)=>s+x.net,0),p.net);
+  assert.equal(p.parts[0].code,'510300');
+  assert.equal(p.parts[0].net,-500500);
+  assert.equal(p.parts.find(x=>x.code==='512890').net,29500);
+  const low=Dx.profit(a,{},'worst');
+  assert.deepEqual([low.first,low.last,low.net],['2025-11-28','2026-03-31',-951000]);
+  close(low.gain,-.0951);
+  assert.equal(Dx.profit(a,{},'last').net,p.net-low.net);
+  const legacy=Dx.profit(D.personal(sample('etf_account.csv')),{},'all');
+  assert.deepEqual([legacy.net,legacy.fees],[188500,1500]);
+});
+
+test('diagnosis refuses unreconciled cash and avoids invented performance',()=>{
+  assert.throws(()=>D.personal(ledger.replace('10284','10284.01')),/无法对账/);
+  assert.throws(()=>D.personal(ledger.replace('30000,0','30000,1')),/首期/);
+  assert.throws(()=>D.personal(ledger.replace('10284,0','10284,1')),/CASH/);
+  assert.equal(Dx.profit(D.personal(sample('etf_v34.csv')),{},'all'),null);
+  assert.equal(Dx.profit(D.personal('date,code,value\n2026-01-01,CASH,10\n2026-01-02,CASH,9'),{},'last'),null);
+  const a=D.personal(csv+'2026-01-01,CASH,100,0\n2026-01-02,CASH,80,-20');
+  assert.equal(Dx.profit(a,{},'worst'),null);
+  const p=Dx.profit(a,{},'all');
+  assert.equal(p.net,0);
+  assert.equal(p.fees,null);
+  assert.deepEqual(p.parts,[]);
+});
+
+test('simulated losses start before initial fees and exclude withdrawals',()=>{
+  const a={points:[['2025-01-01',99,.99,0],['2025-01-02',80,.9,10],['2025-01-03',86,.9675,0]],
+    attribution:[[100,0],[200,-800],[200,-200]]};
+  const config={initial:100,assetOrder:['510300']};
+  const p=Dx.profit(a,config,'worst');
+  assert.deepEqual([p.first,p.net,p.fees,p.parts[0].net],['建仓前',-1000,200,-800]);
+  assert.equal(Dx.profit(a,config,'last').parts[0].net,600);
+});
+
+test('concentration excludes reserves and keeps unmapped exposure visible',()=>{
+  const c=Dx.concentration({'003003':40,'510300':20,'512890':20,'123456':20},{groups,shock});
+  close(c.top,1/3);
+  close(c.effective,3);
+  close(c.top3,1);
+  assert.equal(c.other,20);
+  assert.equal(c.exposures[0].loss,16);
+  assert.equal(Dx.concentration({'003003':100},{groups,shock}).effective,null);
+});
+
+const checkComponents = text=>Dx.constituents(text,'2026-11-30',D.personal(ledger).values,D.splitRow);
+test('partial disclosures keep original weights and distinguish matched from gross exposure',()=>{
+  const d=checkComponents(components);
+  const [pair]=d.pairs;
+  assert.equal(pair.partial,true);
+  close(pair.overlap,.25);
+  close(pair.matched,5300);
+  close(d.shared[0].amount,9200);
+  close(d.mapped,25900);
+  assert.deepEqual(d.missing.sort(),['511010','513500']);
+  const full=checkComponents(components.replace('C,30','C,65').replace('D,15','D,65'));
+  assert.equal(full.pairs[0].partial,false);
+  close(full.pairs[0].overlap,.25);
+});
+
+test('component dates, duplicated securities, malformed and excessive weights fail closed',()=>{
+  for(const bad of ['2026-09-29','2026-12-31','2026-02-30'])
+    assert.throws(()=>checkComponents(components.replace('2026-09-30',bad)));
+  for(const bad of ['demo.a,10','X,80','X,-1','X,NaN','X,0','<img>,20'])
+    assert.throws(()=>checkComponents(components.replace('DEMO.B,10',bad)));
+});

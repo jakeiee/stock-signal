@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from market_monitor.investment.etf_tracker import ASSETS, MODELS
-from market_monitor.report.etf_dashboard import dashboard_data, export_dashboard
+from market_monitor.report.etf_dashboard import cumulative_pnl, dashboard_data, export_dashboard
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,15 +27,32 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(set(data["shock"]), set(data["groups"]))
         self.assertNotIn("SECRET_NOTE", json.dumps(data))
 
+    def test_attribution_marks_previous_holdings_and_reconciles_market(self):
+        model = next(iter(MODELS))
+        prices = [dict.fromkeys(ASSETS, 1.), dict.fromkeys(ASSETS, 1.)]
+        prices[1]["510300"] = .9
+        rows = [{model: dict(fee=1.2, values={**dict.fromkeys(ASSETS, 0.), "510300": 100})},
+                {model: dict(fee=.5, market=-10, values=dict.fromkeys(ASSETS, 0.))}]
+        a, b = cumulative_pnl(prices, rows, model)
+        self.assertEqual(a, [120] + [0]*len(ASSETS))
+        self.assertEqual(b[0], 170)
+        self.assertEqual(b[1+list(ASSETS).index("510300")], -1000)
+        with self.assertRaisesRegex(ValueError, "history"):
+            cumulative_pnl(prices[:1], rows, model)
+        rows[1][model]["market"] = 0
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            cumulative_pnl(prices, rows, model)
+
     def test_export_is_self_contained(self):
         self.spec["mode"] = "replay"
         with tempfile.TemporaryDirectory() as dest:
             export_dashboard(Path(dest), self.spec, self.rows)
             page = (Path(dest) / "dashboard.html").read_text()
         for value in ("connect-src 'none'", "历史回放", "2027-03", "E30_G5_D50", "E35_G5_D50",
-                      "过渡计划", "下载复核计划", "年度执行纪律"):
+                      "过渡计划", "下载复核计划", "年度执行纪律", "持仓诊断", "保存诊断摘要"):
             self.assertIn(value, page)
         for value in ("__DATA__", "__MATH__", "__UI__", "__PLAN__", "__ENGINE__", "__PLANNER__",
+                      "__DIAGNOSIS__", "__DIAGNOSIS_CORE__", "__DIAGNOSIS_UI__",
                       "SECRET_NOTE", "localStorage",
                       "sessionStorage", "fetch(", "https://", "<script src"):
             self.assertNotIn(value, page)
