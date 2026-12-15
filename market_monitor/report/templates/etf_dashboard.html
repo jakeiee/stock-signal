@@ -39,18 +39,37 @@ main{padding:28px 0 40px}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:.0
 [hidden]{display:none!important}
 @media(max-width:970px){.grid{grid-template-columns:1fr}.half{grid-template-columns:1fr 1fr}.metrics div{padding:0 12px}.breakdown{margin:14px auto;max-width:490px;gap:32px}#calendar{grid-template-columns:repeat(6,minmax(0,1fr))}}
 @media(max-width:710px){.brand span{display:none}.metrics,.half{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr;padding:0}.metrics div{padding:14px 12px}.metrics div:nth-child(3){border-left:0}.metrics div:nth-child(n+3){border-top:1px solid var(--line)}.metrics b{font-size:21px}.box:not(.metrics){padding:16px}.metrics small{font-size:12px}.group,.line{gap:8px}.grid{gap:12px}.grid,.details,.metrics{margin-top:12px}main{padding-top:18px}h1{font-size:24px}.switch button{padding:5px 9px}#calendar{grid-template-columns:repeat(4,1fr)}#plot{height:205px}.breakdown{gap:14px}.brand{font-size:16px}button,select{padding:6px 9px}.pair b{font-size:18px}}
+#view{background:#eef3f3}.plan-fields{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin:18px 0 10px}
+.plan-fields label{color:var(--sub);font-size:13px}.plan-fields input,.plan-fields select{display:block;width:100%;min-height:38px;margin-top:4px;font-size:15px}
+#pathChart{height:215px;margin:10px 0}#planLegend{gap:17px;font-size:13px}.swatch{display:inline-block;width:17px;height:3px;margin-right:6px;vertical-align:middle}
+#checks{margin:12px 0}#checks label{display:flex;align-items:flex-start;padding:5px 0;gap:9px;cursor:pointer}
+#checks input{min-height:0;width:16px;height:16px;margin:3px 0;flex:none;accent-color:var(--green)}
+#reason{padding:10px;width:100%;border-radius:8px;border:1px solid var(--line);resize:vertical;font:inherit;color:var(--ink);margin:6px 0}
+#transition details p{margin-top:9px}#planAssets td,#planResults td{font-size:14px}
+@media(max-width:810px){.plan-fields{grid-template-columns:repeat(2,minmax(0,1fr))}#view{order:3;width:100%}#view button{flex:1}.brand span{display:none}}
+@media(max-width:710px){
+  #routes,#routes tbody,#routes tr{display:block}
+  #routes thead{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+  #routes tr{padding:10px 0;border-top:1px solid var(--line)}
+  #routes td{display:flex;justify-content:space-between;gap:6px;border:0;padding:2px 0}
+  #routes td:first-child{font-weight:bold;color:var(--green);margin-bottom:4px}
+  #routes td:not(:first-child):before{content:attr(data-label);font-size:13px;color:var(--sub)}
+  #planAssets td:first-child{position:sticky;left:0;background:white;border-right:1px solid var(--line)}
+}
 </style>
 </head>
 <body>
 <header><div class="wrap">
 <div class="brand group"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="9" fill="#0b665e"/><path d="M7 21V15M14 21V10M21 21V6" stroke="#e5fff7" stroke-width="3.4" stroke-linecap="round"/></svg>stock-signal<span>ETF 资产驾驶舱</span></div>
+<nav id="view" class="switch" aria-label="账户视图"><button id="overviewBtn" aria-pressed="true">资产总览</button><button id="planBtn" aria-pressed="false">过渡计划</button></nav>
 <div class="group"><button id="reset" hidden>清除持仓</button><button id="import" class="primary"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 13V2M5 7l5-5 5 5M3 12v5h14v-5"/></svg>导入持仓</button></div>
 </div></header>
 <main>
 <div class="line">
-<div><div class="group"><h1>资产总览</h1><span class="tag" id="source"></span></div><p class="sub" id="date"></p></div>
+<div><div class="group"><h1 id="heading">资产总览</h1><span class="tag" id="source"></span></div><p class="sub" id="date"></p></div>
 <div class="group"><small id="switchTitle">模拟组合</small><div class="switch" id="models" role="group" aria-label="选择配置"></div></div>
 </div>
+<div id="overview">
 <section class="box metrics" id="metrics" aria-label="账户概览"></section>
 <div class="grid">
 <section class="box">
@@ -83,6 +102,8 @@ main{padding:28px 0 40px}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:.0
 <div id="calendar"></div><p id="reviewHint"></p>
 </section>
 <details class="box details"><summary>逐项持仓与目标偏差</summary><div class="scroll"><table><thead><tr><th>资产</th><th>市值（元）</th><th>实际占比</th><th>目标占比</th><th>偏离（百分点）</th></tr></thead><tbody id="assets"></tbody></table></div></details>
+</div>
+__PLAN__
 <footer>个人数据仅在本页计算。模拟数据按基金净值估算，未计场内溢价和实际成交限制。压力测试仅用于复核，未来亏损可能超过历史回撤和情景估计。调整预算和风险参数不会改动账本。</footer>
 </main>
 <dialog id="dialog">
@@ -95,7 +116,9 @@ main{padding:28px 0 40px}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:.0
 <button id="template">下载 CSV 模板</button></dialog>
 <script>
 __MATH__
+__ENGINE__
 const DATA = __DATA__;
+__PLANNER__
 __UI__
 </script>
 </body></html>

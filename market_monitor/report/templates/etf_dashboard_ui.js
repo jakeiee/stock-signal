@@ -170,7 +170,7 @@ function render(reset=false) {
   const a=account();
   historyRows=Dashboard.timeline(a);
   const point=last();
-  el('source').textContent=local?'个人持仓 · 仅本机':DATA.source;
+  el('source').textContent=local?.example?'虚构样例':local?'个人持仓 · 仅本机':DATA.source;
   el('date').textContent=historyRows[0].day+' 至 '+point.day+'　·　'+historyRows.length+
     (local?' 个持仓快照':' 个共同净值日')+'　·　人民币';
   el('switchTitle').textContent=local?'目标对照':'模拟组合';
@@ -179,7 +179,9 @@ function render(reset=false) {
   if (reset) {
     el('manual').value='';
     el('annual').value=local?'':DATA.annual;
-    el('riskLimit').value=local?'':15;
+    el('riskLimit').value=local?.example?18:local?'':15;
+    el('planLimit').value=el('riskLimit').value;
+    planner.reset();
     el('metric').value=point.gain===null?'balance':'gain';
     span=0;
     for (const b of el('range').children) b.setAttribute('aria-pressed',Number(b.dataset.span)===0);
@@ -191,12 +193,16 @@ function render(reset=false) {
     metric('累计收益率',pct(point.gain),noNav?'需多期含出入金的快照':'已剔除外部出入金',noNav?'':point.gain>=0?'positive':'negative')+
     metric('当前净值回撤',pct(point.dd),noNav?'数据不足':'历史最大 '+pct(point.worst))+
     '<div><small>现金可覆盖</small><b id="coverage"></b><small>按下方年预算估算</small></div>';
-  drawHoldings(); drawBudget(); drawRisk(); drawCalendar(); drawChart();
+  drawHoldings(); drawBudget(); drawRisk(); drawCalendar();
+  if (planner.active()) planner.update(); else drawChart();
 }
 for (const [k,s] of Object.entries(DATA.series)) {
   const button=document.createElement('button');
   button.dataset.model=k; button.textContent=s.title;
-  button.onclick=()=>{model=k;render();};
+  button.onclick=()=>{
+    if (planner.active()) planner.select(k);
+    else {model=k; planner.select(k); render();}
+  };
   el('models').append(button);
 }
 for (const button of el('range').children) {
@@ -231,5 +237,6 @@ el('file').onchange=async e=>{
     local=data;render(true);el('dialog').close();
   } catch(error) {el('error').textContent=error.message;}
 };
-window.addEventListener('resize',drawChart);
+window.addEventListener('resize',()=>{if (!planner.active()) drawChart();});
+const planner=createPlanner();
 render(true);

@@ -51,6 +51,10 @@ ETF 组合研究、市场监控、红利监控和多层信号验证系统。项�
 .venv/bin/python scripts/track_etf_v33.py replay --output outputs/v35-history
 ```
 
+### V3.6 持仓过渡计划
+
+在同一份离线 `dashboard.html` 中打开“过渡计划”，载入虚构样例或导入本地持仓。比较只用新增资金、一次调整、分 3 / 6 / 12 个月调整的费用与压力损失。可下载逐月复核计划和自选冷静期清单。[计算规则和示例](docs/research/etf_v36.md)
+
 ## 架构
 
 ```text

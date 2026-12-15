@@ -83,3 +83,91 @@ test('review calendar rolls into next year every three months',()=>{
   assert.equal(dates.length,12);
   assert.deepEqual(dates.filter(x=>x.review).map(x=>x.month),['2026-12','2027-03','2027-06','2027-09']);
 });
+
+const T = require('../market_monitor/report/templates/etf_transition.js');
+const book = D.personal(sample('etf_v34.csv')).values;
+const settings = {upfront:0,monthly:100000,months:6,bps:30,limit:.18};
+const compare = (options={},values=book,target=policy.models.E30_G5_D50) =>
+  T.compare(values,target,{groups,shock},{...settings,...options});
+
+test('transition compares identical deposits and counts post-adjustment breaches',()=>{
+  const {initial,plans}=compare();
+  assert.equal(initial.capital,10000000);
+  assert.equal(initial.loss,2045000);
+  assert.equal(plans.add.end.loss,2087373);
+  assert.ok(plans.add.end.risk<initial.risk && plans.add.end.loss>initial.loss);
+  assert.deepEqual(Object.values(plans).map(p=>p.above),[12,0,2]);
+  assert.deepEqual(Object.values(plans).map(p=>p.costs),[2331,9943,9063]);
+  assert.equal(plans.add.sales,0);
+  assert.equal(plans.once.rows.slice(1).some(r=>r.sales>0),false);
+  assert.equal(plans.phased.rows.slice(6).some(r=>r.sales>0),false);
+});
+
+test('flat prices and no flows yield a straight transition at zero costs',()=>{
+  for (const months of [3,6,12]) {
+    const {plans,initial}=compare({monthly:0,bps:0,months,limit:null});
+    assert.equal(plans.add.end.capital,initial.capital);
+    assert.equal(plans.add.end.equity,initial.equity);
+    assert.equal(plans.phased.above,null);
+    assert.equal(plans.phased.costs,0);
+    assert.equal(plans.once.rows[0].equity,.30);
+    plans.phased.rows.forEach((r,i)=>{
+      const goal=.43-.13*Math.min(i+1,months)/months;
+      assert.ok(Math.abs(r.equity-goal)<.00001);
+    });
+  }
+});
+
+test('upfront applies once and cash reserve gets priority',()=>{
+  const {plans}=compare({upfront:10000,monthly:10});
+  assert.equal(plans.add.rows[0].buys,0);
+  assert.equal(plans.add.rows[0].fee,0);
+  assert.equal(plans.add.rows[0].deposit,10010);
+  assert.equal(plans.add.rows[1].deposit,10);
+  assert.equal(plans.add.end.cash,710120);
+});
+
+test('unknown positions, invalid amounts and out-of-bounds parameters stop projections',()=>{
+  for (const arg of [{months:0},{months:7},{bps:201},{bps:-1},{upfront:1.5},
+                      {monthly:Infinity},{limit:1.01},{limit:NaN}])
+    assert.throws(()=>compare(arg));
+  for (const a of [{...book,'999999':1},{...book,'510300':-10},{'003003':NaN},{}])
+    assert.throws(()=>compare({},a));
+  assert.doesNotThrow(()=>compare({},{...book,'999999':0}));
+});
+
+test('transition fees are two-sided and based on actual ETF changes',()=>{
+  const {plans}=compare({monthly:0});
+  const r=plans.once.rows[0];
+  assert.ok(r.sales>0 && r.buys>0);
+  assert.equal(r.fee,Math.round(.003*(r.buys+r.sales)));
+  assert.equal(r.changes['003003'],r.sales-r.buys-r.fee);
+  assert.equal(plans.once.costs,r.fee);
+});
+
+test('every month reconciles for varied holdings, costs and targets',()=>{
+  let seed=36;
+  const rand=n=>{seed=(1664525*seed+1013904223)>>>0; return seed%n;};
+  for (const target of Object.values(policy.models)) {
+    for (let i=0; i<120; i++) {
+      const values=Object.fromEntries(Object.keys(target).map(code=>[code,rand(1000000)/100]));
+      const months=[3,6,12][i%3], bps=i%2?200:rand(201);
+      const monthly=rand(200000),upfront=rand(500000);
+      const {initial,plans}=compare({months,bps,monthly,upfront},values,target);
+      for (const [key,plan] of Object.entries(plans)) {
+        assert.equal(plan.rows.length,12);
+        let balance=initial.capital;
+        plan.rows.forEach((r,j)=>{
+          assert.ok(Object.values(r.next).every(v=>Number.isSafeInteger(v)&&v>=0));
+          assert.equal(r.capital+r.fee,balance+r.deposit);
+          assert.equal(r.deposit,j===0?upfront+monthly:monthly);
+          assert.equal(Object.values(r.changes).reduce((x,y)=>x+y,0),r.deposit-r.fee);
+          assert.equal(r.fee,Math.round((r.sales+r.buys)*bps/10000));
+          balance=r.capital;
+        });
+        if (key==='add') assert.equal(plan.sales,0);
+        else assert.ok(plan.end.drift<.0001);
+      }
+    }
+  }
+});

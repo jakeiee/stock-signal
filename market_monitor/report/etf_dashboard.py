@@ -25,13 +25,17 @@ def dashboard_data(spec, rows):
     return dict(source="历史回放" if spec["mode"] == "replay" else "前向模拟",
                 series=series, names=ASSETS, targets=policy["models"], groups=groups,
                 shock=shock, annual=round(policy["initial_cny"] * policy["annual_withdrawal"], 2),
-                drift=policy["drift_alert"], reserve=policy["cash_alert_years"])
+                costBps=policy["cost_bps"], drift=policy["drift_alert"], reserve=policy["cash_alert_years"])
 
 
 def export_dashboard(dest, spec, rows):
     data = json.dumps(dashboard_data(spec, rows), ensure_ascii=False, allow_nan=False,
                       separators=(",", ":")).replace("<", r"\u003c")
     html = (TEMPLATES / "etf_dashboard.html").read_text(encoding="utf-8")
-    for token, source in (("__MATH__", "etf_dashboard_core.js"), ("__UI__", "etf_dashboard_ui.js")):
+    for token, source in (("__PLAN__", "etf_transition.html"),
+                          ("__ENGINE__", "etf_transition.js"),
+                          ("__PLANNER__", "etf_transition_ui.js"),
+                          ("__MATH__", "etf_dashboard_core.js"),
+                          ("__UI__", "etf_dashboard_ui.js")):
         html = html.replace(token, (TEMPLATES / source).read_text(encoding="utf-8"))
     (dest / "dashboard.html").write_text(html.replace("__DATA__", data), encoding="utf-8")
