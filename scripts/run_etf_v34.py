@@ -47,7 +47,7 @@ def update(dest, today, levels, sources, *, restored, enabled):
         raise ValueError("source predates the current ledger")
     count = etf_ledger.append(path, policy, "forward", today, levels, sources, step)
     if path.exists():
-        spec, rows = etf_ledger.read(path)
+        spec, rows = etf_ledger.read(path, with_prices=True)
         export(dest, spec, rows)
         state["last"] = last.isoformat()
         message = digest(policy, rows, state["cursor"])

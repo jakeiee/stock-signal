@@ -31,6 +31,8 @@ const Dashboard = (() => {
     const [di, ci, vi, fi] = ['date', 'code', 'value', 'external'].map(k => headers.indexOf(k));
     if (Math.min(di, ci, vi) < 0 || new Set(headers).size !== headers.length)
       throw Error('需要 date、code、value 三列，每个列名只能出现一次。');
+    const detail = ['net_buy','fee','income'].map(k=>headers.indexOf(k));
+    const detailed = detail.every(i=>i>=0) && fi>=0;
     const dates = new Map(), codes = new Set();
     for (const line of lines) {
       const row = splitRow(line);
@@ -39,11 +41,16 @@ const Dashboard = (() => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) ||
           new Date(day).toISOString().slice(0, 10) !== day) throw Error('日期格式应为 YYYY-MM-DD。');
       if (!/^(CASH|\d{6})$/.test(code)) throw Error('请保留六位代码，现金填 CASH。');
-      if (!dates.has(day)) dates.set(day, {values:{}, flow:0});
+      if (!dates.has(day)) dates.set(day, {values:{}, flow:0, trades:{}});
       const record = dates.get(day);
       if (Object.hasOwn(record.values, code)) throw Error('同一天的持仓代码重复。');
       record.values[code] = parseMoney(row[vi]);
       codes.add(code);
+      if (detailed) {
+        const [buy,fee,income]=detail.map((j,i)=>parseMoney(row[j],i===0));
+        if (code==='CASH' && buy!==0) throw Error('CASH 行的 net_buy 必须为零。');
+        record.trades[code]={buy,fee,income};
+      }
       if (fi >= 0) {
         const flow = parseMoney(row[fi], true);
         if (code !== 'CASH' && flow) throw Error('外部出入金只能填写在 CASH 行。');
@@ -51,7 +58,7 @@ const Dashboard = (() => {
       }
     }
     if (!codes.has('CASH')) throw Error('请列出 CASH 行，余额为零也要保留。');
-    const points = [];
+    const points = [], records = [];
     let last = null, nav = 1, values;
     for (const day of [...dates.keys()].sort()) {
       const record = dates.get(day);
@@ -61,6 +68,19 @@ const Dashboard = (() => {
       if (!Number.isSafeInteger(total) || total <= 0 || total <= record.flow)
         throw Error('快照总额或扣除当日净流入后的余额无效。');
       if (last === null && record.flow) throw Error('首日为期初快照，external 须为零。');
+      if (detailed) {
+        const prior=records.at(-1);
+        if (!prior && Object.values(record.trades).some(x=>x.buy||x.fee||x.income))
+          throw Error('首期买卖、费用、收入须为零。');
+        let cashDelta=record.flow;
+        for (const {buy,fee,income} of Object.values(record.trades)) {
+          cashDelta+=income-buy-fee;
+          if (!Number.isSafeInteger(cashDelta)) throw Error('交易金额超出范围。');
+        }
+        if (prior && prior.values.CASH+cashDelta!==record.values.CASH)
+          throw Error(day+' 现金无法对账，请核对净买入、分红、费用和出入金。');
+      }
+      records.push(record);
       if (last !== null) nav *= (total - record.flow) / last;
       if (!(nav > 0 && Number.isFinite(nav))) throw Error('净值计算超出范围。');
       points.push([day, total / 100, fi < 0 ? null : nav, fi < 0 ? null : Math.max(0,-record.flow) / 100]);
@@ -71,7 +91,7 @@ const Dashboard = (() => {
     for (const [k,v] of Object.entries(values)) holdings[k] = v / 100;
     holdings['003003'] = (holdings['003003'] || 0) + holdings.CASH;
     delete holdings.CASH;
-    return {title:'个人持仓', points, values:holdings, private:true};
+    return {title:'个人持仓', points, values:holdings, private:true, records, detailed};
   }
 
   function timeline(account) {
@@ -125,6 +145,6 @@ const Dashboard = (() => {
     const start = months.indexOf(next);
     return months.map((month,i) => ({month, review:start >= 0 && i >= start && (i-start)%3===0}));
   }
-  return {personal, timeline, exposure, budget, plusMonths, calendar};
+  return {personal, timeline, exposure, budget, plusMonths, calendar, splitRow};
 })();
 if (typeof module !== 'undefined') module.exports = Dashboard;

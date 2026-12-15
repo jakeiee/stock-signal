@@ -172,12 +172,14 @@ function createPlanner() {
     setTimeout(()=>URL.revokeObjectURL(link.href),1000);
   }
 
-  function view(open) {
+  function view(open,diagnose=false) {
     el('transition').hidden=!open;
-    el('overview').hidden=open;
+    el('overview').hidden=open||diagnose;
+    el('diagnosis').hidden=!diagnose;
+    el('dxBtn').setAttribute('aria-pressed',diagnose);
     el('planBtn').setAttribute('aria-pressed',open);
-    el('overviewBtn').setAttribute('aria-pressed',!open);
-    el('heading').textContent=open?'过渡计划':'资产总览';
+    el('overviewBtn').setAttribute('aria-pressed',!open&&!diagnose);
+    el('heading').textContent=open?'过渡计划':diagnose?'持仓诊断':'资产总览';
     if (open) {
       el('planLimit').value=el('riskLimit').value;
       update();
@@ -186,6 +188,7 @@ function createPlanner() {
   for (const k of keys) el('strategy').add(new Option(names[k],k));
   el('planBtn').onclick=()=>view(true);
   el('overviewBtn').onclick=()=>view(false);
+  el('dxBtn').onclick=()=>view(false,true);
   el('period').onchange=detail;
   el('strategy').onchange=update;
   el('savePlan').onclick=save;
