@@ -18,6 +18,23 @@ ETF 组合研究、市场监控、红利监控和多层信号验证系统。项�
 .venv/bin/python scripts/research_etf_crisis.py --refresh --cache cache_data/v31 --output outputs/crisis-first
 ```
 
+### V3.2 低权益组合与弹性提款
+
+[研究口径与首轮结果](docs/research/etf_v32.md)覆盖 30%、35%、40% 权益，比较红利低波、黄金和股票风险贡献。打开输出目录中的 `compare.html` 可查看相同起点的五年对照，以及少提款和改变提款时间各自对余额的影响。
+
+```bash
+.venv/bin/python scripts/research_etf_resilience.py --refresh --output outputs/resilience-first
+```
+
+### V3.3 双组合模拟账本与月报
+
+[使用说明与规则](docs/research/etf_v33.md)包括 30%、35% 权益两组独立模拟、现金提款覆盖、回撤提醒和本地决策记录。运行 `update` 手动更新前向账本，首次建仓后打开 `var/etf_v33/report.html`。使用 `replay` 可立即查看历史月报。两个入口均不下单，不改 V2。
+
+```bash
+.venv/bin/python scripts/track_etf_v33.py update
+.venv/bin/python scripts/track_etf_v33.py replay --output outputs/v33-history
+```
+
 ## 架构
 
 ```text

@@ -16,6 +16,7 @@ from data_access.contracts import METADATA_FIELDS, DataResult
 ROOT = Path(__file__).resolve().parents[1]
 
 MIGRATED_MODULES = {
+    "data_access.market.dividend_total_return",
     "data_access.market.etf_crisis",
     "data_access.market.etf_v3",
     "data_access.market.ohlcv",
@@ -39,6 +40,7 @@ INFRASTRUCTURE_MODULES = {
     "data_access.contracts",
     "data_access.paths",
     "data_access.paper_ledger",
+    "data_access.etf_ledger",
     "data_access.source_registry",
     "data_access.source_scheduler",
     "data_access.market.fundamental_common",
