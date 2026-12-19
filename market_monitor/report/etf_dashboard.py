@@ -46,7 +46,8 @@ def dashboard_data(spec, rows):
                              values={k: last["values"][k] for k in ASSETS})
         if "prices" in spec:
             series[model]["attribution"] = cumulative_pnl(spec["prices"], rows, model)
-    return dict(assetOrder=list(ASSETS), initial=policy["initial_cny"], source="历史回放" if spec["mode"] == "replay" else "前向模拟",
+    holding = json.loads(Path(__file__).with_name("etf_v39_reference.json").read_text())
+    return dict(holding=holding, assetOrder=list(ASSETS), initial=policy["initial_cny"], source="历史回放" if spec["mode"] == "replay" else "前向模拟",
                 series=series, names=ASSETS, targets=policy["models"], groups=groups,
                 shock=shock, annual=round(policy["initial_cny"] * policy["annual_withdrawal"], 2),
                 costBps=policy["cost_bps"], drift=policy["drift_alert"], reserve=policy["cash_alert_years"])
@@ -56,7 +57,9 @@ def export_dashboard(dest, spec, rows):
     data = json.dumps(dashboard_data(spec, rows), ensure_ascii=False, allow_nan=False,
                       separators=(",", ":")).replace("<", r"\u003c")
     html = (TEMPLATES / "etf_dashboard.html").read_text(encoding="utf-8")
-    for token, source in (("__GUARDRAILS__", "etf_guardrails.html"),
+    for token, source in (("__HOLDING__", "etf_holding.html"),
+                          ("__HOLDING_UI__", "etf_holding_ui.js"),
+                          ("__GUARDRAILS__", "etf_guardrails.html"),
                           ("__GUARDRAILS_CORE__", "etf_guardrails.js"),
                           ("__GUARDRAILS_UI__", "etf_guardrails_ui.js"),
                           ("__DIAGNOSIS__", "etf_diagnosis.html"),

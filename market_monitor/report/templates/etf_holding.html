@@ -1,0 +1,30 @@
+<section id="holding" hidden>
+  <div class="box details">
+    <div class="line"><h2>在前高附近开始，能持有多久？</h2><div class="group">
+      <select id="holdStart" aria-label="起始月份"><option value="high">仅历史新高月</option><option value="all">全部起始月</option></select>
+      <select id="holdYears" aria-label="持有年数"><option>3</option><option selected>5</option><option>10</option></select>年
+    </div></div>
+    <p class="sub" id="holdDesc"></p>
+    <div class="dxMetrics" id="holdMetrics"></div>
+    <div id="holdNote" class="note"></div>
+  </div>
+  <div class="box details">
+    <h2>一次投入与分批投入</h2>
+    <p class="sub">假设期初已有全部本金，未投入部分按货币基金计息。各方案用同一批起始月，收益为扣除模拟费用后的累计收益。</p>
+    <div id="holdBars"></div>
+    <div id="holdCompare" class="scroll"></div>
+    <p class="sub">条形长度表示期末金额中位数，按本金 10 万元折算。“胜过一次”按相同起点逐对比较期末金额。每行的最差收益和最大回撤可能来自不同月份。</p>
+  </div>
+  <div class="box details">
+    <h2>回到本金和收复前高要等多久？</h2>
+    <div id="holdRecovery" class="scroll"></div>
+    <p class="sub">首次回本从建仓后第一个月末起算。收复前高按每个窗口最深一次月末回撤，从前高算到首次恢复。时间只统计已恢复窗口，未恢复数量单列。期末高于本金时也可能尚未收复前高。</p>
+  </div>
+  <div class="box details">
+    <h2>如何理解这些窗口</h2>
+    <div id="holdHorizons" class="scroll"></div>
+    <p id="holdBasis" class="sub"></p>
+    <p class="sub">采用沪深 300 全收益、人民币折算的 SPY 与 GLD、5–7 年国债财富指数和货币基金。股票中境内占 30%，美股占 70%，另配黄金 5%、现金 10%，余款为国债。历史代理与实际 ETF 有差异，月末数据会漏掉月内低点。</p>
+    <p class="sub">新高月按从样本首月开始的参考组合截至当月的累计净值判断，含首月。窗口彼此重叠，历史频次不能当作未来盈利概率。研究不使用个人持仓，不计提款、税收、场内溢价或通胀。</p>
+  </div>
+</section>

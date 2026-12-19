@@ -173,21 +173,20 @@ function createPlanner() {
   }
 
   function view(selected) {
-    const sections={overview:'overviewBtn',diagnosis:'dxBtn',guardrails:'guardBtn',transition:'planBtn'};
+    const sections={overview:'overviewBtn',diagnosis:'dxBtn',guardrails:'guardBtn',transition:'planBtn',holding:'holdingBtn'};
     for (const [section,button] of Object.entries(sections)) {
       el(section).hidden=section!==selected;
       el(button).setAttribute('aria-pressed',section===selected);
     }
     el('heading').textContent=el(sections[selected]).textContent;
-    if (selected==='transition') {
-      el('planLimit').value=el('riskLimit').value;
-      update();
-    } else render();
+    if (selected==='transition') el('planLimit').value=el('riskLimit').value;
+    render();
   }
   for (const k of keys) el('strategy').add(new Option(names[k],k));
   el('planBtn').onclick=()=>view('transition');
   el('overviewBtn').onclick=()=>view('overview');
   el('dxBtn').onclick=()=>view('diagnosis');
+  el('holdingBtn').onclick=()=>view('holding');
   el('guardBtn').onclick=()=>view('guardrails');
   el('period').onchange=detail;
   el('strategy').onchange=update;
