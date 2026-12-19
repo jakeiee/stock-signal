@@ -55,6 +55,8 @@
           单日跌幅 ≤ -2.3% → 🔴 资金离场警示信号 → 建议仓位 0-10%
           其他             → 🟡 观望 → 建议仓位 20%
 
+    --fund-watch
+        读取本日 scripts/watch_us_funds.py 生成的公开基金摘要
     --feishu
         推送报告到飞书机器人
 
@@ -90,6 +92,8 @@ def _parse_args() -> dict:
     while i < len(args):
         if args[i] == "--check":
             cfg["check"] = True
+        elif args[i] == "--fund-watch":
+            cfg["fund_watch"] = True
         elif args[i] == "--feishu":
             cfg["feishu"] = True
         elif args[i] == "--new-accounts" and i + 1 < len(args):
@@ -450,6 +454,17 @@ def main() -> None:
         global_data       = global_data,
     )
 
+    if cfg.get("fund_watch"):
+        from datetime import datetime
+        from data_access.market.us_funds import ZONE
+
+        today = datetime.now(ZONE).date()
+        watch = PROJECT_ROOT / "var/us_funds/summary.txt"
+        summary = watch.read_text(encoding="utf-8") if watch.exists() else ""
+        report_data["fund_watch"] = (summary if summary.startswith(f"美股基金跟踪 · {today} 北京时间\n")
+                                     else "本日基金摘要不可用，请检查基金监测任务。")
+        print(report_data["fund_watch"])
+
     # ── Step 6: 终端输出 ──────────────────────────────────────────────────────
     terminal.print_report(report_data)
 
@@ -459,6 +474,9 @@ def main() -> None:
         cards = feishu_mod.build_cards(report_data)
         ok = feishu_mod.send_cards(cards)
         print("✓ 已发送" if ok else "✗ 发送失败")
+        if not ok and cfg.get("fund_watch"):
+            # A partial delivery must not advance the comparison baseline.
+            raise SystemExit(2)
     else:
         print("  提示：添加 --feishu 参数可将报告推送到飞书机器人")
 
