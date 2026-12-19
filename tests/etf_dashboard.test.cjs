@@ -246,3 +246,64 @@ test('component dates, duplicated securities, malformed and excessive weights fa
   for(const bad of ['demo.a,10','X,80','X,-1','X,NaN','X,0','<img>,20'])
     assert.throws(()=>checkComponents(components.replace('DEMO.B,10',bad)));
 });
+
+const G = require('../market_monitor/report/templates/etf_guardrails.js');
+function simulateBudget(options={},values={'003003':10000,'511010':55000,'510300':30000,'518880':5000}) {
+  const config={groups,shock,targets:policy.models};
+  const position=D.exposure(values,config,policy.models.E30_G5_D50);
+  return G.evaluate(position,config,'E30_G5_D50',{annual:3000,growth:0,years:2,limit:15000,...options});
+}
+
+test('CNY budget separates actual exposure from reference targets and respects the loss ceiling',()=>{
+  const r=simulateBudget();
+  close(r.current.loss,15750);
+  close(r.targets[0].loss,15750);
+  close(r.targets[1].loss,17500);
+  close(r.cap.share,.278);
+  close(r.cap.loss,14980);
+  close(r.cap.mix.domestic,.278*.3);
+  close(r.cap.mix.us,.278*.7);
+  close(r.cap.mix.bond,.572);
+  close(r.cap.mix.cash,.1);
+  close(Object.values(r.cap.mix).reduce((a,b)=>a+b),1);
+  assert.equal(r.needed,6000);
+  assert.equal(r.shortMonth,-1);
+  assert.equal(simulateBudget({limit:15750}).cap.share,.30);
+  assert.equal(simulateBudget({limit:15749.99}).cap.share,.299);
+  assert.equal(simulateBudget({limit:100000}).cap.share,.35);
+});
+
+test('zero equity boundary and infeasible cash or stress cases remain distinct',()=>{
+  assert.equal(simulateBudget({limit:5250}).cap.share,0);
+  assert.match(simulateBudget({limit:5249.99}).cap.reason,/权益为零/);
+  assert.match(simulateBudget({annual:48000}).cap.reason,/超过本金/);
+  const r=simulateBudget({annual:47500,limit:1000});
+  close(r.cap.mix.cash,.95);
+  close(r.cap.mix.bond,0);
+  assert.equal(r.cap.share,0);
+});
+
+test('reserve horizon compounds spending once a year and rounds cash up',()=>{
+  const r=simulateBudget({annual:4000,growth:5,years:3});
+  assert.deepEqual([r.due[12],r.due[24],r.due[36]],[4000,8200,12610]);
+  assert.equal(r.needed,12610);
+  assert.equal(r.shortMonth,29);
+  close(r.cap.mix.cash,.127);
+  assert.equal(simulateBudget({annual:4000,growth:5,years:2}).needed,8200);
+  assert.equal(simulateBudget({annual:5000}).shortMonth,25);
+  assert.equal(simulateBudget({annual:0}).shortMonth,-1);
+  assert.equal(G.spending(1000.01,0)[36],3000.03);
+});
+
+test('unknown holdings prevent a whole-account loss estimate and do not erase known cash',()=>{
+  const r=simulateBudget({annual:3000},{'003003':500,'999999':99500});
+  assert.equal(r.current.loss,null);
+  assert.equal(r.current.share,null);
+  assert.equal(r.shortMonth,3);
+  close(r.targets[0].loss,15750);
+});
+
+test('loss, growth, withdrawal and horizon input constraints',()=>{
+  for(const bad of [{annual:-1},{annual:Infinity},{growth:21},{growth:NaN},{limit:100001},
+                    {limit:-1},{limit:null},{years:4}]) assert.throws(()=>simulateBudget(bad));
+});

@@ -187,6 +187,7 @@ function render(reset=false) {
     span=0;
     for (const b of el('range').children) b.setAttribute('aria-pressed',Number(b.dataset.span)===0);
     el('firstReview').innerHTML=[1,2,3].map(n=>'<option>'+Dashboard.plusMonths(point.day.slice(0,7),n)+'</option>').join('');
+    guardrails.reset();
   }
   for (const opt of el('metric').options) opt.disabled=point.gain===null && opt.value!=='balance';
   const noNav=point.gain===null;
@@ -196,6 +197,7 @@ function render(reset=false) {
     '<div><small>现金可覆盖</small><b id="coverage"></b><small>按下方年预算估算</small></div>';
   drawHoldings(); drawBudget(); drawRisk(); drawCalendar();
   if (planner.active()) planner.update();
+  else if (guardrails.active()) guardrails.draw();
   else if (diagnosis.active()) diagnosis.draw();
   else drawChart();
 }
@@ -219,7 +221,10 @@ for (const button of el('range').children) {
 el('metric').onchange=drawChart;
 el('manual').oninput=el('annual').oninput=drawBudget;
 el('riskLimit').oninput=drawRisk;
-el('firstReview').onchange=drawCalendar;
+el('firstReview').onchange=()=>{
+  el('budgetReview').value=el('firstReview').value;
+  drawCalendar();
+};
 el('import').onclick=()=>{el('error').textContent='';el('dialog').showModal();};
 el('close').onclick=()=>el('dialog').close();
 el('reset').onclick=()=>{local=null;render(true);};
@@ -241,6 +246,7 @@ el('file').onchange=async e=>{
   } catch(error) {el('error').textContent=error.message;}
 };
 window.addEventListener('resize',()=>{if (!el('overview').hidden) drawChart();});
+const guardrails=createGuardrails();
 const diagnosis=createDiagnosis();
 const planner=createPlanner();
 render(true);

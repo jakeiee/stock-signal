@@ -1,0 +1,41 @@
+<section id="guardrails" hidden>
+  <div class="box details">
+    <div class="line"><h2>这笔资金能承受多少损失？</h2><button class="primary" id="saveBudget" disabled>保存季度复核表</button></div>
+    <div class="plan-fields">
+      <label>损失预算（元）<input id="lossCny" type="number" min="0" step="0.01" placeholder="请填写金额" autocomplete="off"></label>
+      <label>未来首年净提款（元）<input id="needCny" type="number" min="0" step="0.01" max="1000000000000" placeholder="无提款填 0" autocomplete="off"></label>
+      <label>每年支出增幅（%）<input id="needGrowth" type="number" min="0" step="0.1" max="20" value="0" autocomplete="off"></label>
+      <label>现金储备目标<select id="needYears"><option value="2">2 年</option><option value="3">3 年</option></select></label>
+      <label>首个复核月<select id="budgetReview"></select></label>
+    </div>
+    <p id="budgetIntro"></p>
+    <div id="guardNote" class="note" role="status"></div>
+  </div>
+  <div id="guardBody" hidden>
+    <div class="box details">
+      <h2>同一笔本金，不同的配置</h2>
+      <div id="guardStats" class="dxMetrics"></div>
+      <div id="guardTable" class="scroll"></div>
+      <p id="guardScenario" class="sub"></p>
+    </div>
+    <div class="grid half">
+      <div class="box">
+        <h2>预算内的权益比例</h2>
+        <div id="guardMix"></div>
+        <p id="guardRule" class="sub"></p>
+      </div>
+      <div class="box">
+        <h2>连续三年只用储备提款</h2>
+        <div class="scroll" id="guardCash"></div>
+        <div id="guardRunway" class="note"></div>
+        <p class="sub">现金含 003003 货币基金。假设无新增入金、无收益、不卖出其他资产，按月均摊提款，每满一年调整一次。缺口表示仍需筹措的金额。</p>
+      </div>
+    </div>
+    <div class="box details">
+      <div class="line"><h2>未来 12 个月的季度复核</h2><button id="guardDiagnosis">查看持仓诊断</button></div>
+      <div id="guardDates" class="scroll"></div>
+      <div class="note" id="guardDrift"></div>
+      <p class="sub">每次用最新快照重新核对损失预算、现金储备和单项偏离。达到复核线时先查原因，再比较过渡成本。此表不会执行交易或发送提醒。</p>
+    </div>
+  </div>
+</section>
