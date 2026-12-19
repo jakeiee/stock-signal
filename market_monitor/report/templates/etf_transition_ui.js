@@ -179,10 +179,8 @@ function createPlanner() {
       el(button).setAttribute('aria-pressed',section===selected);
     }
     el('heading').textContent=el(sections[selected]).textContent;
-    if (selected==='transition') {
-      el('planLimit').value=el('riskLimit').value;
-      update();
-    } else render();
+    if (selected==='transition') el('planLimit').value=el('riskLimit').value;
+    render();
   }
   for (const k of keys) el('strategy').add(new Option(names[k],k));
   el('planBtn').onclick=()=>view('transition');
