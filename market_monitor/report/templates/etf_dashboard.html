@@ -63,12 +63,18 @@ main{padding:28px 0 40px}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:.0
 #diagnosis p,#dxError{overflow-wrap:anywhere}
 @media(max-width:810px){.dxMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}.dxMetrics b{font-size:18px}
 #diagnosis .half{grid-template-columns:1fr}#view button{white-space:nowrap;padding:6px 4px}#diagnosis td:first-child{position:sticky;left:0;background:white;max-width:140px;white-space:normal;overflow-wrap:anywhere}}
+#guardrails .plan-fields{grid-template-columns:repeat(5,minmax(0,1fr))}
+#guardrails .plan-fields label{min-width:0}
+#guardrails .dxBar{grid-template-columns:1fr 1.6fr 66px}
+@media(max-width:880px){#guardrails .half{grid-template-columns:1fr}#guardrails .plan-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:710px){#guardrails td:first-child{position:sticky;left:0;background:white}#guardrails .plan-fields label{font-size:12px}}
+@media(max-width:340px){#view button{padding:5px 2px;font-size:12px}}
 </style>
 </head>
 <body>
 <header><div class="wrap">
 <div class="brand group"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="9" fill="#0b665e"/><path d="M7 21V15M14 21V10M21 21V6" stroke="#e5fff7" stroke-width="3.4" stroke-linecap="round"/></svg>stock-signal<span>ETF 资产驾驶舱</span></div>
-<nav id="view" class="switch" aria-label="账户视图"><button id="overviewBtn" aria-pressed="true">资产总览</button><button id="dxBtn" aria-pressed="false">持仓诊断</button><button id="planBtn" aria-pressed="false">过渡计划</button></nav>
+<nav id="view" class="switch" aria-label="账户视图"><button id="overviewBtn" aria-pressed="true">资产总览</button><button id="dxBtn" aria-pressed="false">持仓诊断</button><button id="guardBtn" aria-pressed="false">回撤预算</button><button id="planBtn" aria-pressed="false">过渡计划</button></nav>
 <div class="group"><button id="reset" hidden>清除持仓</button><button id="import" class="primary"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 13V2M5 7l5-5 5 5M3 12v5h14v-5"/></svg>导入持仓</button></div>
 </div></header>
 <main>
@@ -111,6 +117,7 @@ main{padding:28px 0 40px}h1,h2,h3,p{margin:0}h1{font-size:27px;letter-spacing:.0
 <details class="box details"><summary>逐项持仓与目标偏差</summary><div class="scroll"><table><thead><tr><th>资产</th><th>市值（元）</th><th>实际占比</th><th>目标占比</th><th>偏离（百分点）</th></tr></thead><tbody id="assets"></tbody></table></div></details>
 </div>
 __DIAGNOSIS__
+__GUARDRAILS__
 __PLAN__
 <footer>个人数据仅在本页计算。模拟数据按基金净值估算，未计场内溢价和实际成交限制。压力测试仅用于复核，未来亏损可能超过历史回撤和情景估计。调整预算和风险参数不会改动账本。</footer>
 </main>
@@ -127,8 +134,10 @@ __PLAN__
 __MATH__
 __ENGINE__
 __DIAGNOSIS_CORE__
+__GUARDRAILS_CORE__
 const DATA = __DATA__;
 __DIAGNOSIS_UI__
+__GUARDRAILS_UI__
 __PLANNER__
 __UI__
 </script>

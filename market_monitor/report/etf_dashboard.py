@@ -56,7 +56,10 @@ def export_dashboard(dest, spec, rows):
     data = json.dumps(dashboard_data(spec, rows), ensure_ascii=False, allow_nan=False,
                       separators=(",", ":")).replace("<", r"\u003c")
     html = (TEMPLATES / "etf_dashboard.html").read_text(encoding="utf-8")
-    for token, source in (("__DIAGNOSIS__", "etf_diagnosis.html"),
+    for token, source in (("__GUARDRAILS__", "etf_guardrails.html"),
+                          ("__GUARDRAILS_CORE__", "etf_guardrails.js"),
+                          ("__GUARDRAILS_UI__", "etf_guardrails_ui.js"),
+                          ("__DIAGNOSIS__", "etf_diagnosis.html"),
                           ("__DIAGNOSIS_CORE__", "etf_diagnosis.js"),
                           ("__DIAGNOSIS_UI__", "etf_diagnosis_ui.js"),
                           ("__PLAN__", "etf_transition.html"),
