@@ -19,6 +19,7 @@ MIGRATED_MODULES = {
     "data_access.market.dividend_total_return",
     "data_access.market.etf_crisis",
     "data_access.market.etf_v3",
+    "data_access.market.us_funds",
     "data_access.market.ohlcv",
     "data_access.market.sector_spot",
     "data_access.market.cross_asset",

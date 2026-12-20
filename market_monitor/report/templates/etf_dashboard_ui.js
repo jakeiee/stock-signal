@@ -197,6 +197,7 @@ function render(reset=false) {
     '<div><small>现金可覆盖</small><b id="coverage"></b><small>按下方年预算估算</small></div>';
   drawHoldings(); drawBudget(); drawRisk(); drawCalendar();
   if (planner.active()) planner.update();
+  else if (!el('holding').hidden) drawHolding();
   else if (guardrails.active()) guardrails.draw();
   else if (diagnosis.active()) diagnosis.draw();
   else drawChart();

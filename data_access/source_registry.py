@@ -236,6 +236,20 @@ SOURCES: Tuple[DataSource, ...] = (
         note="2013-12-19 发布，此前为回溯数据。不得替换为价格指数 H30269。",
     ),
     DataSource(
+        key="em_us_funds", name="天天基金人民币 QDII 申购与 ETF 单位净值", provider="东方财富",
+        category="market", status=SourceStatus.ACTIVE, metrics=("qdii_purchase", "us_etf_nav"),
+        priority=1, scope="基金申购状态表、单只基金详情和 513100、513500 披露净值",
+        module="data_access/market/us_funds.py", verified_at="2026-12-15",
+        note="表日期异常不更新，暂停申购时忽略限额。平台数据以公告和下单页复核为准。",
+    ),
+    DataSource(
+        key="yahoo_us_etf_close", name="上海跨境 ETF 人民币收盘", provider="Yahoo Finance",
+        category="market", status=SourceStatus.ACTIVE, metrics=("us_etf_close",),
+        priority=1, scope="513100.SS 和 513500.SS 的未复权日收盘",
+        module="data_access/market/us_funds.py", verified_at="2026-12-15",
+        note="排除当日与零成交，不跨日期计算价差。",
+    ),
+    DataSource(
         key="em_fund_wealth",
         name="东财基金净值涨幅与万份收益",
         provider="东方财富",

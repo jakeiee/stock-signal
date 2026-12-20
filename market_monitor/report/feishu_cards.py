@@ -308,6 +308,8 @@ def build_cards(report_data: dict) -> list:
     glb_block_text, glb_img_key = _glb_kpi_block(glb_dim)
     elements5.append({"tag": "div", "text": {"tag": "lark_md", "content": glb_block_text}})
     # 如果有图片，添加飞书卡片图片元素
+    if report_data.get("fund_watch"):
+        elements5.append({"tag": "div", "text": {"tag": "plain_text", "content": report_data["fund_watch"]}})
     if glb_img_key:
         elements5.append({"tag": "img", "img_key": glb_img_key})
 

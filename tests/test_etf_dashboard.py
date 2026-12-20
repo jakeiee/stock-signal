@@ -50,12 +50,12 @@ class DashboardTests(unittest.TestCase):
             page = (Path(dest) / "dashboard.html").read_text()
         for value in ("connect-src 'none'", "历史回放", "2027-03", "E30_G5_D50", "E35_G5_D50",
                       "过渡计划", "下载复核计划", "年度执行纪律", "持仓诊断", "保存诊断摘要",
-                      "回撤预算", "保存季度复核表"):
+                      "回撤预算", "保存季度复核表", "持有研究", "未收复前高"):
             self.assertIn(value, page)
         for value in ("__DATA__", "__MATH__", "__UI__", "__PLAN__", "__ENGINE__", "__PLANNER__",
                       "__DIAGNOSIS__", "__DIAGNOSIS_CORE__", "__DIAGNOSIS_UI__",
                       "__GUARDRAILS__", "__GUARDRAILS_CORE__", "__GUARDRAILS_UI__",
-                      "SECRET_NOTE", "localStorage",
+                      "__HOLDING__", "__HOLDING_UI__", "SECRET_NOTE", "localStorage",
                       "sessionStorage", "fetch(", "https://", "<script src"):
             self.assertNotIn(value, page)
 
