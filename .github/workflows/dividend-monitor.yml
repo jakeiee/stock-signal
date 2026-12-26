@@ -2,8 +2,8 @@ name: 红利指数监控
 
 on:
   schedule:
-    - cron: '35 2 * * 1-5'    # 工作日北京时间 10:35 (UTC 02:35) - 红利监控
-  workflow_dispatch:             # 支持手动触发
+    - cron: '35 2 * * 1-5'    # 工作日北京时间 10:35 (UTC 02:35) - 每日检查，触发信号或周五推送飞书
+  workflow_dispatch:             # 支持手动触发（立即推送）
 
 jobs:
   report:
@@ -12,8 +12,9 @@ jobs:
     environment: LARK_APP
 
     env:
+      TZ: Asia/Shanghai
       FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
-    
+
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -37,5 +38,20 @@ jobs:
           max_attempts: 3
           retry_wait_seconds: 60
           command: |
+            set -o pipefail
+            mkdir -p var
             test -n "$FEISHU_WEBHOOK" || { echo "FEISHU_WEBHOOK is not configured"; exit 1; }
-            python dividend_monitor/main.py --feishu
+            if [ "${{ github.event_name }}" = "schedule" ]; then
+              python dividend_monitor/main.py --feishu --notify-smart | tee var/dividend_monitor.txt
+            else
+              python dividend_monitor/main.py --feishu | tee var/dividend_monitor.txt
+            fi
+
+      - name: 写入运行摘要
+        if: always() && hashFiles('var/dividend_monitor.txt') != ''
+        run: |
+          {
+            echo '```text'
+            cat var/dividend_monitor.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

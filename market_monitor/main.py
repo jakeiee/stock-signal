@@ -83,6 +83,7 @@ def _parse_args() -> dict:
     cfg: dict = {
         "check":           False,
         "feishu":          False,
+        "detail_cards":    False,  # True 时发送旧版 5 张详细卡片，默认单张总览卡
         "macro":           False,  # 生成宏观交易分析报告（HTML）
         "new_accounts":    None,   # float|None
         "margin_override": None,   # dict|None
@@ -96,6 +97,8 @@ def _parse_args() -> dict:
             cfg["fund_watch"] = True
         elif args[i] == "--feishu":
             cfg["feishu"] = True
+        elif args[i] == "--detail-cards":
+            cfg["detail_cards"] = True
         elif args[i] == "--new-accounts" and i + 1 < len(args):
             try:
                 cfg["new_accounts"] = float(args[i + 1])
@@ -470,9 +473,14 @@ def main() -> None:
 
     # ── Step 7: 飞书推送 ──────────────────────────────────────────────────────
     if send_to_feishu:
-        print("→ 推送飞书(多卡片)...", end=" ", flush=True)
-        cards = feishu_mod.build_cards(report_data)
-        ok = feishu_mod.send_cards(cards)
+        if cfg.get("detail_cards"):
+            print("→ 推送飞书(多卡片)...", end=" ", flush=True)
+            cards = feishu_mod.build_cards(report_data)
+            ok = feishu_mod.send_cards(cards)
+        else:
+            print("→ 推送飞书(精简总览卡)...", end=" ", flush=True)
+            card = feishu_mod.build_summary_card(report_data)
+            ok = feishu_mod.send(card)
         print("✓ 已发送" if ok else "✗ 发送失败")
         if not ok and cfg.get("fund_watch"):
             # A partial delivery must not advance the comparison baseline.

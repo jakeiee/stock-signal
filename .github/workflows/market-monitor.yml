@@ -2,7 +2,7 @@ name: 市场监控日报
 
 on:
   schedule:
-    - cron: '40 2 * * 1-5'    # 工作日北京时间 10:40 (UTC 02:40) - 市场日报
+    - cron: '40 2 * * 1-5'    # 工作日北京时间 10:40 (UTC 02:40) - 市场日报（精简单卡）
   workflow_dispatch:             # 支持手动触发
 
 permissions:
@@ -13,6 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: LARK_APP
+
+    env:
+      TZ: Asia/Shanghai
 
     steps:
       - name: 检出代码
@@ -30,26 +33,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements/runtime.txt
 
-      - name: 恢复最近一次申购状态
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: var/us_funds/previous.json
-          key: us-funds-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: us-funds-v1-
-
-      - name: 检查纳指和标普场内外基金
-        run: |
-          python scripts/watch_us_funds.py
-          cat var/us_funds/report.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 保存基金申购明细
-        uses: actions/upload-artifact@v4
-        with:
-          name: us-funds-report
-          path: var/us_funds/report.md
-          retention-days: 30
-
       - name: 执行市场监控
         env:
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
@@ -57,15 +40,19 @@ jobs:
         with:
           timeout_minutes: 15
           max_attempts: 3
-          retry_on_exit_code: 1  # 发送失败退出 2，避免重发已成功的卡片
+          retry_on_exit_code: 1
           retry_wait_seconds: 60
           command: |
+            set -o pipefail
+            mkdir -p var
             test -n "$FEISHU_WEBHOOK" || { echo "FEISHU_WEBHOOK is not configured"; exit 1; }
-            python -m market_monitor --feishu --fund-watch
+            python -m market_monitor --feishu | tee var/market_monitor.txt
 
-      - name: 保存申购状态供下次比较
-        if: hashFiles('var/us_funds/previous.json') != ''
-        uses: actions/cache/save@v4
-        with:
-          path: var/us_funds/previous.json
-          key: us-funds-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: 写入运行摘要
+        if: always() && hashFiles('var/market_monitor.txt') != ''
+        run: |
+          {
+            echo '```text'
+            cat var/market_monitor.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

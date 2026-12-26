@@ -42,6 +42,7 @@ from market_monitor.report.feishu_cards import (
     build_cards,
     build_position_card,
     build_selector_card,
+    build_summary_card,
 )
 from market_monitor.report.feishu_portfolio import (
     _portfolio_etf_card_text,

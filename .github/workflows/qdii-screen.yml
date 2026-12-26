@@ -64,6 +64,9 @@ jobs:
             mkdir -p var
             if [ "${{ github.event.inputs.check_only }}" = "true" ]; then
               PYTHONPATH=. python scripts/qdii_screen.py --check --no-shadow | tee var/qdii_screen_output.txt
+            elif [ "${{ github.event_name }}" = "schedule" ]; then
+              test -n "$FEISHU_WEBHOOK" || { echo "FEISHU_WEBHOOK is not configured"; exit 1; }
+              PYTHONPATH=. python scripts/qdii_screen.py --notify-smart --require-feishu | tee var/qdii_screen_output.txt
             else
               test -n "$FEISHU_WEBHOOK" || { echo "FEISHU_WEBHOOK is not configured"; exit 1; }
               PYTHONPATH=. python scripts/qdii_screen.py --require-feishu | tee var/qdii_screen_output.txt

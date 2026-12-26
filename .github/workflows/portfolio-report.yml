@@ -1,9 +1,7 @@
 name: 持仓分析报告
 
 on:
-  schedule:
-    - cron: '30 2 * * 1-5'    # 工作日北京时间 10:30 (UTC 02:30) - 持仓分析
-  workflow_dispatch:             # 支持手动触发
+  workflow_dispatch:             # 仅手动触发，日常由 16:00 收盘全链路 portfolio-daily.yml 统一推送
 
 jobs:
   report:

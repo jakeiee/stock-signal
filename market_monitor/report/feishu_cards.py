@@ -151,11 +151,87 @@ def build_card(report_data: dict) -> dict:
     Returns:
         飞书消息 payload dict。
     """
-    # 使用多卡片版本
-    cards = build_cards(report_data)
-    if cards:
-        return cards[0]  # 返回第一张卡片（主卡片）
-    return {"msg_type": "text", "content": {"text": "报告生成失败"}}
+    return build_summary_card(report_data)
+
+
+def build_summary_card(report_data: dict) -> dict:
+    """
+    构建单张精简总览卡片（合并决策结论、风险提示与全球估值图，避免多卡刷屏）。
+    """
+    now = report_data.get("generated_at", "?")
+    cap_dim = report_data.get("capital", {})
+    fun_dim = report_data.get("fundamental", {})
+    pol_dim = report_data.get("policy", {})
+    glb_dim = report_data.get("global", {})
+    comp = report_data.get("composite", {})
+
+    cap_s = cap_dim.get("score", 0.0)
+    fun_s = fun_dim.get("score", 0.0)
+    pol_s = pol_dim.get("score", 0.0)
+    glb_s = glb_dim.get("score", 0.0)
+    comp_s = comp.get("score", 0.0)
+    comp_l = comp.get("label", "N/A")
+
+    cap_data_raw = cap_dim.get("data", {})
+    znz = cap_data_raw.get("znz_active_cap", {})
+    znz_signal = znz.get("last_clear_signal") if znz and znz.get("error") is None else None
+
+    pos_range, pos_reason = _score_to_position(comp_s, znz_signal, cap_s, fun_s, pol_s, glb_s)
+    risks = _collect_risks(report_data)
+    watchlist = _collect_watchlist(report_data)
+
+    cap_summ = _cap_summary(cap_dim)
+    fun_summ = _fun_summary(fun_dim)
+    pol_data = pol_dim.get("data", {})
+    monetary = pol_data.get("monetary", {})
+    if monetary and monetary.get("error") is None:
+        signal = monetary.get("signal", "🟡 货币中性")
+        bond = monetary.get("bond_10y")
+        mlf = monetary.get("mlf_1y")
+        if mlf and bond:
+            pol_summ = f"{signal} MLF {mlf}% 国债 {bond}%"
+        elif bond:
+            pol_summ = f"{signal} 国债 {bond}%"
+        else:
+            pol_summ = signal
+    else:
+        pol_summ = "政策数据待接入"
+    glb_summ = _glb_summary(glb_dim)
+
+    decision_lines = [
+        f"资金面(30%) {_score_icon(cap_s)} **{cap_s:+.2f}** {cap_summ}",
+        f"基本面(40%) {_score_icon(fun_s)} **{fun_s:+.2f}** {fun_summ}",
+        f"政策面(10%) {_score_icon(pol_s)} **{pol_s:+.2f}** {pol_summ}",
+        f"全球市场(20%) {_score_icon(glb_s)} **{glb_s:+.2f}** {glb_summ}",
+        f"**综合加权 {_score_icon(comp_s)} {comp_s:+.2f} · {comp_l}｜建议仓位：{pos_range}**",
+        f"*{pos_reason}*",
+    ]
+    elements = [
+        {"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(decision_lines)}}
+    ]
+
+    if risks:
+        risk_lines = ["**⚠️ 主要风险点**"] + [f"- {r}" for r in risks[:4]]
+        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(risk_lines)}})
+
+    if watchlist:
+        watch_lines = ["**📌 近期关注**"] + [f"- {w}" for w in watchlist[:3]]
+        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(watch_lines)}})
+
+    _, glb_img_key = _glb_kpi_block(glb_dim)
+    if glb_img_key:
+        elements.append({"tag": "img", "img_key": glb_img_key})
+
+    if report_data.get("fund_watch"):
+        elements.append({"tag": "div", "text": {"tag": "plain_text", "content": report_data["fund_watch"]}})
+
+    return {
+        "msg_type": "interactive",
+        "card": {
+            "header": {"title": {"tag": "plain_text", "content": f"📋 市场监控日报  {now}"}, "template": "indigo"},
+            "elements": elements,
+        },
+    }
 
 def build_cards(report_data: dict) -> list:
     """

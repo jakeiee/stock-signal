@@ -20,7 +20,7 @@ import sys
 import tomllib
 from datetime import date
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import pandas as pd
 import requests
@@ -291,6 +291,26 @@ def render_text(config: dict, onshore: pd.DataFrame, offshore: pd.DataFrame,
     return "\n".join(lines)
 
 
+def should_push_feishu(
+    result: dict,
+    corrected: bool,
+    today: date,
+    *,
+    smart: bool = False,
+) -> Tuple[bool, str]:
+    """智能推送判定：smart 模式下有达标立即推送，无达标仅周五汇总。"""
+    if not smart:
+        return True, "常规推送"
+    hit_count = len(result["offshore_hit"]) + (
+        len(result["onshore_hit"]) if corrected else 0
+    )
+    if hit_count > 0:
+        return True, f"命中 {hit_count} 只可买标的"
+    if today.weekday() == 4:
+        return True, "周五例行汇总"
+    return False, "无达标标的且非周五，跳过飞书推送（影子日志照常记录）"
+
+
 def push_feishu(text: str) -> bool:
     """推送到飞书自定义机器人。
 
@@ -343,6 +363,11 @@ def main() -> int:
         "--require-feishu",
         action="store_true",
         help="飞书推送失败或未配置 webhook 时返回非零退出码（供 CI 使用）",
+    )
+    parser.add_argument(
+        "--notify-smart",
+        action="store_true",
+        help="智能降噪推送：有达标立即推，无达标仅周五汇总（影子日志仍照常记录）",
     )
     args = parser.parse_args()
 
@@ -428,9 +453,15 @@ def main() -> int:
     print(text)
 
     if not args.check:
-        pushed = push_feishu(feishu_text)
-        if args.require_feishu and not pushed:
-            return 1
+        do_push, reason = should_push_feishu(
+            result, corrected, date.today(), smart=args.notify_smart
+        )
+        if not do_push:
+            print(f"跳过飞书推送：{reason}")
+        else:
+            pushed = push_feishu(feishu_text)
+            if args.require_feishu and not pushed:
+                return 1
     return 0
 
 

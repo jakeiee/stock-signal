@@ -14,8 +14,9 @@
 
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
+from typing import Optional, Tuple
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -85,8 +86,46 @@ def _fetch_market_turnover() -> dict:
     return result
 
 
+ACTIONABLE_KDJ_KEYWORDS = ("超卖", "超买", "金叉", "死叉")
+
+
+def should_push_feishu(
+    kdj_data: dict,
+    pos_result: Optional[dict],
+    today: date,
+    *,
+    smart: bool = False,
+) -> Tuple[bool, str]:
+    """智能推送判定：smart 模式下触发 KDJ/极端仓位信号立即推，否则仅周五周报。"""
+    if not smart:
+        return True, "常规推送"
+
+    triggers = []
+    for idx in INDEXES:
+        rows = kdj_data.get(idx["code"], [])
+        if not rows:
+            continue
+        sig = kdj.signal(rows[0], rows[1] if len(rows) > 1 else None)
+        if any(kw in sig for kw in ACTIONABLE_KDJ_KEYWORDS):
+            triggers.append(f"{idx['name']}({sig})")
+    if triggers:
+        return True, "触发KDJ信号: " + "、".join(triggers)
+
+    if pos_result is not None:
+        comp = pos_result.get("composite_score")
+        if comp is not None and abs(float(comp)) >= 1.0:
+            label = pos_result.get("position_label", "")
+            return True, f"触发极端仓位信号({label}, 综合分 {float(comp):+.2f})"
+
+    if today.weekday() == 4:
+        return True, "周五例行周报"
+
+    return False, "无触发信号且非周五，跳过飞书推送"
+
+
 def main() -> None:
     send_to_feishu = "--feishu" in sys.argv
+    notify_smart = "--notify-smart" in sys.argv
     if "--check" in sys.argv:
         if not INDEXES:
             raise RuntimeError("未配置红利指数")
@@ -313,44 +352,50 @@ def main() -> None:
 
     # ── Step 5: 飞书推送 ──────────────────────────────────────────────────────
     if send_to_feishu:
-        print("→ 推送飞书...", end=" ", flush=True)
-        try:
-            card = feishu.build_card(
-                val_results, kdj_data, risk_free_rate, rf_date, now,
-                pos_result=pos_result,
-                mkt_result=mkt_result,
-            )
-            ok = feishu.send(card)
-            print("✓ 已发送" if ok else "✗ 发送失败")
-            
-            # 记录飞书推送结果
-            if tracker:
-                if ok:
-                    tracker.log_learning(
-                        summary="股息指数报告飞书推送成功",
-                        details=f"股息指数报告已成功推送到飞书机器人，推送时间: {now}",
-                        category="best_practice",
-                        priority="low"
-                    )
-                else:
+        do_push, push_reason = should_push_feishu(
+            kdj_data, pos_result, date.today(), smart=notify_smart
+        )
+        if not do_push:
+            print(f"→ 跳过飞书推送：{push_reason}")
+        else:
+            print(f"→ 推送飞书（{push_reason}）...", end=" ", flush=True)
+            try:
+                card = feishu.build_card(
+                    val_results, kdj_data, risk_free_rate, rf_date, now,
+                    pos_result=pos_result,
+                    mkt_result=mkt_result,
+                )
+                ok = feishu.send(card)
+                print("✓ 已发送" if ok else "✗ 发送失败")
+                
+                # 记录飞书推送结果
+                if tracker:
+                    if ok:
+                        tracker.log_learning(
+                            summary="股息指数报告飞书推送成功",
+                            details=f"股息指数报告已成功推送到飞书机器人，推送时间: {now}",
+                            category="best_practice",
+                            priority="low"
+                        )
+                    else:
+                        tracker.log_error(
+                            error_summary="股息指数报告飞书推送失败",
+                            error_message="飞书API调用失败",
+                            context=f"推送时间: {now}",
+                            tool_name="feishu.send",
+                            priority="low",
+                            fix_suggestion="检查飞书机器人配置和网络连接"
+                        )
+            except Exception as e:
+                print(f"✗ 发送失败: {str(e)[:50]}")
+                if tracker:
                     tracker.log_error(
-                        error_summary="股息指数报告飞书推送失败",
-                        error_message="飞书API调用失败",
+                        error_summary="股息指数报告飞书推送异常",
+                        error_message=str(e),
                         context=f"推送时间: {now}",
                         tool_name="feishu.send",
-                        priority="low",
-                        fix_suggestion="检查飞书机器人配置和网络连接"
+                        priority="medium"
                     )
-        except Exception as e:
-            print(f"✗ 发送失败: {str(e)[:50]}")
-            if tracker:
-                tracker.log_error(
-                    error_summary="股息指数报告飞书推送异常",
-                    error_message=str(e),
-                    context=f"推送时间: {now}",
-                    tool_name="feishu.send",
-                    priority="medium"
-                )
     else:
         print("  提示：添加 --feishu 参数可将报告推送到飞书机器人")
     
