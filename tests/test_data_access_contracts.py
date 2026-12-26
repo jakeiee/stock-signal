@@ -29,6 +29,7 @@ MIGRATED_MODULES = {
     "data_access.market.miaoxiang",
     "data_access.market.paper_portfolio",
     "data_access.market.qdii_screen",
+    "data_access.market.settlement_series",
 }
 
 CACHE_RESULT_MODULES = {

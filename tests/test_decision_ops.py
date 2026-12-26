@@ -1,0 +1,908 @@
+"""decision_ops 与 settlement_series 全量单元测试。
+
+覆盖：
+  - Spec v1 7 类算子 + ALL/ANY 组合与语法拦截
+  - 严格 as_of 切片防未来函数、DATA_UNAVAILABLE / DATA_STALE（auto vs manual 新鲜度分层）
+  - 跨币种裸减拦截（CNY vs USD -> DATA_UNAVAILABLE）
+  - paper_portfolios 缺失或起点 <= 2026-12-12 优雅降级与正常 Alpha 计算
+  - Brier 分计算、双轨月度 KPI、N<20 小样本提示、Canary 抽样与季度核心 ETF 池 FNR 扫描
+  - 两级写权限防火墙（独占列 vs 空值协管列 vs 人类列硬拦截）与闭环锁定保护
+  - 字段级 diff 幂等、状态跃迁告警去重与 --dry-run 零副作用
+  - LarkCliAdapter 命令合规性（仅 +field-list/+record-list/+record-upsert，limit<=200，独立 tmpdir）
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Dict, List, Mapping, Optional
+from unittest.mock import patch
+
+import pandas as pd
+
+from data_access.market.settlement_series import (
+    PointObservation,
+    SettlementSeriesProvider,
+    WindowObservation,
+    slice_series_as_of,
+    slice_window_as_of,
+)
+from decision_ops.evaluator import (
+    compute_brier_score,
+    compute_monthly_kpi,
+    compute_paper_alpha,
+    evaluate_spec,
+    scan_quarterly_fnr,
+)
+from decision_ops.feishu_bitable import (
+    BitableError,
+    LarkCliAdapter,
+    OpenApiAdapter,
+    create_bitable_adapter,
+)
+from decision_ops.spec_schema import validate_spec_json
+from decision_ops.sync_service import (
+    DEFAULT_CONFIG_PATH,
+    DecisionSyncService,
+    SyncAuditLedger,
+    WriteFirewallViolation,
+    filter_writable_patch,
+    load_sync_config,
+)
+
+
+class FakeSeriesProvider:
+    """内存可控的行情/估值/利率/纸面组合序列供给器（纯离线确定性测试）。"""
+
+    def __init__(self, series_map: Dict[str, Dict[str, Any]], paper_frozen_at: str = "2026-12-12"):
+        self.series_map = series_map
+        self.paper_frozen_at = paper_frozen_at
+        self.paper_db_path = Path("/nonexistent/paper_portfolios.db")
+
+    def _entry(self, series_id: str) -> Optional[Dict[str, Any]]:
+        return self.series_map.get(series_id)
+
+    def get_point_as_of(
+        self,
+        series_id: str,
+        as_of: str,
+        adjust: str = "hfq",
+        max_staleness_days: Optional[int] = None,
+    ) -> PointObservation:
+        meta = self._entry(series_id)
+        if meta is None:
+            return PointObservation(
+                available=False,
+                status="DATA_UNAVAILABLE",
+                currency="UNKNOWN",
+                source="fake",
+                reason=f"DATA_UNAVAILABLE: missing {series_id}",
+            )
+        limit = max_staleness_days if max_staleness_days is not None else int(meta.get("max_staleness_days", 10))
+        return slice_series_as_of(
+            meta["df"],
+            as_of=as_of,
+            max_staleness_days=limit,
+            currency=meta.get("currency", "CNY"),
+            source=meta.get("source", f"fake:{series_id}"),
+            source_tier=meta.get("source_tier", "auto"),
+        )
+
+    def get_window_as_of(
+        self,
+        series_id: str,
+        start_date: str,
+        as_of: str,
+        adjust: str = "hfq",
+        max_staleness_days: Optional[int] = None,
+    ) -> WindowObservation:
+        if series_id.startswith("paper:") and start_date <= self.paper_frozen_at:
+            return WindowObservation(
+                available=False,
+                status="DATA_UNAVAILABLE",
+                currency="CNY",
+                source="paper_ledger",
+                reason=f"DATA_UNAVAILABLE: 起点 {start_date} 不晚于冻结日 {self.paper_frozen_at}",
+            )
+        meta = self._entry(series_id)
+        if meta is None:
+            return WindowObservation(
+                available=False,
+                status="DATA_UNAVAILABLE",
+                currency="UNKNOWN",
+                source="fake",
+                reason=f"DATA_UNAVAILABLE: missing {series_id}",
+            )
+        limit = max_staleness_days if max_staleness_days is not None else int(meta.get("max_staleness_days", 10))
+        return slice_window_as_of(
+            meta["df"],
+            start_date=start_date,
+            as_of=as_of,
+            max_staleness_days=limit,
+            currency=meta.get("currency", "CNY"),
+            source=meta.get("source", f"fake:{series_id}"),
+            source_tier=meta.get("source_tier", "auto"),
+        )
+
+
+class FakeBitableAdapter:
+    adapter_name = "fake-bitable"
+
+    def __init__(self, fields_by_table: Dict[str, List[Dict[str, Any]]], records_by_table: Dict[str, List[Dict[str, Any]]]):
+        self.fields_by_table = fields_by_table
+        self.records_by_table = records_by_table
+        self.writes: List[Dict[str, Any]] = []
+
+    def list_fields(self, base_token: str, table_id: str) -> List[Dict[str, Any]]:
+        return list(self.fields_by_table.get(table_id, []))
+
+    def list_records(self, base_token: str, table_id: str, *, view_id=None, limit=200) -> List[Dict[str, Any]]:
+        return [
+            {"record_id": r["record_id"], "fields": dict(r["fields"])}
+            for r in self.records_by_table.get(table_id, [])
+        ]
+
+    def upsert_record(self, base_token: str, table_id: str, fields: Mapping[str, Any], *, record_id=None) -> Dict[str, Any]:
+        self.writes.append({"table_id": table_id, "record_id": record_id, "fields": dict(fields)})
+        for r in self.records_by_table.get(table_id, []):
+            if r["record_id"] == record_id:
+                r["fields"].update(fields)
+                break
+        return {"ok": True, "updated": True}
+
+
+def _df(pairs: List[tuple]) -> pd.DataFrame:
+    return pd.DataFrame([{"date": pd.Timestamp(d), "value": float(v)} for d, v in pairs])
+
+
+class SpecSchemaTest(unittest.TestCase):
+    def test_valid_and_invalid_specs(self):
+        good = json.dumps(
+            {
+                "version": "1.0",
+                "logic": "ANY",
+                "rules": [
+                    {"metric": "drawdown", "symbol": "etf:510880", "mode": "from_entry", "op": "<=", "threshold": -0.15},
+                    {"metric": "dividend_yield", "series": "dy:csindex:000922:spread_cn10y", "op": "<", "threshold": 2.0},
+                ],
+            }
+        )
+        res = validate_spec_json(good)
+        self.assertTrue(res.valid)
+        self.assertEqual("VALID", res.status)
+        self.assertEqual(2, len(res.spec.rules))
+
+        self.assertEqual("EMPTY", validate_spec_json("   ").status)
+        bad_op = validate_spec_json(
+            {"version": "1.0", "logic": "ALL", "rules": [{"metric": "unknown", "op": ">", "threshold": 1}]}
+        )
+        self.assertEqual("SPEC_ERROR", bad_op.status)
+
+        bad_nan = validate_spec_json(
+            {"version": "1.0", "logic": "ALL", "rules": [{"metric": "price_level", "symbol": "etf:510880", "op": ">", "threshold": float("nan")}]}
+        )
+        self.assertEqual("SPEC_ERROR", bad_nan.status)
+
+        missing_bench = validate_spec_json(
+            {"version": "1.0", "logic": "ALL", "rules": [{"metric": "excess_return_pct", "symbol": "etf:510880", "op": ">", "threshold": 0.05}]}
+        )
+        self.assertEqual("SPEC_ERROR", missing_bench.status)
+
+
+class EvaluatorSevenOperatorsAndGuardsTest(unittest.TestCase):
+    def setUp(self):
+        self.provider = FakeSeriesProvider(
+            {
+                "etf:510880": {
+                    "df": _df([("2026-12-15", 1.00), ("2026-12-20", 1.15), ("2026-12-25", 0.90), ("2026-12-26", 0.92), ("2026-12-30", 1.40)]),
+                    "currency": "CNY",
+                },
+                "etf:510300": {
+                    "df": _df([("2026-12-15", 4.00), ("2026-12-25", 4.00), ("2026-12-26", 4.04)]),
+                    "currency": "CNY",
+                },
+                "etf:518880": {
+                    "df": _df([("2026-12-15", 6.00), ("2026-12-26", 6.60)]),
+                    "currency": "CNY",
+                },
+                "gold:comex": {
+                    "df": _df([("2026-12-15", 2600.0), ("2026-12-26", 2860.0)]),
+                    "currency": "USD",
+                },
+                "macro:US10Y": {
+                    "df": _df([("2026-12-15", 4.40), ("2026-12-25", 3.90)]),
+                    "currency": "PCT",
+                },
+                "dy:csindex:000922:spread_cn10y": {
+                    "df": _df([("2026-12-15", 3.20), ("2026-12-26", 1.85)]),
+                    "currency": "PCT",
+                },
+                "val:wind_a:pe_pct": {
+                    "df": _df([("2026-12-01", 28.5)]),
+                    "currency": "PCT",
+                    "source_tier": "manual",
+                    "max_staleness_days": 45,
+                },
+                "paper:mechanical_50_50": {
+                    "df": _df([("2026-12-15", 1.00), ("2026-12-26", 1.02)]),
+                    "currency": "CNY",
+                },
+            }
+        )
+
+    def test_all_seven_operators_and_strict_as_of_no_lookahead(self):
+        # 1. return_pct + 防未来函数（2026-12-30 的 1.40 在 as_of=2026-12-26 时绝对不可见）
+        s_ret = validate_spec_json(
+            {"version": "1.0", "logic": "ALL", "rules": [{"metric": "return_pct", "symbol": "etf:510880", "op": ">", "threshold": 0.0}]}
+        ).spec
+        out = evaluate_spec(s_ret, entry_date="2026-12-15", as_of="2026-12-26", provider=self.provider, mode="settle")
+        self.assertEqual("MISS", out.status)
+        self.assertAlmostEqual(-8.0, out.return_pct, places=2)
+
+        # 2. excess_return_pct（同币种 CNY）
+        s_ex = validate_spec_json(
+            {
+                "version": "1.0",
+                "logic": "ALL",
+                "rules": [
+                    {"metric": "excess_return_pct", "symbol": "etf:518880", "benchmark": "etf:510300", "op": ">", "threshold": 0.05}
+                ],
+            }
+        ).spec
+        out_ex = evaluate_spec(s_ex, entry_date="2026-12-15", as_of="2026-12-26", provider=self.provider, mode="settle")
+        self.assertEqual("HIT", out_ex.status)
+        self.assertAlmostEqual(9.0, out_ex.excess_pct, places=2)
+
+        # 3. drawdown (from_entry vs from_peak)
+        s_dd_peak = validate_spec_json(
+            {"version": "1.0", "logic": "ALL", "rules": [{"metric": "drawdown", "symbol": "etf:510880", "mode": "from_peak", "op": "<=", "threshold": -0.20}]}
+        ).spec
+        # peak=1.15, trough=0.90 -> -21.74% <= -20% -> TRIGGERED
+        out_dd = evaluate_spec(s_dd_peak, entry_date="2026-12-15", as_of="2026-12-26", provider=self.provider, mode="kill")
+        self.assertEqual("TRIGGERED", out_dd.status)
+
+        # 4. macro_rate + 5. dividend_yield + 6. valuation_pct(manual 45天不误报) + 7. price_level
+        s_multi = validate_spec_json(
+            {
+                "version": "1.0",
+                "logic": "ALL",
+                "rules": [
+                    {"metric": "macro_rate", "series": "US10Y", "op": "<=", "threshold": 4.0},
+                    {"metric": "dividend_yield", "series": "dy:csindex:000922:spread_cn10y", "op": "<", "threshold": 2.0},
+                    {"metric": "valuation_pct", "series": "wind_a_pe_pct", "op": "<", "threshold": 30.0},
+                    {"metric": "price_level", "symbol": "etf:518880", "op": ">=", "threshold": 6.5},
+                ],
+            }
+        ).spec
+        out_m = evaluate_spec(s_multi, entry_date="2026-12-15", as_of="2026-12-26", provider=self.provider, mode="settle")
+        self.assertEqual("HIT", out_m.status)
+
+    def test_cross_currency_naked_subtraction_forbidden(self):
+        s_cross = validate_spec_json(
+            {
+                "version": "1.0",
+                "logic": "ALL",
+                "rules": [
+                    {"metric": "excess_return_pct", "symbol": "etf:518880", "benchmark": "gold:comex", "op": ">", "threshold": 0.0}
+                ],
+            }
+        ).spec
+        out = evaluate_spec(s_cross, entry_date="2026-12-15", as_of="2026-12-26", provider=self.provider, mode="settle")
+        self.assertEqual("DATA_UNAVAILABLE", out.status)
+        self.assertIn("跨币种", out.reason)
+
+    def test_stale_auto_source_fails_closed(self):
+        # auto 序列超过 5 天即 DATA_STALE -> DATA_UNAVAILABLE
+        s_price = validate_spec_json(
+            {"version": "1.0", "logic": "ALL", "rules": [{"metric": "price_level", "symbol": "etf:518880", "op": ">", "threshold": 5.0}]}
+        ).spec
+        out = evaluate_spec(s_price, entry_date="2026-12-15", as_of="2027-01-10", provider=self.provider, mode="settle")
+        self.assertEqual("DATA_UNAVAILABLE", out.status)
+        self.assertIn("过期", out.reason)
+
+    def test_paper_portfolio_alpha_and_graceful_degradation(self):
+        # 1. 起点晚于冻结日且有净值 -> 正常算 Alpha
+        alpha, note = compute_paper_alpha(
+            10.0, "mechanical_50_50", entry_date="2026-12-15", as_of="2026-12-26", provider=self.provider
+        )
+        self.assertAlmostEqual(8.0, alpha, places=2)
+        self.assertIn("OK", note)
+
+        # 2. 起点 <= 2026-12-12 -> 优雅降级 DATA_UNAVAILABLE，不抛异常
+        alpha_pre, note_pre = compute_paper_alpha(
+            10.0, "mechanical_50_50", entry_date="2026-12-10", as_of="2026-12-26", provider=self.provider
+        )
+        self.assertIsNone(alpha_pre)
+        self.assertIn("DATA_UNAVAILABLE", note_pre)
+
+        # 3. 真实 SettlementSeriesProvider 面对缺失 DB 时优雅降级
+        with tempfile.TemporaryDirectory() as tmp:
+            real_provider = SettlementSeriesProvider(
+                cache_dir=Path(tmp) / "cache",
+                paper_db_path=Path(tmp) / "missing.db",
+            )
+            a_miss, n_miss = compute_paper_alpha(
+                5.0, "research_20", entry_date="2026-12-15", as_of="2026-12-26", provider=real_provider
+            )
+            self.assertIsNone(a_miss)
+            self.assertIn("DATA_UNAVAILABLE", n_miss)
+
+    def test_brier_score_computation(self):
+        self.assertAlmostEqual(0.09, compute_brier_score("70%", "HIT(1)"), places=4)
+        self.assertAlmostEqual(0.64, compute_brier_score("80%", "MISS(0)"), places=4)
+        self.assertIsNone(compute_brier_score("70%", "DATA_UNAVAILABLE"))
+        self.assertIsNone(compute_brier_score("", "HIT(1)"))
+
+
+class FirewallIdempotencyAndSyncServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.config = load_sync_config(DEFAULT_CONFIG_PATH)
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmpdir.name)
+        self.ledger = SyncAuditLedger(self.tmp_path / "decision_sync.db")
+
+        self.provider = FakeSeriesProvider(
+            {
+                "etf:510880": {
+                    "df": _df([("2026-12-15", 1.00), ("2026-12-20", 0.80), ("2026-12-26", 0.82)]),
+                    "currency": "CNY",
+                },
+                "etf:510300": {
+                    "df": _df([("2026-12-15", 4.00), ("2026-12-26", 4.20)]),
+                    "currency": "CNY",
+                },
+                "etf:518880": {
+                    "df": _df([("2026-09-25", 5.00), ("2026-12-26", 6.25)]),
+                    "currency": "CNY",
+                },
+                "etf:513500": {
+                    "df": _df([("2026-09-25", 1.50), ("2026-12-26", 1.65)]),
+                    "currency": "CNY",
+                },
+                "paper:research_20": {
+                    "df": _df([("2026-12-15", 1.00), ("2026-12-26", 1.01)]),
+                    "currency": "CNY",
+                },
+            }
+        )
+
+        # 构造表字段定义供 --check 校验
+        fields_by_table = {}
+        for tkey, tmeta in self.config["tables"].items():
+            tid = tmeta["table_id"]
+            if tid.startswith("TBD"):
+                continue
+            fields_by_table[tid] = [
+                {"field_id": v.get("field_id") or f"fld_{k}", "field_name": v["name"], "type": "text"}
+                for k, v in self.config["field_map"][tkey].items()
+            ]
+        self.fields_by_table = fields_by_table
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_two_tier_write_firewall_blocks_human_and_nonempty_canary(self):
+        existing = {
+            "人类三行原件": "我的原始逻辑",
+            "Canary抽检状态": "已抽检-无误",
+            "失效监控状态": "WATCHING",
+        }
+        # 1. 企图写人类列 -> 必须硬抛出 WriteFirewallViolation
+        with self.assertRaises(WriteFirewallViolation):
+            filter_writable_patch({"human_3line_thesis": "篡改"}, existing, self.config, strict=True)
+
+        # 2. 企图写 AI Spec 列 -> 必须硬抛出 WriteFirewallViolation
+        with self.assertRaises(WriteFirewallViolation):
+            filter_writable_patch({"kill_spec_json": "{}"}, existing, self.config, strict=True)
+
+        # 3. 协管列 Canary 非空时拒绝覆写，独占列允许更新
+        patch, notes = filter_writable_patch(
+            {"canary_audit_status": "本月待盲抽", "auto_kill_status": "TRIGGERED"},
+            existing,
+            self.config,
+            strict=True,
+        )
+        self.assertEqual({"失效监控状态": "TRIGGERED"}, patch)
+        self.assertTrue(any("保护非空协管列" in n for n in notes))
+
+        # 4. 协管列 Canary 为空时允许写一次
+        patch2, _ = filter_writable_patch(
+            {"canary_audit_status": "本月待盲抽"},
+            {"Canary抽检状态": ""},
+            self.config,
+            strict=True,
+        )
+        self.assertEqual({"Canary抽检状态": "本月待盲抽"}, patch2)
+
+    def test_daily_monitor_idempotent_dedup_dry_run_and_lock(self):
+        kill_spec = json.dumps(
+            {"version": "1.0", "logic": "ANY", "rules": [{"metric": "drawdown", "symbol": "etf:510880", "mode": "from_entry", "op": "<=", "threshold": -0.15}]}
+        )
+        records = [
+            {
+                "record_id": "rec_active",
+                "fields": {
+                    "预测命题": "红利ETF持仓",
+                    "风险档位": "R2实盘决策",
+                    "观察起点": "2026-12-15",
+                    "复盘日期": "2027-03-15",
+                    "失效监控Spec": kill_spec,
+                    "纪律执行状态": "未触发失效",
+                },
+            },
+            {
+                "record_id": "rec_locked",
+                "fields": {
+                    "预测命题": "已闭环旧单",
+                    "风险档位": "R2实盘决策",
+                    "观察起点": "2026-12-15",
+                    "复盘日期": "2027-03-15",
+                    "失效监控Spec": kill_spec,
+                    "纪律执行状态": "闭环锁定",
+                },
+            },
+        ]
+        bitable = FakeBitableAdapter(self.fields_by_table, {self.config["tables"]["decisions"]["table_id"]: records})
+        svc = DecisionSyncService(
+            config=self.config,
+            bitable=bitable,
+            series_provider=self.provider,
+            audit_ledger=self.ledger,
+            outputs_dir=self.tmp_path / "outputs",
+            webhook_url="https://example.invalid/webhook",
+        )
+
+        # 1. --dry-run 严格零写飞书、零发告警、零落盘状态机
+        with patch("decision_ops.sync_service.send_webhook_card", wraps=lambda card, **kw: {"sent": False, "dry_run": kw.get("dry_run")}) as mock_send:
+            res_dry = svc.run_daily_monitor(as_of="2026-12-26", dry_run=True)
+            self.assertEqual(0, len(bitable.writes))
+            self.assertEqual(1, res_dry["skipped_locked"])
+            self.assertEqual(1, res_dry["newly_triggered_count"])
+            self.assertEqual(0, res_dry["alerts_sent"])
+            self.assertIsNone(self.ledger.get_record_state("rec_active"))
+            mock_send.assert_called_once()
+
+        # 2. 首次正式跑：写入 1 条 + 状态跃迁触发 1 次告警 + 跳过闭环锁定记录
+        with patch("decision_ops.sync_service.send_webhook_card", return_value={"sent": True}) as mock_send:
+            res1 = svc.run_daily_monitor(as_of="2026-12-26", dry_run=False)
+            self.assertEqual(1, len(bitable.writes))
+            self.assertEqual("rec_active", bitable.writes[0]["record_id"])
+            self.assertEqual("TRIGGERED", bitable.writes[0]["fields"]["失效监控状态"])
+            self.assertEqual(1, res1["alerts_sent"])
+            mock_send.assert_called_once()
+
+        # 3. 再次以相同数据重跑：幂等 0 写入、0 重复告警！
+        with patch("decision_ops.sync_service.send_webhook_card", return_value={"sent": True}) as mock_send:
+            res2 = svc.run_daily_monitor(as_of="2026-12-26", dry_run=False)
+            self.assertEqual(1, len(bitable.writes))  # 仍为之前的 1 次
+            self.assertEqual(0, res2["records_updated"])
+            self.assertEqual(0, res2["newly_triggered_count"])
+            self.assertEqual(0, res2["alerts_sent"])
+            mock_send.assert_not_called()
+
+    def test_settle_brier_alpha_and_monthly_kpi_with_canary_and_fnr(self):
+        eval_spec = json.dumps(
+            {
+                "version": "1.0",
+                "logic": "ALL",
+                "rules": [
+                    {"metric": "return_pct", "symbol": "etf:510300", "op": ">", "threshold": 0.02}
+                ],
+            }
+        )
+        records = [
+            {
+                "record_id": "rec_r2",
+                "fields": {
+                    "预测命题": "沪深300反弹",
+                    "风险档位": "R2实盘决策",
+                    "人类三行原件": "1.买300 2.1年/10% 3.跌10%认错",
+                    "失效条件": "跌10%",
+                    "事前把握度": "70%",
+                    "观察起点": "2026-12-15",
+                    "复盘日期": "2026-12-26",
+                    "对照纸面组合档位": "research_20",
+                    "判定规则Spec": eval_spec,
+                    "抽检与异议": "已抽检-修正或反驳AI",
+                    "纪律执行状态": "已按约执行",
+                    "推理质量": "有充分支持",
+                },
+            }
+        ]
+        bitable = FakeBitableAdapter(self.fields_by_table, {self.config["tables"]["decisions"]["table_id"]: records})
+        holdings_file = self.tmp_path / "holdings.json"
+        holdings_file.write_text(json.dumps({"holdings": [{"code": "513500", "name": "标普500ETF"}]}), encoding="utf-8")
+
+        svc = DecisionSyncService(
+            config=self.config,
+            bitable=bitable,
+            series_provider=self.provider,
+            audit_ledger=self.ledger,
+            holdings_path=holdings_file,
+            outputs_dir=self.tmp_path / "outputs",
+        )
+
+        # 1. 到期自动结算（R2 扣 30bps：5.00% - 0.30% = 4.70%；paper ret=1.00% -> Alpha=+3.70%；Brier=(0.7-1)^2=0.09）
+        with patch("decision_ops.sync_service.send_webhook_card", return_value={"sent": True}):
+            res = svc.run_settle(as_of="2026-12-27", dry_run=False)
+        self.assertEqual(1, res["newly_settled_count"])
+        written = bitable.writes[0]["fields"]
+        self.assertEqual("HIT(1)", written["客观结算结果"])
+        self.assertAlmostEqual(4.7, written["含息实际收益(%)"], places=2)
+        self.assertAlmostEqual(3.7, written["相对纸面组合Alpha(%)"], places=2)
+        self.assertAlmostEqual(0.09, written["单条Brier分"], places=4)
+        self.assertRegex(written["自动结算时间"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+
+        # 2. 月度 KPI 聚合 + Canary 空值写入 + 季度 FNR 扫描（自动过滤 holdings 里的 513500，保留 518880）
+        with patch("decision_ops.sync_service.send_webhook_card", return_value={"sent": True}):
+            kpi = svc.run_kpi_rollup(as_of="2026-12-31", dry_run=False, include_fnr=True)
+        self.assertEqual("rec_r2", kpi["canary_target"]["record_id"])
+        self.assertEqual("本月待盲抽", records[0]["fields"]["Canary抽检状态"])
+        self.assertTrue(kpi["kpi_summary"]["R2"]["small_sample_notice"])
+        self.assertEqual(1, len(kpi["fnr_candidates"]))
+        self.assertEqual("518880", kpi["fnr_candidates"][0]["code"])
+        self.assertTrue((self.tmp_path / "outputs" / "kpi_scorecard_2026-12.md").is_file())
+
+    def test_check_health_detects_missing_column(self):
+        broken_fields = {
+            self.config["tables"]["articles"]["table_id"]: self.fields_by_table[self.config["tables"]["articles"]["table_id"]],
+            self.config["tables"]["rules"]["table_id"]: self.fields_by_table[self.config["tables"]["rules"]["table_id"]],
+            self.config["tables"]["decisions"]["table_id"]: [
+                f for f in self.fields_by_table[self.config["tables"]["decisions"]["table_id"]]
+                if f["field_name"] != "客观结算结果"
+            ],
+        }
+        bitable = FakeBitableAdapter(broken_fields, {})
+        svc = DecisionSyncService(
+            config=self.config,
+            bitable=bitable,
+            series_provider=self.provider,
+            audit_ledger=self.ledger,
+        )
+        health = svc.check_health()
+        self.assertFalse(health["ok"])
+        self.assertTrue(any("客观结算结果" in err for err in health["errors"]))
+
+        # 验证 field_id 漂移检测
+        drifted_fields = {
+            **self.fields_by_table,
+            self.config["tables"]["decisions"]["table_id"]: [
+                ({**f, "field_id": "fld_WRONG"} if f["field_name"] == "客观结算结果" else f)
+                for f in self.fields_by_table[self.config["tables"]["decisions"]["table_id"]]
+            ],
+        }
+        svc_drift = DecisionSyncService(
+            config=self.config,
+            bitable=FakeBitableAdapter(drifted_fields, {}),
+            series_provider=self.provider,
+            audit_ledger=self.ledger,
+        )
+        drift_health = svc_drift.check_health()
+        self.assertFalse(drift_health["ok"])
+        self.assertTrue(any("field_id 漂移" in err for err in drift_health["errors"]))
+
+
+class LarkCliAdapterComplianceTest(unittest.TestCase):
+    def test_only_uses_allowed_base_shortcuts_and_isolated_tmpdir(self):
+        captured: List[Dict[str, Any]] = []
+
+        def fake_run(cmd, cwd=None, capture_output=True, text=True, timeout=120, env=None):
+            captured.append({"cmd": list(cmd), "cwd": cwd})
+            if "+field-list" in cmd:
+                out = json.dumps({"ok": True, "data": {"fields": [{"field_id": "fld1", "field_name": "预测命题"}], "has_more": False}})
+            elif "+record-list" in cmd:
+                out = json.dumps({"ok": True, "data": {"records": [{"record_id": "rec1", "fields": {"预测命题": "demo"}}], "has_more": False}})
+            else:
+                out = json.dumps({"ok": True, "updated": True})
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+        with tempfile.TemporaryDirectory() as fake_bin_dir:
+            fake_cli = Path(fake_bin_dir) / "lark-cli"
+            fake_cli.write_text("#!/bin/sh\n", encoding="utf-8")
+            adapter = LarkCliAdapter(lark_cli_bin=str(fake_cli), runner=fake_run)
+
+            fields = adapter.list_fields("app_x", "tbl_y")
+            records = adapter.list_records("app_x", "tbl_y", limit=500)  # 应被钳制为 200
+            adapter.upsert_record("app_x", "tbl_y", {"失效监控状态": "WATCHING"}, record_id="rec1")
+
+        self.assertEqual(1, len(fields))
+        self.assertEqual(1, len(records))
+        self.assertEqual(3, len(captured))
+        for call in captured:
+            cmd = call["cmd"]
+            self.assertIn("base", cmd)
+            self.assertIn("--as", cmd)
+            self.assertIn("user", cmd)
+            self.assertNotIn("/open-apis/bitable/v1/", " ".join(cmd))
+            # 确认每次都在独立临时目录运行，不在仓库根目录
+            self.assertNotEqual(str(Path.cwd()), str(call["cwd"]))
+        # 验证 limit 被严格钳制在 <= 200
+        rec_cmd = captured[1]["cmd"]
+        lim_idx = rec_cmd.index("--limit")
+        self.assertEqual("200", rec_cmd[lim_idx + 1])
+
+    def test_lark_cli_reads_real_record_file_ndjson_manifest(self):
+        """回归测试：真实 lark-cli +record-list stdout 使用 record_file 指向扁平 NDJSON。"""
+        ndjson_paths: List[Path] = []
+
+        def fake_run(cmd, cwd=None, capture_output=True, text=True, timeout=120, env=None):
+            assert cwd is not None
+            ndjson_path = Path(cwd) / "tblsD5rTddnyuojJ_export.ndjson"
+            rows = [
+                {
+                    "record_id": "reczz28nNdbUotIK",
+                    "预测命题": "10Y美债收益率一年内跌破4%",
+                    "观察起点": "2024-08-20T12:00:00.000+08:00",
+                    "复盘日期": "2025-08-20T12:00:00.000+08:00",
+                    "预测结果": ["不符合"],
+                    "推理质量": ["推理有误"],
+                    "Spec校验状态": ["EMPTY"],
+                    "Canary抽检状态": [],
+                },
+                {
+                    "record_id": "reczz28nNdbUlbvr",
+                    "预测命题": "红利低波相对宽基超额",
+                    "观察起点": "2026-12-15T00:00:00.000+08:00",
+                    "风险档位": ["R2实盘决策"],
+                    "事前把握度": ["70%"],
+                    "推理质量": ["有充分支持"],
+                    "客观结算结果": ["HIT(1)"],
+                    "自动结算时间": "2026-12-27T18:00:00.000+08:00",
+                    "Canary抽检状态": [],
+                },
+            ]
+            ndjson_path.write_text(
+                "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                encoding="utf-8",
+            )
+            ndjson_paths.append(ndjson_path)
+            manifest = {
+                "records_count": 2,
+                "has_more": False,
+                "record_file": str(ndjson_path),
+                "manifest_file": str(Path(cwd) / "manifest.json"),
+            }
+            return SimpleNamespace(returncode=0, stdout=json.dumps(manifest), stderr="")
+
+        with tempfile.TemporaryDirectory() as fake_bin_dir:
+            fake_cli = Path(fake_bin_dir) / "lark-cli"
+            fake_cli.write_text("#!/bin/sh\n", encoding="utf-8")
+            adapter = LarkCliAdapter(lark_cli_bin=str(fake_cli), runner=fake_run)
+            records = adapter.list_records("FI9kbXZO2aGXnOs3b0ccdkfYnmg", "tblsD5rTddnyuojJ")
+
+        self.assertEqual(2, len(records))
+        self.assertEqual("reczz28nNdbUotIK", records[0]["record_id"])
+        self.assertEqual(["不符合"], records[0]["fields"]["预测结果"])
+        # 确认临时 NDJSON 随 TemporaryDirectory 自动销毁，零残留
+        self.assertFalse(ndjson_paths[0].exists())
+
+        # 验证数组型单选与 ISO-8601 datetime 在写防火墙中完全幂等（0 写入）
+        config = load_sync_config(DEFAULT_CONFIG_PATH)
+        patch_empty, _ = filter_writable_patch(
+            {"auto_spec_status": "EMPTY"},
+            records[0]["fields"],
+            config,
+            strict=True,
+        )
+        self.assertEqual({}, patch_empty)
+
+        patch_dt, _ = filter_writable_patch(
+            {"auto_settled_at": "2026-12-27 18:00:00"},
+            records[1]["fields"],
+            config,
+            strict=True,
+        )
+        self.assertEqual({}, patch_dt)
+
+        # 验证数组型单选字段在月度 KPI 与 Canary 抽样中同样正确解析
+        fnames = {k: v["name"] for k, v in config["field_map"]["decisions"].items()}
+        kpi, _ = compute_monthly_kpi(records, month_key="2026-12", field_names=fnames)
+        self.assertEqual(1, kpi["R2"]["total_count"])
+        self.assertEqual(1, kpi["R2"]["settled_count"])
+        self.assertEqual(1, kpi["R2"]["quadrants"]["Q1"])
+
+
+class OpenApiAdapterAndWorkflowTest(unittest.TestCase):
+    def test_openapi_auth_pagination_datetime_ms_and_roundtrip_idempotency(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        calls: List[Dict[str, Any]] = []
+        expected_ms = int(datetime(2026, 12, 27, 18, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
+
+        def fake_request(method, url, headers=None, params=None, json=None, timeout=30):
+            calls.append({"method": method, "url": url, "params": params, "json": json})
+
+            class _Resp:
+                def __init__(self, status_code: int, payload: Dict[str, Any]):
+                    self.status_code = status_code
+                    self._payload = payload
+                    self.text = str(payload)
+
+                def json(self):
+                    return self._payload
+
+            if url.endswith("/tenant_access_token/internal"):
+                return _Resp(200, {"code": 0, "tenant_access_token": "t-demo-token"})
+            if "/fields" in url:
+                if (params or {}).get("page_token") == "fp2":
+                    return _Resp(
+                        200,
+                        {
+                            "code": 0,
+                            "data": {
+                                "items": [
+                                    {"field_id": "fldRShHoIT", "field_name": "自动结算时间", "type": 5, "ui_type": "DateTime"},
+                                ],
+                                "has_more": False,
+                            },
+                        },
+                    )
+                return _Resp(
+                    200,
+                    {
+                        "code": 0,
+                        "data": {
+                            "items": [
+                                {"field_id": "fldskaTh8f", "field_name": "客观结算结果", "type": 3, "ui_type": "SingleSelect"},
+                            ],
+                            "has_more": True,
+                            "page_token": "fp2",
+                        },
+                    },
+                )
+            if "/records" in url and method == "GET":
+                if (params or {}).get("page_token") == "rp2":
+                    return _Resp(
+                        200,
+                        {
+                            "code": 0,
+                            "data": {
+                                "items": [{"record_id": "rec2", "fields": {"客观结算结果": "MISS(0)"}}],
+                                "has_more": False,
+                            },
+                        },
+                    )
+                return _Resp(
+                    200,
+                    {
+                        "code": 0,
+                        "data": {
+                            "items": [{"record_id": "rec1", "fields": {"客观结算结果": "HIT(1)", "自动结算时间": expected_ms}}],
+                            "has_more": True,
+                            "page_token": "rp2",
+                        },
+                    },
+                )
+            if "/records/rec1" in url and method == "PUT":
+                return _Resp(200, {"code": 0, "data": {"record": {"record_id": "rec1"}}})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        adapter = OpenApiAdapter(app_id="cli_demo", app_secret="sec_demo")
+        with patch("decision_ops.feishu_bitable.requests.request", side_effect=fake_request):
+            fields = adapter.list_fields("app_x", "tbl_y")
+            records = adapter.list_records("app_x", "tbl_y", limit=800)  # 钳制到 500
+            adapter.upsert_record(
+                "app_x",
+                "tbl_y",
+                {"客观结算结果": "HIT(1)", "自动结算时间": "2026-12-27 18:00:00"},
+                record_id="rec1",
+            )
+
+        self.assertEqual(2, len(fields))
+        self.assertEqual(2, len(records))
+        # 验证 list_records page_size <= 500
+        rec_get_calls = [c for c in calls if c["method"] == "GET" and "/records" in c["url"]]
+        self.assertEqual(500, rec_get_calls[0]["params"]["page_size"])
+
+        # 验证 PUT 写入时自动结算时间已被转为 Asia/Shanghai Unix 毫秒整型（防 1254064）
+        put_calls = [c for c in calls if c["method"] == "PUT"]
+        self.assertEqual(1, len(put_calls))
+        sent_fields = put_calls[0]["json"]["fields"]
+        self.assertIsInstance(sent_fields["自动结算时间"], int)
+        self.assertEqual(expected_ms, sent_fields["自动结算时间"])
+        self.assertEqual("HIT(1)", sent_fields["客观结算结果"])
+
+        # 验证 OpenAPI 读回的毫秒时间戳与单选字符串经写防火墙比对后严格幂等（0 写入）
+        config = load_sync_config(DEFAULT_CONFIG_PATH)
+        patch_out, _ = filter_writable_patch(
+            {"auto_actual_outcome": "HIT(1)", "auto_settled_at": "2026-12-27 18:00:00"},
+            records[0]["fields"],
+            config,
+            strict=True,
+        )
+        self.assertEqual({}, patch_out)
+
+    def test_openapi_permission_error_gives_actionable_hint(self):
+        class _Resp:
+            def __init__(self, status_code: int, payload: Dict[str, Any]):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = str(payload)
+
+            def json(self):
+                return self._payload
+
+        def fake_req(method, url, **kwargs):
+            if url.endswith("/tenant_access_token/internal"):
+                return _Resp(200, {"code": 0, "tenant_access_token": "t-ok"})
+            return _Resp(403, {"code": 91403, "msg": "Forbidden"})
+
+        adapter = OpenApiAdapter(app_id="cli_demo", app_secret="sec_demo")
+        with patch("decision_ops.feishu_bitable.requests.request", side_effect=fake_req):
+            with self.assertRaises(BitableError) as ctx:
+                adapter.list_fields("app_x", "tbl_y")
+        self.assertIn("bitable:app", str(ctx.exception))
+        self.assertIn("协作者", str(ctx.exception))
+
+        # 同时验证 99991672（缺 API 权限 scope）
+        def fake_req_scope(method, url, **kwargs):
+            if url.endswith("/tenant_access_token/internal"):
+                return _Resp(200, {"code": 0, "tenant_access_token": "t-ok"})
+            return _Resp(400, {"code": 99991672, "msg": "Access denied. One of the following scopes is required"})
+
+        adapter2 = OpenApiAdapter(app_id="cli_demo", app_secret="sec_demo")
+        with patch("decision_ops.feishu_bitable.requests.request", side_effect=fake_req_scope):
+            with self.assertRaises(BitableError) as ctx2:
+                adapter2.list_records("app_x", "tbl_y")
+        self.assertIn("bitable:app", str(ctx2.exception))
+        self.assertIn("99991672", str(ctx2.exception))
+
+    def test_create_bitable_adapter_auto_and_override(self):
+        with patch.dict("os.environ", {"FEISHU_APP_ID": "cli_x", "FEISHU_APP_SECRET": "sec_y"}, clear=False):
+            self.assertEqual("openapi", create_bitable_adapter("auto").adapter_name)
+            self.assertEqual("lark-cli", create_bitable_adapter("lark-cli").adapter_name)
+        with patch.dict("os.environ", {"FEISHU_APP_ID": "", "FEISHU_APP_SECRET": ""}, clear=False):
+            self.assertEqual("lark-cli", create_bitable_adapter("auto").adapter_name)
+
+    def test_github_workflow_decision_sync_yaml_and_crons(self):
+        wf_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "decision-sync.yml"
+        self.assertTrue(wf_path.is_file(), "缺少 .github/workflows/decision-sync.yml")
+        content = wf_path.read_text(encoding="utf-8")
+
+        # 校验 4 条精确 UTC Cron（对应 CST = UTC+8）
+        for cron in ("40 8 * * 1-5", "30 0 * * 2-6", "0 10 * * 0", "0 11 28 * *"):
+            self.assertIn(cron, content)
+
+        # 校验 workflow_dispatch、环境、时区、持久化与产物配置
+        for token in (
+            "workflow_dispatch:",
+            "default: true",
+            "environment: LARK_APP",
+            "TZ: Asia/Shanghai",
+            "python-version: '3.13'",
+            "requirements/runtime.txt",
+            "var/paper_portfolios.db",
+            "var/decision_sync.db",
+            "actions/cache/restore@v4",
+            "actions/cache/save@v4",
+            "actions/upload-artifact@v4",
+            "--adapter openapi",
+        ):
+            self.assertIn(token, content)
+
+        # 若环境有 PyYAML，执行完整 YAML 解析校验结构
+        try:
+            import yaml
+
+            parsed = yaml.safe_load(content)
+            on_block = parsed.get("on") or parsed.get(True)
+            crons = [item["cron"] for item in on_block["schedule"]]
+            self.assertEqual(["40 8 * * 1-5", "30 0 * * 2-6", "0 10 * * 0", "0 11 28 * *"], crons)
+            inputs = on_block["workflow_dispatch"]["inputs"]
+            self.assertTrue(inputs["dry_run"]["default"])
+            self.assertEqual(
+                ["check", "validate-spec", "daily-monitor", "settle", "kpi-rollup"],
+                inputs["mode"]["options"],
+            )
+        except ImportError:
+            pass
+
+
+if __name__ == "__main__":
+    unittest.main()

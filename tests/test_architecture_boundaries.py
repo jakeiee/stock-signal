@@ -22,7 +22,7 @@ DATA_ANALYSIS_DIRS = (
     "dividend_monitor/analysis",
 )
 
-BUSINESS_PACKAGES = ("market_monitor", "dividend_monitor", "signals", "backtesting", "tools")
+BUSINESS_PACKAGES = ("market_monitor", "dividend_monitor", "signals", "backtesting", "tools", "decision_ops")
 
 
 def python_files(base: Path):
@@ -67,7 +67,7 @@ class ArchitectureBoundaryTest(unittest.TestCase):
         self.assertEqual([], violations)
 
     def test_data_access_does_not_depend_on_business_packages(self):
-        forbidden = ("market_monitor", "dividend_monitor", "signals", "backtesting")
+        forbidden = ("market_monitor", "dividend_monitor", "signals", "backtesting", "decision_ops")
         violations = []
         for path in python_files(ROOT / "data_access"):
             for module in imported_modules(path):

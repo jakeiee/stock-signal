@@ -1,0 +1,206 @@
+name: 大类资产决策双向同步与自动结算
+
+on:
+  schedule:
+    # 周一至周五 16:40 CST (UTC+8) -> 08:40 UTC：A/港收盘后扫描失效监控线
+    - cron: '40 8 * * 1-5'
+    # 周二至周六 08:30 CST (UTC+8) -> 00:30 UTC：美股/美债/黄金收盘后扫描失效监控线
+    - cron: '30 0 * * 2-6'
+    # 每周日 18:00 CST (UTC+8) -> 10:00 UTC：到期命题自动结算
+    - cron: '0 10 * * 0'
+    # 每月 28 日 19:00 CST (UTC+8) -> 11:00 UTC：月度双轨 KPI 聚合 + Canary 盲抽（3/6/9/12 月自动含季度 FNR）
+    - cron: '0 11 28 * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '执行模式（首次建议先跑 check 与 dry_run=true）'
+        required: true
+        default: 'check'
+        type: choice
+        options:
+          - check
+          - validate-spec
+          - daily-monitor
+          - settle
+          - kpi-rollup
+      dry_run:
+        description: '干跑模式（0 写飞书、0 发告警、不更新云端缓存状态）'
+        required: false
+        default: true
+        type: boolean
+      include_fnr:
+        description: 'kpi-rollup 时强制附带季度 18-ETF FNR 踏空扫描'
+        required: false
+        default: false
+        type: boolean
+      as_of:
+        description: '可选截面日期 YYYY-MM-DD（留空默认按 Asia/Shanghai 当日）'
+        required: false
+        default: ''
+        type: string
+      record_id:
+        description: '可选：仅处理单条 record_id'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: decision-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: LARK_APP
+
+    env:
+      TZ: Asia/Shanghai
+      PYTHONPATH: .
+      FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+      FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+      FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置Python环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+          cache-dependency-path: requirements/runtime.txt
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/runtime.txt
+
+      - name: 恢复纸面组合账本（只读复用 paper-portfolios.yml 缓存）
+        uses: actions/cache/restore@v4
+        with:
+          path: var/paper_portfolios.db
+          key: paper-portfolios-${{ runner.os }}-${{ github.ref_name }}-readonly-lookup
+          restore-keys: |
+            paper-portfolios-${{ runner.os }}-${{ github.ref_name }}-
+
+      - name: 恢复决策同步审计账本（状态跃迁去重）
+        uses: actions/cache/restore@v4
+        with:
+          path: var/decision_sync.db
+          key: decision-sync-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            decision-sync-${{ runner.os }}-${{ github.ref_name }}-
+
+      - name: 解析执行模式与参数
+        id: resolve
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            MODE="${{ inputs.mode }}"
+            DRY_RUN="${{ inputs.dry_run }}"
+            INCLUDE_FNR="${{ inputs.include_fnr }}"
+            AS_OF="${{ inputs.as_of }}"
+            RECORD_ID="${{ inputs.record_id }}"
+          else
+            DRY_RUN="false"
+            INCLUDE_FNR="false"
+            AS_OF=""
+            RECORD_ID=""
+            case "${{ github.event.schedule }}" in
+              "0 10 * * 0")
+                MODE="settle"
+                ;;
+              "0 11 28 * *")
+                MODE="kpi-rollup"
+                MONTH_NUM="$(date +%m)"
+                if [ "$MONTH_NUM" = "03" ] || [ "$MONTH_NUM" = "06" ] || [ "$MONTH_NUM" = "09" ] || [ "$MONTH_NUM" = "12" ]; then
+                  INCLUDE_FNR="true"
+                fi
+                ;;
+              *)
+                MODE="daily-monitor"
+                ;;
+            esac
+          fi
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+          echo "include_fnr=${INCLUDE_FNR}" >> "$GITHUB_OUTPUT"
+          echo "as_of=${AS_OF}" >> "$GITHUB_OUTPUT"
+          echo "record_id=${RECORD_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: 校验云端飞书应用凭证
+        run: |
+          test -n "$FEISHU_APP_ID" || { echo "FEISHU_APP_ID is not configured in environment LARK_APP"; exit 1; }
+          test -n "$FEISHU_APP_SECRET" || { echo "FEISHU_APP_SECRET is not configured in environment LARK_APP"; exit 1; }
+
+      - name: 执行大类资产决策同步
+        id: run_sync
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p var outputs
+          ARGS=(--adapter openapi)
+          MODE="${{ steps.resolve.outputs.mode }}"
+          if [ "$MODE" = "check" ]; then
+            ARGS+=(--check)
+          else
+            ARGS+=(--mode "$MODE")
+            if [ "${{ steps.resolve.outputs.dry_run }}" = "true" ]; then
+              ARGS+=(--dry-run)
+            fi
+            if [ "${{ steps.resolve.outputs.include_fnr }}" = "true" ]; then
+              ARGS+=(--include-fnr)
+            fi
+            if [ -n "${{ steps.resolve.outputs.as_of }}" ]; then
+              ARGS+=(--as-of "${{ steps.resolve.outputs.as_of }}")
+            fi
+            if [ -n "${{ steps.resolve.outputs.record_id }}" ]; then
+              ARGS+=(--record-id "${{ steps.resolve.outputs.record_id }}")
+            fi
+          fi
+          echo "Running: python scripts/sync_feishu_decisions.py ${ARGS[*]}"
+          python scripts/sync_feishu_decisions.py "${ARGS[@]}" | tee var/decision_sync_output.json
+
+      - name: 保存决策同步审计账本缓存（仅正式写模式）
+        if: >-
+          steps.run_sync.outcome == 'success' &&
+          steps.resolve.outputs.dry_run != 'true' &&
+          steps.resolve.outputs.mode != 'check' &&
+          steps.resolve.outputs.mode != 'validate-spec' &&
+          hashFiles('var/decision_sync.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: var/decision_sync.db
+          key: decision-sync-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
+
+      - name: 写入运行摘要
+        if: always() && hashFiles('var/decision_sync_output.json') != ''
+        run: |
+          {
+            echo "### 决策同步执行结果 (\`${{ steps.resolve.outputs.mode }}\`, dry_run=\`${{ steps.resolve.outputs.dry_run }}\`)"
+            echo '```json'
+            head -c 16000 var/decision_sync_output.json
+            echo ''
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传记分卡与审计产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decision-sync-${{ steps.resolve.outputs.mode }}-${{ github.run_id }}
+          path: |
+            var/decision_sync_output.json
+            var/decision_sync.db
+            outputs/kpi_scorecard_*.md
+            outputs/decision_sync_dryrun_*.json
+          retention-days: 90
+          if-no-files-found: ignore
+
+      - name: 传播同步失败
+        if: steps.run_sync.outcome == 'failure'
+        run: exit 1

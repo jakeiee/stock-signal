@@ -1,0 +1,144 @@
+{
+  "_comment": "stock-signal <-> 飞书多维表格双向同步配置（不含任何密钥；全部 table_id / field_id / 单选值已与飞书实表锁定，--check 强校验）",
+  "schema_version": 1,
+  "base_token": "FI9kbXZO2aGXnOs3b0ccdkfYnmg",
+  "tables": {
+    "articles": {
+      "name": "文章评估",
+      "table_id": "tblpqvJgbNn6OHYD",
+      "views": {
+        "inbox": "vewOpSkmkd",
+        "upgraded_pool": "vewbqfMvdF"
+      }
+    },
+    "decisions": {
+      "name": "预测复盘",
+      "table_id": "tblsD5rTddnyuojJ",
+      "views": {
+        "r2_main": "vewff8nBM6",
+        "r1_predictions": "vewGtkUp01",
+        "weekly_review_queue": "vewGm2NmpH",
+        "quarterly_fnr": "vew7DmzHI3",
+        "backend_tech": "vewTbXUEL3"
+      }
+    },
+    "rules": {
+      "name": "错题与规则进化库",
+      "table_id": "tblhPjPdxhNUYt2g"
+    }
+  },
+  "lock_discipline_value": "闭环锁定",
+  "r2_transaction_cost_bps": 30,
+  "paper_portfolio_frozen_at": "2026-12-12",
+  "staleness_policy": {
+    "auto": 10,
+    "monthly_auto": 45,
+    "manual": 45
+  },
+  "script_exclusive_fields": [
+    "auto_spec_status",
+    "auto_entry_snapshot",
+    "auto_latest_snapshot",
+    "auto_kill_status",
+    "auto_settlement_status",
+    "auto_actual_outcome",
+    "auto_return_pct",
+    "auto_excess_vs_benchmark",
+    "auto_alpha_vs_paper",
+    "auto_brier_score",
+    "auto_settled_at"
+  ],
+  "script_fill_if_empty_fields": [
+    "canary_audit_status"
+  ],
+  "field_values": {
+    "auto_actual_outcome": {
+      "HIT": "HIT(1)",
+      "MISS": "MISS(0)",
+      "DATA_UNAVAILABLE": "DATA_UNAVAILABLE"
+    },
+    "auto_kill_status": {
+      "WATCHING": "WATCHING",
+      "TRIGGERED": "TRIGGERED",
+      "DATA_UNAVAILABLE": "DATA_UNAVAILABLE",
+      "EXPIRED": "EXPIRED"
+    },
+    "auto_settlement_status": {
+      "PENDING": "PENDING",
+      "SETTLED": "SETTLED",
+      "DATA_UNAVAILABLE": "DATA_UNAVAILABLE",
+      "SPEC_ERROR": "SPEC_ERROR"
+    },
+    "canary_audit_status": {
+      "PENDING": "本月待盲抽"
+    }
+  },
+  "field_map": {
+    "articles": {
+      "ai_gate_status": { "name": "AI门禁状态", "field_id": "fldt2UCkf7" },
+      "r0_triage_action": { "name": "R0分诊动作", "field_id": "fldcxEUPjI" },
+      "triage_done": { "name": "分诊完成", "field_id": "fldaOGyFh3" }
+    },
+    "decisions": {
+      "title": { "name": "预测命题", "field_id": "fldwn5TQbB" },
+      "source_article": { "name": "来源文章", "field_id": "fldWCqT5yR" },
+      "rule_patches": { "name": "关联规则补丁", "field_id": "fldW9NyhO7" },
+      "entry_date": { "name": "观察起点", "field_id": "fldxeAUrYl" },
+      "due_date": { "name": "复盘日期", "field_id": "fldJUqbClk" },
+      "kill_condition_text": { "name": "失效条件", "field_id": "fldl8BPESK" },
+      "legacy_outcome": { "name": "预测结果", "field_id": "fldMOaT9zz" },
+      "human_reasoning_grade": { "name": "推理质量", "field_id": "fldFndnt8G" },
+      "risk_tier": { "name": "风险档位", "field_id": "fldx1cfOqo" },
+      "human_3line_thesis": { "name": "人类三行原件", "field_id": "fldtcUNoRu" },
+      "prob_bucket": { "name": "事前把握度", "field_id": "fldQisO31P" },
+      "spot_check_dissent": { "name": "抽检与异议", "field_id": "fldWr1ZTbz" },
+      "spot_check_note": { "name": "一手源抽检笔记", "field_id": "fldqM9wAkF" },
+      "discipline_status": { "name": "纪律执行状态", "field_id": "fldN4hDnQV" },
+      "paper_benchmark_key": { "name": "对照纸面组合档位", "field_id": "fldsf3yeMr" },
+      "eval_spec_json": { "name": "判定规则Spec", "field_id": "fldBdCSSAG" },
+      "kill_spec_json": { "name": "失效监控Spec", "field_id": "fldLLWj6aa" },
+      "ai_redteam_summary": { "name": "AI红队摘要与抽检靶点", "field_id": "fldsWwWgh9" },
+      "canary_audit_status": { "name": "Canary抽检状态", "field_id": "fldSMNFyj5" },
+      "auto_spec_status": { "name": "Spec校验状态", "field_id": "fldzCs0snJ" },
+      "auto_entry_snapshot": { "name": "起点快照", "field_id": "fldHI0ua8m" },
+      "auto_latest_snapshot": { "name": "最新快照", "field_id": "fld1C5Enu3" },
+      "auto_kill_status": { "name": "失效监控状态", "field_id": "fld8Jxsneo" },
+      "auto_settlement_status": { "name": "自动结算状态", "field_id": "fldbHksh5X" },
+      "auto_actual_outcome": { "name": "客观结算结果", "field_id": "fldskaTh8f" },
+      "auto_return_pct": { "name": "含息实际收益(%)", "field_id": "fldOtPXYPA" },
+      "auto_excess_vs_benchmark": { "name": "相对基准超额(%)", "field_id": "fldLygnsMG" },
+      "auto_alpha_vs_paper": { "name": "相对纸面组合Alpha(%)", "field_id": "fldzHZlrsM" },
+      "auto_brier_score": { "name": "单条Brier分", "field_id": "fld1T3S9jE" },
+      "auto_settled_at": { "name": "自动结算时间", "field_id": "fldRShHoIT" }
+    },
+    "rules": {
+      "rule_id_name": { "name": "规则ID与名称", "field_id": "fldFQiuyLZ" },
+      "root_cause": { "name": "根因分类", "field_id": "fld4kQkz8U" },
+      "linked_cases": { "name": "关联复盘案例", "field_id": "fldA6eH4qO" },
+      "feedback_target": { "name": "回流落点", "field_id": "fldzSw7trT" },
+      "patch_text": { "name": "可执行补丁文本", "field_id": "fldiH3ilWC" },
+      "lifecycle_status": { "name": "审批与生命周期", "field_id": "fldH4IvQdc" },
+      "effective_version": { "name": "生效版本", "field_id": "fldO5VMUpQ" }
+    }
+  },
+  "core_etf_fnr_pool": [
+    { "code": "510300", "name": "沪深300ETF", "category": "A股宽基" },
+    { "code": "510500", "name": "中证500ETF", "category": "A股宽基" },
+    { "code": "159915", "name": "创业板ETF", "category": "A股成长" },
+    { "code": "588000", "name": "科创50ETF", "category": "A股成长" },
+    { "code": "510880", "name": "红利ETF", "category": "A股红利" },
+    { "code": "512890", "name": "红利低波ETF", "category": "A股红利" },
+    { "code": "560700", "name": "央企红利ETF", "category": "A股红利" },
+    { "code": "513630", "name": "港股红利指数ETF", "category": "港股红利" },
+    { "code": "159920", "name": "恒生ETF", "category": "港股宽基" },
+    { "code": "513180", "name": "恒生科技指数ETF", "category": "港股科技" },
+    { "code": "513500", "name": "标普500ETF", "category": "美股宽基" },
+    { "code": "513100", "name": "纳指ETF", "category": "美股科技" },
+    { "code": "518880", "name": "黄金ETF", "category": "黄金" },
+    { "code": "511010", "name": "国债ETF", "category": "中短债" },
+    { "code": "511020", "name": "活跃国债ETF", "category": "中长债" },
+    { "code": "511090", "name": "30年国债ETF", "category": "超长债" },
+    { "code": "562500", "name": "机器人ETF", "category": "主题科技" },
+    { "code": "560860", "name": "工业有色ETF", "category": "周期资源" }
+  ]
+}
