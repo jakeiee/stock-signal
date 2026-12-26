@@ -1,10 +1,7 @@
 name: 持仓分析 + 选股推荐（全链路）
 
 on:
-  schedule:
-    # 工作日北京时间 16:00 (UTC 08:00) - 完整持仓分析 + 选股推荐
-    - cron: '0 8 * * 1-5'
-  workflow_dispatch:             # 支持手动触发
+  workflow_dispatch:             # 仅手动触发（中长线投资无需每日推送持仓分析）
 
 jobs:
   daily:
