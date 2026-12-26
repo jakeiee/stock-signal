@@ -123,6 +123,114 @@ def evaluate(config: dict, onshore: pd.DataFrame, offshore: pd.DataFrame) -> dic
     }
 
 
+INDEX_LABELS = {"SPX": "标普", "NDX": "纳指"}
+
+
+def _format_cny(amount: float) -> str:
+    if amount >= 1e8:
+        return "不限额"
+    if amount >= 10000 and amount % 10000 == 0:
+        return f"{int(amount // 10000)}万元"
+    if amount >= 10000:
+        return f"{amount / 10000:.1f}万元"
+    return f"{amount:.0f}元"
+
+
+def _summarize_offshore_index(offshore: pd.DataFrame, index_code: str) -> str:
+    label = INDEX_LABELS.get(index_code, index_code)
+    sub = offshore[offshore["index"] == index_code] if not offshore.empty else offshore
+    if sub.empty:
+        return f"{label} 无数据"
+    max_limit = float(sub["effective_limit"].max())
+    if max_limit <= 0:
+        return f"{label} 全暂停"
+    top_count = int((sub["effective_limit"] == max_limit).sum())
+    return f"{label} 最高{_format_cny(max_limit)}({top_count}只)"
+
+
+def _summarize_onshore_index(
+    onshore: pd.DataFrame, index_code: str, corrected: bool
+) -> str:
+    label = INDEX_LABELS.get(index_code, index_code)
+    col = "iopv_premium_pct" if corrected else "static_premium_pct"
+    sub = onshore[onshore["index"] == index_code] if not onshore.empty else onshore
+    if sub.empty or sub[col].dropna().empty:
+        return f"· {label}：无数据"
+    ordered = sub.sort_values(col)
+    best = ordered.iloc[0]
+    low = float(best[col])
+    high = float(ordered.iloc[-1][col])
+    return (
+        f"· {label}最低：{best['code']} {best['name']} {low:+.2f}%"
+        f"（区间 {low:+.2f}%~{high:+.2f}%）"
+    )
+
+
+def render_feishu_text(
+    config: dict,
+    onshore: pd.DataFrame,
+    offshore: pd.DataFrame,
+    result: dict,
+    corrected: bool,
+    stale_note: str,
+) -> str:
+    """生成飞书精简推送消息（平时 5 行内，达标时展开全部达标标的）。"""
+    off_hit = result["offshore_hit"]
+    on_hit = result["onshore_hit"] if corrected else onshore.iloc[0:0]
+    hit_count = len(off_hit) + len(on_hit)
+
+    prefix = "🚨 " if hit_count else ""
+    status_tag = "（休市降级）" if not corrected else ""
+    lines: List[str] = [
+        f"{prefix}QDII 可买清单 {date.today().isoformat()}｜达标 {hit_count} 只{status_tag}"
+    ]
+
+    min_limit = _format_cny(result["min_daily_limit_cny"])
+    if off_hit.empty:
+        off_parts = [
+            _summarize_offshore_index(offshore, idx) for idx in ("SPX", "NDX")
+        ]
+        lines.append(f"场外：无达标（阈值 >{min_limit}｜{'；'.join(off_parts)}）")
+    else:
+        lines.append(f"场外达标（{len(off_hit)} 只，阈值 >{min_limit}）：")
+        for _, row in off_hit.iterrows():
+            lines.append(
+                f"· {row['code']} {row['name']}  {_format_cny(float(row['effective_limit']))}"
+            )
+
+    max_prem = result["max_premium_pct"]
+    if not corrected:
+        lines.append("场内：未判定（休市，仅静态溢价）")
+        for idx in ("SPX", "NDX"):
+            lines.append(_summarize_onshore_index(onshore, idx, corrected=False))
+    else:
+        fut_parts: List[str] = []
+        for idx in ("SPX", "NDX"):
+            sub = onshore[onshore["index"] == idx] if not onshore.empty else onshore
+            if not sub.empty:
+                fut_parts.append(
+                    f"{INDEX_LABELS[idx]} {float(sub.iloc[0]['fut_ret_pct']):+.2f}%"
+                )
+        fut_note = f"｜期货 {'，'.join(fut_parts)}" if fut_parts else ""
+        if on_hit.empty:
+            lines.append(f"场内：无达标（阈值 <{max_prem}%{fut_note}）")
+            for idx in ("SPX", "NDX"):
+                lines.append(_summarize_onshore_index(onshore, idx, corrected=True))
+        else:
+            lines.append(f"场内达标（{len(on_hit)} 只，阈值 <{max_prem}%{fut_note}）：")
+            for _, row in on_hit.iterrows():
+                lines.append(
+                    f"· {row['code']} {row['name']} {row['iopv_premium_pct']:+.2f}%"
+                    f"（静态 {row['static_premium_pct']:+.2f}%）"
+                )
+            hit_indices = set(on_hit["index"])
+            for idx in ("SPX", "NDX"):
+                if idx not in hit_indices:
+                    lines.append(_summarize_onshore_index(onshore, idx, corrected=True))
+
+    return "\n".join(lines)
+
+
 def render_text(config: dict, onshore: pd.DataFrame, offshore: pd.DataFrame,
                 result: dict, corrected: bool, stale_note: str) -> str:
     """生成终端与飞书共用的文本报告。"""
@@ -314,10 +422,13 @@ def main() -> int:
             ds.reconcile_shadow(SHADOW_PATH, nav_result["nav_history"])
 
     text = render_text(config, onshore, offshore, result, corrected, stale_note)
+    feishu_text = render_feishu_text(
+        config, onshore, offshore, result, corrected, stale_note
+    )
     print(text)
 
     if not args.check:
-        pushed = push_feishu(text)
+        pushed = push_feishu(feishu_text)
         if args.require_feishu and not pushed:
             return 1
     return 0

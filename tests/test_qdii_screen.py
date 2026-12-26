@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from data_access.market import qdii_screen as ds  # noqa: E402
-from scripts.qdii_screen import build_offshore_frame, evaluate  # noqa: E402
+from scripts.qdii_screen import build_offshore_frame, evaluate, render_feishu_text  # noqa: E402
 
 
 class EstimateIopvTest(unittest.TestCase):
@@ -214,6 +214,71 @@ class OffshoreFilterTest(unittest.TestCase):
         self.assertEqual(hits, {"000001"})
         # 限大额即使额度够也不算「开放申购」
         self.assertNotIn("000004", hits)
+
+
+class FeishuMessageTest(unittest.TestCase):
+    def setUp(self):
+        self.config = {
+            "thresholds": {"max_premium_pct": 5.0, "min_daily_limit_cny": 1000.0},
+        }
+        self.offshore_none = pd.DataFrame(
+            [
+                {"code": "050025", "name": "博时标普500联接A", "index": "SPX",
+                 "apply_status": "暂停申购", "is_open": False, "effective_limit": 0.0},
+                {"code": "012752", "name": "建信纳指C", "index": "NDX",
+                 "apply_status": "限大额", "is_open": False, "effective_limit": 10.0},
+                {"code": "016452", "name": "南方纳指A", "index": "NDX",
+                 "apply_status": "限大额", "is_open": False, "effective_limit": 10.0},
+            ]
+        )
+        self.onshore_high = pd.DataFrame(
+            [
+                {"code": "513650", "name": "标普500ETF南方", "index": "SPX",
+                 "fut_ret_pct": -0.55, "static_premium_pct": 8.61, "iopv_premium_pct": 9.18},
+                {"code": "513500", "name": "标普500ETF博时", "index": "SPX",
+                 "fut_ret_pct": -0.55, "static_premium_pct": 10.32, "iopv_premium_pct": 10.89},
+                {"code": "513110", "name": "纳指ETF华泰柏瑞", "index": "NDX",
+                 "fut_ret_pct": -1.54, "static_premium_pct": 13.64, "iopv_premium_pct": 15.37},
+                {"code": "513100", "name": "纳指ETF国泰", "index": "NDX",
+                 "fut_ret_pct": -1.54, "static_premium_pct": 18.61, "iopv_premium_pct": 20.41},
+            ]
+        )
+
+    def test_zero_hit_message_is_compact(self):
+        result = evaluate(self.config, self.onshore_high, self.offshore_none)
+        msg = render_feishu_text(
+            self.config, self.onshore_high, self.offshore_none, result, True, ""
+        )
+        self.assertLessEqual(len(msg.splitlines()), 6)
+        self.assertIn("达标 0 只", msg)
+        self.assertIn("标普 全暂停", msg)
+        self.assertIn("纳指 最高10元(2只)", msg)
+        self.assertIn("513650 标普500ETF南方 +9.18%", msg)
+        self.assertIn("513110 纳指ETF华泰柏瑞 +15.37%", msg)
+
+    def test_degraded_message_shows_static_range(self):
+        degraded = self.onshore_high.copy()
+        degraded["iopv_premium_pct"] = pd.NA
+        result = evaluate(self.config, degraded, self.offshore_none)
+        msg = render_feishu_text(
+            self.config, degraded, self.offshore_none, result, False, "休市"
+        )
+        self.assertIn("休市降级", msg)
+        self.assertIn("513650 标普500ETF南方 +8.61%", msg)
+        self.assertNotIn("未校正", msg)
+
+    def test_hit_message_expands_matching_funds(self):
+        offshore = self.offshore_none.copy()
+        offshore.loc[0, ["apply_status", "is_open", "effective_limit"]] = ["开放申购", True, 1e10]
+        onshore = self.onshore_high.copy()
+        onshore.loc[0, "iopv_premium_pct"] = 4.20
+        result = evaluate(self.config, onshore, offshore)
+        msg = render_feishu_text(self.config, onshore, offshore, result, True, "")
+        self.assertIn("🚨", msg)
+        self.assertIn("达标 2 只", msg)
+        self.assertIn("050025 博时标普500联接A  不限额", msg)
+        self.assertIn("513650 标普500ETF南方 +4.20%", msg)
+        self.assertIn("纳指最低：513110", msg)
 
 
 if __name__ == "__main__":
