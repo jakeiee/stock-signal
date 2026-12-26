@@ -473,13 +473,36 @@ class SettlementSeriesProvider:
         from data_access.market.etf_history import PublicEtfHistory, PublicFundTotalValue
 
         adj = "" if adjust in {"none", ""} else adjust
+        source_label = ""
+        from_cache = False
+        stale_cache = False
         if adj == "cumulative_nav":
             fetcher = PublicFundTotalValue(CACHE_DIR / "etf_cumulative_nav")
             hist = fetcher.fetch(code)
+            df = _validate_date_value_frame(hist.frame.rename(columns={"close": "value"}))
+            source_label = f"{hist.source}({adjust})"
+            from_cache = hist.from_cache
+            stale_cache = hist.stale_cache
         else:
             fetcher = PublicEtfHistory(CACHE_DIR / "etf_history")
-            hist = fetcher.fetch(code, adjustment=adj)
-        df = _validate_date_value_frame(hist.frame.rename(columns={"close": "value"}))
+            try:
+                hist = fetcher.fetch(code, adjustment=adj)
+                df = _validate_date_value_frame(hist.frame.rename(columns={"close": "value"}))
+                source_label = f"{hist.source}({adjust})"
+                from_cache = hist.from_cache
+                stale_cache = hist.stale_cache
+            except Exception:
+                # 东财接口偶发断连时，仅对不复权价位(none)安全回退至新浪公开日线，不冒充后复权(hfq)
+                if adj != "":
+                    raise
+                import akshare as ak
+
+                prefix = "sh" if str(code).startswith(("5", "6")) else "sz"
+                raw = ak.fund_etf_hist_sina(symbol=f"{prefix}{code}")
+                if raw is None or raw.empty:
+                    raise
+                df = _validate_date_value_frame(raw[["date", "close"]].rename(columns={"close": "value"}))
+                source_label = f"akshare.fund_etf_hist_sina({adjust})"
         return DataResult.ok(
             {
                 "df": df,
@@ -489,11 +512,11 @@ class SettlementSeriesProvider:
                 "adjustment": adjust,
                 "series_id": f"etf:{code}",
             },
-            source=f"{hist.source}({adjust})",
+            source=source_label,
             data_date=str(df["date"].iloc[-1].date()),
-            from_cache=hist.from_cache,
-            stale_cache=hist.stale_cache,
-            is_stale=hist.stale_cache,
+            from_cache=from_cache,
+            stale_cache=stale_cache,
+            is_stale=stale_cache,
         )
 
     def _load_index(self, code: str) -> DataResult:

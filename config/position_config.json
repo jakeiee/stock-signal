@@ -1,15 +1,43 @@
 {
-  "_comment": "仓位管理系统配置文件 - Position Manager Configuration",
-  "_description": "基于估值和趋势的仓位配置规则，可根据个人风险偏好调整",
+  "_comment": "仓位管理系统配置文件 - Position Manager Configuration (v2.0 数学红线与低频交易纪律版)",
+  "_description": "基于真实回撤底线(-30%痛感线 → 组合目标极端回撤≤25%)、相关性簇风险贡献与低频交易纪律反推的配置规则",
+  "_updated": "2026-12-26",
+
+  "low_frequency_discipline": {
+    "description": "低频交易纪律：防每日看盘情绪化操作，把交易压缩到极少数高赔率窗口",
+    "rebalance_cadence": "monthly",
+    "rebalance_window": "每月末最后1个交易日（或周日复盘后下一交易日）",
+    "max_discretionary_trades_per_month": 2,
+    "rebalance_band_pct": 0.05,
+    "forbid_intraday_emotional_trading": true,
+    "forbid_left_side_add_when_defense_below_floor": true,
+    "r2_plus_cooling_hours": 24,
+    "transition_strategy": "存量资金不底部一把割肉：优先用现金/轻伤反弹仓建真防守底仓，深套超配仓仅在触发预设反弹阈值后分批切换"
+  },
+
+  "risk_cluster_caps": {
+    "description": "按真实相关性簇（而非ETF个数）与风险贡献设硬上限，杜绝假分散与假防守",
+    "true_defensive_floor": 0.30,
+    "true_defensive_target": 0.40,
+    "true_defensive_assets": ["511360", "512890", "510880"],
+    "hk_cluster_max": 0.30,
+    "hk_cluster_assets": ["513180", "159217", "513090"],
+    "a_high_beta_cluster_max": 0.35,
+    "a_high_beta_cluster_assets": ["562500", "560860", "159915"],
+    "single_sector_etf_max": 0.15,
+    "single_holding_risk_contrib_max": 0.25,
+    "gold_satellite_max": 0.10,
+    "notes": "560860工业有色近1年波动43.9%、与成长股相关性0.46~0.56，已从防守移回高波顺周期进攻簇；518880黄金波动30.2%且与有色相关性0.62，仅作卫星仓"
+  },
 
   "market_configs": {
     "a_stock": {
       "name": "A股（万得全A除金融石油石化）",
-      "max_allocation": 0.40,
+      "max_allocation": 0.35,
       "valuation_metric": "wind_a_ex_fin_oil_pe_percentile",
       "low_threshold": 0.30,
       "high_threshold": 0.70,
-      "description": "基于万得全A（除金融、石油石化）指数 PE历史分位",
+      "description": "基于万得全A（除金融、石油石化）指数 PE历史分位（高波主题簇上限35%）",
       "active_market_cap_signal": "neutral",
       "active_market_cap_csv_path": "market_monitor/data/znz_active_cap.csv",
       "active_market_cap_coefficients": {
@@ -19,188 +47,180 @@
       }
     },
     "hk_stock": {
-      "name": "港股（恒生科技）",
+      "name": "港股风险簇（恒生科技+创新药+香港证券合计）",
       "max_allocation": 0.30,
       "valuation_metric": "hst_tech_pe_percentile",
       "low_threshold": 0.30,
       "high_threshold": 0.70,
-      "description": "基于恒生科技指数 PE历史分位"
+      "description": "港股3只高相关ETF合计上限30%，避免单一离岸市场拖垮总组合"
     },
     "us_stock": {
       "name": "美股（标普500）",
-      "max_allocation": 0.25,
+      "max_allocation": 0.15,
       "valuation_metric": "cape",
       "low_threshold": 20.0,
       "high_threshold": 30.0,
-      "description": "基于席勒CAPE指标"
+      "description": "基于席勒CAPE与QDII低溢价筛选，高估/高溢价时允许0%观察不强配"
     }
   },
 
   "style_configs": {
     "high_elasticity": {
-      "name": "高弹性（科技/成长）",
-      "max_allocation": 0.40,
+      "name": "高弹性进攻（科技/成长/医药/强周期有色）",
+      "max_allocation": 0.60,
       "volatility_level": "high",
-      "description": "科技、互联网、创新药、机器人等高增长赛道",
-      "example_etfs": ["513180", "159202", "159217", "562500", "159869"]
+      "description": "科技、互联网、创新药、机器人、工业有色等年化波动25%~45%的高弹性赛道（合计≤60%，稳健档≤55%）",
+      "example_etfs": ["513180", "159217", "562500", "560860", "513090", "159915"]
     },
     "high_dividend": {
-      "name": "高分红（价值/红利）",
-      "max_allocation": 0.30,
+      "name": "真防守底仓（短融现金 + 红利低波）",
+      "min_allocation": 0.30,
+      "max_allocation": 0.50,
       "volatility_level": "low",
-      "description": "红利ETF、金融、公用事业等稳健分红标的",
-      "example_etfs": ["510880", "512170", "159905"]
+      "description": "与科技成长负相关/零相关的真防守垫：511360短融ETF(波动0.1%) + 512890红利低波(波动12.6%，与机器人相关性-0.37)",
+      "example_etfs": ["511360", "512890", "510880"]
     },
     "balanced": {
-      "name": "均衡配置（宽基）",
-      "max_allocation": 0.50,
+      "name": "均衡宽基与卫星对冲",
+      "max_allocation": 0.30,
       "volatility_level": "medium",
-      "description": "沪深300、标普500、恒生指数等宽基指数",
-      "example_etfs": ["510300", "513500", "159920"]
+      "description": "沪深300、标普500、黄金ETF(≤10%卫星仓)",
+      "example_etfs": ["510300", "513500", "518880"]
     }
   },
 
   "valuation_coefficients": {
     "extremely_low": {
       "threshold_max": 20,
-      "coefficient": 1.5,
-      "action": "加仓"
+      "coefficient": 1.3,
+      "action": "仅在防守底仓达标且处于月度窗口时适度加仓"
     },
     "low": {
       "threshold_min": 20,
       "threshold_max": 40,
-      "coefficient": 1.2,
-      "action": "适度加仓"
+      "coefficient": 1.1,
+      "action": "持有观察或小幅再平衡"
     },
     "fair": {
       "threshold_min": 40,
       "threshold_max": 60,
       "coefficient": 1.0,
-      "action": "保持不变"
+      "action": "保持不变（不折腾）"
     },
     "high": {
       "threshold_min": 60,
       "threshold_max": 80,
       "coefficient": 0.7,
-      "action": "适度减仓"
+      "action": "月度窗口分批减仓切回防守桶"
     },
     "extremely_high": {
       "threshold_min": 80,
       "coefficient": 0.4,
-      "action": "大幅减仓"
+      "action": "显著减仓锁定收益"
     }
   },
 
   "trend_coefficients": {
     "bullish": {
-      "coefficient": 1.2,
-      "condition": "知行买入 / 知行持有"
+      "coefficient": 1.15,
+      "condition": "站稳MA60上方 / 趋势向上"
     },
     "neutral": {
       "coefficient": 1.0,
-      "condition": "知行观望"
+      "condition": "收敛震荡（严禁频繁交易）"
     },
     "bearish": {
       "coefficient": 0.7,
-      "condition": "知行卖出"
+      "condition": "跌破关键支撑且在MA60下方（禁盲目接飞刀）"
     }
   },
 
   "stop_loss_rules": {
     "watch": {
-      "loss_threshold": 0.05,
+      "loss_threshold": 0.10,
       "action": "watch",
-      "description": "预警观察，检查基本面是否恶化"
+      "description": "大类ETF正常波动期仅记录观察，不因日内情绪操作"
     },
     "reduce": {
-      "loss_threshold": 0.10,
-      "action": "reduce",
-      "reduce_scale": 0.50,
-      "description": "减仓50%"
+      "loss_threshold": 0.15,
+      "action": "freeze_add",
+      "reduce_scale": 0.0,
+      "description": "单只亏损≥15%且处下行趋势时冻结左侧补仓，待企稳或月度再平衡评审"
     },
     "force_quit": {
-      "loss_threshold": 0.15,
-      "action": "quit",
-      "description": "强制止损离场"
+      "loss_threshold": 0.25,
+      "action": "redteam_review",
+      "description": "单只亏损≥25%强制触发脱敏红队「空仓重买」拷问，不情绪割肉也不盲目摊平"
     },
     "full_exit": {
-      "loss_threshold": 0.20,
-      "action": "quit",
-      "description": "完全清仓，需复盘决策"
+      "loss_threshold": 0.35,
+      "action": "review_and_cap",
+      "description": "逻辑证伪或极端亏损时按预设客观Spec执行减仓至上限内并记入表3复盘"
     }
   },
 
   "portfolio_drawdown_rules": {
     "daily_alert": {
       "threshold": 0.03,
-      "action": "alert",
-      "description": "单日回撤>3%，预警检查持仓"
+      "action": "log_only",
+      "description": "单日波动>3%仅静默记录，严禁盘中情绪化操作"
     },
     "weekly_reduce": {
-      "threshold": 0.05,
-      "action": "reduce",
-      "reduce_scale": 0.20,
-      "description": "周度回撤>5%，减仓20%"
+      "threshold": 0.08,
+      "action": "check_defense_floor",
+      "reduce_scale": 0.0,
+      "description": "阶段回撤>8%检查真防守底仓是否跌破30%下限"
     },
     "monthly_defense": {
-      "threshold": 0.08,
-      "action": "reduce",
-      "reduce_scale": 0.50,
-      "description": "月度回撤>8%，减仓50%进入防守"
+      "threshold": 0.15,
+      "action": "rebalance_to_defense",
+      "reduce_scale": 0.20,
+      "description": "总组合回撤>15%：冻结一切进攻加仓，在月度窗口择机向防守底仓靠拢"
     },
     "full_stop": {
-      "threshold": 0.15,
-      "action": "quit",
-      "description": "整体回撤>15%，止损离场复盘"
+      "threshold": 0.25,
+      "action": "hard_risk_cap",
+      "description": "逼近-30%真实痛感底线：必须强制将高弹性权益压回≤55%、补足真防守底仓"
     }
   },
 
   "dollar_cost_averaging": {
+    "_note": "已废弃原马丁格尔翻倍补仓规则，改为低频再平衡纪律：真防守未满30%前禁止左侧补仓",
     "loss_5pct": {
       "loss_threshold": 0.05,
-      "add_scale": 0.20,
-      "description": "亏损5%时加仓20%"
+      "add_scale": 0.0,
+      "description": "正常噪声不操作"
     },
     "loss_10pct": {
       "loss_threshold": 0.10,
-      "add_scale": 0.33,
-      "description": "亏损10%时加仓33%"
+      "add_scale": 0.0,
+      "description": "不凭情绪补仓，等待月度再平衡窗口"
     },
     "loss_15pct": {
       "loss_threshold": 0.15,
-      "add_scale": 0.50,
-      "description": "亏损15%时加仓50%"
-    },
-    "loss_20pct": {
-      "loss_threshold": 0.20,
-      "add_scale": 1.00,
-      "description": "亏损20%时翻倍补仓"
-    },
-    "loss_30pct": {
-      "loss_threshold": 0.30,
-      "add_scale": 1.50,
-      "description": "亏损30%时谨慎加仓150%（不超过总仓位10%）"
+      "add_scale": 0.0,
+      "description": "仅当组合真防守≥30%且该标的未超单标上限15%时，方可在月度窗口按带宽再平衡"
     }
   },
 
   "risk_preferences": {
     "conservative": {
-      "max_equity_ratio": 0.60,
-      "max_single_position": 0.10,
-      "min_cash_ratio": 0.30,
-      "description": "保守型：权益仓位不超过60%"
+      "max_equity_ratio": 0.55,
+      "max_single_position": 0.12,
+      "min_cash_ratio": 0.20,
+      "description": "稳健修复型(方案A)：高波进攻≤55%，真防守(短融+红利低波)≥45%"
     },
     "moderate": {
-      "max_equity_ratio": 0.80,
+      "max_equity_ratio": 0.70,
       "max_single_position": 0.15,
-      "min_cash_ratio": 0.20,
-      "description": "稳健型：权益仓位不超过80%"
+      "min_cash_ratio": 0.10,
+      "description": "均衡弹性型(方案B)：高波进攻≤70%，真防守≥30%，港股簇≤30%"
     },
     "aggressive": {
-      "max_equity_ratio": 0.95,
+      "max_equity_ratio": 0.80,
       "max_single_position": 0.20,
-      "min_cash_ratio": 0.05,
-      "description": "激进型：权益仓位可达95%"
+      "min_cash_ratio": 0.10,
+      "description": "进取上限：即便进取档也保留≥20%真防守底仓，严禁再现95%全高波满仓"
     }
   }
 }
