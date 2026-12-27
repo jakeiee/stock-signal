@@ -1,11 +1,12 @@
+# 定时触发已按用户要求暂停，待上游 AI 发现/精读链路定型后再恢复
 name: 投研闭环每日自动运行
 
 on:
-  schedule:
-    # 每天 20:30 CST (UTC+8) -> 12:30 UTC：RSS/L0 官方公告/飞书表 1 收件箱 -> 门控 -> 入表 1 -> 定量核验 -> 行动体检 -> 逻辑漂移 -> 日终摘要卡
-    - cron: '30 12 * * *'
-    # 每月 28 日 19:30 CST (UTC+8) -> 11:30 UTC：Stage 5 三轴归因 + 表 3 草案 + SRS 月报（接在 decision-sync 19:00 kpi-rollup 之后）
-    - cron: '30 11 28 * *'
+  # schedule:
+  #   # 每天 20:30 CST (UTC+8) -> 12:30 UTC：RSS/L0 官方公告/飞书表 1 收件箱 -> 门控 -> 入表 1 -> 定量核验 -> 行动体检 -> 逻辑漂移 -> 日终摘要卡
+  #   - cron: '30 12 * * *'
+  #   # 每月 28 日 19:30 CST (UTC+8) -> 11:30 UTC：Stage 5 三轴归因 + 表 3 草案 + SRS 月报（接在 decision-sync 19:00 kpi-rollup 之后）
+  #   - cron: '30 11 28 * *'
   workflow_dispatch:
     inputs:
       stage:

@@ -1,0 +1,19 @@
+# Agent Project Memory (`stock-signal`)
+
+> 本文件记录本项目的结构化偏好、环境事实与协作约定。每条均带核验日期与权威源，变更时须同步更新对应配置文件。
+
+## 1. 用户投研与内容偏好
+- **核心能力圈**：75% 核心底仓（短融/5Y国债、沪深300、红利低波、低溢价标普500 QDII）+ 25% 月频 10M 均线卫星 + 黄金/QDII 套利（`source_of_truth`: `config/target_portfolio.json`，`last_verified_at`: `2026-12-27`）。
+- **文章信源偏好**：聚焦 **指数基金 + 债券** 的**投资策略、配置框架、感悟与干货**；法定格式文件（基金合同/托管协议/招募说明书）必须拦截，L0 官方公告只服务于持仓 Drift 事件监测，不进入表 1 阅读收件箱（`source_of_truth`: `config/content_sources.json`，`last_verified_at`: `2026-12-27`）。
+- **LLM 策略**：MVP/V1/V2 默认纯确定性零外部 LLM Key 运行；本机 `~/.zshrc` 已配阿里云百炼 `DASHSCOPE_API_KEY`（未写入仓库），未来如需自动精读翻译可启用百炼或 Google AI Studio 官方 `GEMINI_API_KEY`（不可尝试绕过消费端 Gemini App 网页鉴权）。
+
+## 2. 仓库拓扑与敏感文件边界
+- **分支约定**：本地开发分支为 `main`，GitHub 远端默认分支（GHA `schedule` 生效分支）为 `origin/master`（通过隔离 worktree cherry-pick 同步，严禁 `--force`）。
+- **云端定时调度状态**：`research-loop.yml` 云端 `schedule` 定时触发当前已暂停（待上游 AI 发现/精读链路定型后再恢复），保留 `workflow_dispatch` 手动触发（`source_of_truth`: `.github/workflows/research-loop.yml`，`last_verified_at`: `2026-12-27`）。
+- **严禁提交的本地文件**：`.env`、`data/weread_cookie.json`、`data/weread_session.json`（含真实 `wr_skey`/`wr_rt` Cookie）、`config/holdings.json`（真实持仓）。
+- **网络约束**：本机代理下东财 `push2his.eastmoney.com` 间歇不可达（fail-closed 返回 `DATA_UNAVAILABLE`）；云端 Ubuntu GHA 无微信读书 Cookie（`weread_hulu` 优雅降级）。
+
+## 3. 飞书三表工作台约定
+- Base Token：`FI9kbXZO2aGXnOs3b0ccdkfYnmg`（`source_of_truth`: `config/decision_sync.json`）。
+- 表 1 `articles`（`tblpqvJgbNn6OHYD`）：`待分诊收件箱` 视图优先依赖 `核心主张`/`可保留的证据`/`反例与局限`/`改判条件`/`下一步核查` 等展示列；新建行仅填充空单元格，严禁覆写已有人工内容与人类列（`R0分诊动作`/`评估进度`/`我的初判`/`我的结论`/`AI 参考评读`）。
+- 表 3 `rules`（`tblhPjPdxhNUYt2g`）：脚本仅可创建 `审批与生命周期="草案待审"` 的候选补丁；人工审批为 `已注入生效` / `升维为代码校验` 后经 `--sync-guardrails` 只读导出至 `cache_data/active_guardrails.json`。
