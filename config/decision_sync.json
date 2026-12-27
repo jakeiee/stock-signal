@@ -61,7 +61,12 @@
         "published_at",
         "external_url",
         "feishu_url",
-        "topic"
+        "topic",
+        "core_thesis",
+        "retained_evidence",
+        "counterexamples_limits",
+        "falsification_condition",
+        "next_check"
       ],
       "script_exclusive_fields": [
         "article_id",
@@ -178,6 +183,11 @@
       "external_url": { "name": "外部原文", "field_id": "fld0jOdiIy" },
       "feishu_url": { "name": "飞书原文", "field_id": "fldguZAdbW" },
       "topic": { "name": "主题", "field_id": "fldCKlP4vi" },
+      "core_thesis": { "name": "核心主张", "field_id": "fldgC6xMZb" },
+      "retained_evidence": { "name": "可保留的证据", "field_id": "fldMwBF0CO" },
+      "counterexamples_limits": { "name": "反例与局限", "field_id": "fldoxqGRO4" },
+      "falsification_condition": { "name": "改判条件", "field_id": "fld1pG0KOV" },
+      "next_check": { "name": "下一步核查", "field_id": "fld7qRlzWM" },
       "eval_progress": { "name": "评估进度", "field_id": "fldYGPqFbo" },
       "eval_date": { "name": "评估日期", "field_id": "fldunYlBaM" },
       "my_initial_view": { "name": "我的初判", "field_id": "fldVJpKSP6" },

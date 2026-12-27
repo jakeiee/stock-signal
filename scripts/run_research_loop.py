@@ -93,7 +93,8 @@ def _print_human_summary(result: Dict[str, Any], *, is_check: bool) -> None:
         t = result["triage"]
         print(
             f"  triage: theses={t.get('triaged_count')} conflicts={t.get('conflict_count')} "
-            f"feishu_planned={t.get('feishu_planned_count')} feishu_written={t.get('feishu_synced_count')}"
+            f"feishu_planned={t.get('feishu_planned_count')} feishu_written={t.get('feishu_synced_count')} "
+            f"skipped_non_inbox={t.get('skipped_non_inbox_source', 0)}"
         )
     if "verify" in result:
         v = result["verify"]

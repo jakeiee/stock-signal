@@ -278,7 +278,7 @@ jobs:
                   rows.append(("门控 gate", f"total={g(data, 'gate', 'gated_count')}", f"verdicts={g(data, 'gate', 'verdict_counts')}"))
               if "triage" in data:
                   t = data["triage"]
-                  rows.append(("分诊 triage", f"theses={t.get('triaged_count')}", f"feishu_planned={t.get('feishu_planned_count')} written={t.get('feishu_synced_count')}"))
+                  rows.append(("分诊 triage", f"theses={t.get('triaged_count')}", f"feishu_planned={t.get('feishu_planned_count')} written={t.get('feishu_synced_count')} skipped_non_inbox={t.get('skipped_non_inbox_source', 0)}"))
               if "verify" in data:
                   v = data["verify"]
                   rows.append(("核验 verify", f"briefs={v.get('verified_count')}", f"verdicts={v.get('verdict_counts')}"))

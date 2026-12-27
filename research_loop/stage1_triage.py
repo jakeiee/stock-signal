@@ -19,7 +19,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from data_access.content.dedup import canonicalize_url
-from data_access.content.models import CanonicalArticle, utc_now_iso
+from data_access.content.models import (
+    DEFAULT_SOURCES_CONFIG_PATH,
+    CanonicalArticle,
+    load_content_sources,
+    utc_now_iso,
+)
 from data_access.content.store import ResearchLoopStore
 from data_access.paths import PROJECT_ROOT
 from decision_ops.sync_service import DecisionSyncService, _extract_cell_text
@@ -756,6 +761,131 @@ def _build_feishu_conflict_summary(thesis: ThesisCard) -> str:
     return text[:500]
 
 
+def _build_core_thesis_text(thesis: ThesisCard) -> str:
+    """生成写入表 1 `核心主张` 的精炼结构化要点（干净无裸 URL 无导语）。"""
+    clean_summary = re.sub(r"https?://\S+", "", thesis.core_summary or "").strip()
+    clean_summary = re.sub(r"\s+", " ", clean_summary)
+    if not clean_summary:
+        clean_summary = (thesis.title or thesis.primary_asset or "宏观/资产配置框架").strip()
+    text = f"[{thesis.direction}/{thesis.horizon}] {clean_summary}"
+    return text[:260]
+
+
+_METRIC_LABELS_ZH: Dict[str, str] = {
+    "dividend_yield": "股息率",
+    "premium_pct": "溢价率",
+    "pe": "PE",
+    "pb": "PB",
+    "cape": "CAPE",
+    "erp": "ERP",
+    "drawdown": "回撤",
+    "bps_change": "基点变化",
+    "rate_pct": "收益率/利率",
+}
+
+
+def _build_retained_evidence_text(article: CanonicalArticle, thesis: ThesisCard) -> str:
+    """生成写入表 1 `可保留的证据` 的硬数据清单 + 信源与原文链接。"""
+    lines: List[str] = []
+    if thesis.numeric_claims:
+        items: List[str] = []
+        for claim in thesis.numeric_claims[:5]:
+            metric = _METRIC_LABELS_ZH.get(str(claim.get("metric") or ""), str(claim.get("metric") or "指标"))
+            raw = str(claim.get("raw") or "").strip()
+            items.append(f"{metric}({raw})" if raw else f"{metric}={claim.get('value')}")
+        lines.append("硬数字主张: " + "；".join(items))
+    else:
+        lines.append("硬数字主张: 正文未抽取到显式定量指标（偏策略框架/理念阐述，核验需补一手数据）")
+
+    if thesis.related_etf_sectors:
+        lines.append(f"关联标的: {thesis.related_etf_sectors}")
+
+    author = (article.author_name or article.source_key or "").strip()
+    source_line = f"来源信源: {article.source_key} (Tier {article.source_tier})"
+    if author and author != article.source_key:
+        source_line += f" | 作者: {author}"
+    lines.append(source_line)
+
+    clean_url = (article.canonical_url or "").strip()
+    if clean_url.lower().startswith(("http://", "https://")):
+        lines.append(f"原文链接: {clean_url}")
+    elif clean_url:
+        lines.append(f"原文定位: {clean_url}")
+
+    return "\n".join(lines)[:600]
+
+
+def _build_counterexamples_limits_text(thesis: ThesisCard) -> str:
+    """生成写入表 1 `反例与局限` 的护栏冲突提醒 + 确定性局限提示。"""
+    lines: List[str] = []
+    guardrails = [c for c in thesis.conflicts if c.get("type") == "GUARDRAIL_CONFLICT"]
+    oppositions = [c for c in thesis.conflicts if c.get("type") == "CROSS_SOURCE_OPPOSITION"]
+    challenges = [c for c in thesis.conflicts if c.get("type") == "HOLDINGS_CHALLENGE"]
+
+    for g in guardrails[:3]:
+        lines.append(f"[护栏提醒 {g.get('rule_id', '')}/{g.get('severity', 'WARN')}] {g.get('detail', '')}")
+    for op in oppositions[:2]:
+        lines.append(f"[跨信源冲突] {op.get('detail', '')}")
+    for ch in challenges[:2]:
+        lines.append(f"[挑战现有持仓] {ch.get('detail', '')}")
+
+    if not thesis.numeric_claims:
+        lines.append("定量局限: 缺少可复核硬数据支撑，存在叙事归纳或幸存者偏差风险。")
+    lines.append("口径与采纳边界: 单源观点未经 Stage 2 一手数据定量复核与口径对齐前，勿直接作为实盘调仓依据。")
+    return "\n".join(lines)[:500]
+
+
+_BOND_SERIES = frozenset({"etf:511010", "etf:511020", "etf:511090", "etf:511360", "macro:CN10Y", "macro:US10Y", "macro:US_CN_10Y_SPREAD"})
+_DIVIDEND_SERIES = frozenset({"etf:512890", "etf:510880", "etf:560700", "etf:513630", "dy:csindex:H30269", "dy:csindex:000922"})
+_BROAD_A_SERIES = frozenset({"etf:510300", "etf:510500", "etf:159915", "val:csindex:000300:pe2"})
+_GOLD_SERIES = frozenset({"etf:518880"})
+
+
+def _build_falsification_condition_text(thesis: ThesisCard) -> str:
+    """基于关联标的与主题生成结构化改判/证伪条件。"""
+    asset_set = set(thesis.assets)
+    topic = thesis.topic or ""
+    conditions: List[str] = []
+
+    if (asset_set & _QDII_SERIES) or topic == "海外投资":
+        conditions.append("QDII 场内溢价率 ≥ 5%（触碰 R-002 一票否决线），或标普500/纳指有效跌破 10M 均线且 CAPE/盈利假设逆转")
+    if (asset_set & _DIVIDEND_SERIES) or topic == "红利":
+        conditions.append("全收益口径股息率跌破历史合理下沿（如 <4.5%）或指数编制修订导致旧分位失效（R-003）")
+    if (asset_set & _BOND_SERIES) or topic == "债券":
+        conditions.append("CN10Y/US10Y 关键国债收益率反向突破 ≥30bp，或央行政策/通胀路径证伪原久期判断（R-009）")
+    if (asset_set & _HIGH_BETA_TECH_SERIES) or topic in ("港股", "科技"):
+        conditions.append("标的收盘有效跌破 10M 月线趋势防线，或基本面/流动性证伪（严禁凭静态 PE 低位抄底，R-006）")
+    if (asset_set & _GOLD_SERIES) or topic == "黄金":
+        conditions.append("美国实际利率（DFII10）持续上行破位或金价跌破 10M 均线（不作零回撤现金替代，R-008）")
+    if (asset_set & _BROAD_A_SERIES) or topic == "宽基":
+        conditions.append("沪深300调和平均 PE2 与 5 年滚动 ERP 分位逆转至高估区，或跌破 10M 均线趋势保护")
+
+    if not conditions:
+        conditions.append("核心资产 5 年滚动估值分位/ERP 逆转、关联标的跌破 10M 均线，或一手数据复核显示核心假设不成立")
+
+    deduped = list(dict.fromkeys(conditions))[:2]
+    return "；\n".join(f"{idx + 1}. {c}" for idx, c in enumerate(deduped))[:400]
+
+
+def _build_next_check_text(article: CanonicalArticle, thesis: ThesisCard) -> str:
+    """生成 1~2 条具体可执行的核查动作（含 Stage 2 核验报告路径提示）。"""
+    scope = thesis.related_etf_sectors or thesis.topic or "相关标的"
+    steps: List[str] = [
+        f"1. 查阅 Stage 2 定量核验简报 outputs/research_briefs/{article.article_id}.md，核对 {scope} 的一手估值/利率/溢价口径；"
+    ]
+    real_conflicts = [c for c in thesis.conflicts if c.get("type") != "PORTFOLIO_CORE_HIT"]
+    if real_conflicts:
+        tags = ", ".join(
+            dict.fromkeys(str(c.get("rule_id") or c.get("type") or "") for c in real_conflicts if c.get("rule_id") or c.get("type"))
+        )
+        steps.append(f"2. 重点复核冲突/护栏告警（{tags}），确认口径是否成立后再决定 R0 分诊动作。")
+    elif thesis.assets:
+        steps.append("2. 对照 config/target_portfolio.json 目标桶权重与实盘偏离度，完成 R0 分诊（收藏 / 转 R1 / 升 R2 / 略过）。")
+    else:
+        steps.append("2. 评估该投资策略/配置框架是否可沉淀为组合纪律或规则补丁，完成 R0 分诊动作。")
+    return "\n".join(steps)[:400]
+
+
 def _normalize_date_for_feishu(published_at: str) -> Optional[str]:
     text = (published_at or "").strip()
     if len(text) >= 10:
@@ -878,6 +1008,11 @@ def sync_article_to_feishu(
         "title": article.title or thesis.title,
         "author": article.author_name or article.source_key,
         "topic": thesis.topic if thesis.topic in FEISHU_TOPICS else "其他",
+        "core_thesis": _build_core_thesis_text(thesis),
+        "retained_evidence": _build_retained_evidence_text(article, thesis),
+        "counterexamples_limits": _build_counterexamples_limits_text(thesis),
+        "falsification_condition": _build_falsification_condition_text(thesis),
+        "next_check": _build_next_check_text(article, thesis),
         # script_exclusive_fields（AI 独占列）
         "article_id": article.article_id,
         "source_tier_label": f"Tier {article.source_tier} | {article.source_key}",
@@ -915,6 +1050,18 @@ def sync_article_to_feishu(
     return result
 
 
+def _load_default_source_route_map() -> Dict[str, bool]:
+    """从默认 `config/content_sources.json` 加载各信源 `route_to_table1` 映射（缺省 True）。"""
+    try:
+        return {
+            str(s.get("source_key")): bool(s.get("route_to_table1", True))
+            for s in load_content_sources(DEFAULT_SOURCES_CONFIG_PATH, enabled_only=False)
+            if s.get("source_key")
+        }
+    except Exception:
+        return {}
+
+
 def triage_articles(
     store: ResearchLoopStore,
     articles_with_gates: Sequence[Tuple[CanonicalArticle, GateResult]],
@@ -922,12 +1069,20 @@ def triage_articles(
     entity_dict: Optional[EntityDictionary] = None,
     position_config: Optional[Mapping[str, Any]] = None,
     sync_service: Optional[DecisionSyncService] = None,
+    source_route_to_table1: Optional[Mapping[str, bool]] = None,
     dry_run: bool = False,
     window_days: int = 7,
 ) -> Dict[str, Any]:
-    """批量执行 Stage 1：ThesisCard 抽取 + 7 日冲突检测 + SQLite 落库 + 表 1 幂等写入。"""
+    """批量执行 Stage 1：ThesisCard 抽取 + 7 日冲突检测 + SQLite 落库 + 表 1 幂等写入。
+
+    `route_to_table1=False` 的信源（如 L0 官方公告、央行/学术工作论文）照常落库 SQLite
+    并供 Stage 2 核验与 Stage 4 Drift 监测使用，但跳过写入飞书表 1 待分诊收件箱。
+    """
     dic = entity_dict or load_entity_dictionary()
     pos_cfg = position_config if position_config is not None else _safe_load_json(DEFAULT_POSITION_CONFIG_PATH)
+    route_map: Mapping[str, bool] = (
+        source_route_to_table1 if source_route_to_table1 is not None else _load_default_source_route_map()
+    )
 
     recent_theses = store.list_theses(limit=300)
     feishu_records_cache: Optional[List[Dict[str, Any]]] = None
@@ -941,6 +1096,7 @@ def triage_articles(
 
     cards: List[ThesisCard] = []
     feishu_results: List[Dict[str, Any]] = []
+    skipped_non_inbox_articles: List[Dict[str, Any]] = []
     conflict_count = 0
 
     for article, gate in articles_with_gates:
@@ -972,54 +1128,81 @@ def triage_articles(
         if thesis.conflict_flag:
             conflict_count += 1
 
-        # 持久化到 SQLite theses 表
+        # 持久化到 SQLite theses 表（无论 route_to_table1 真假，均照常落库供 Stage 2 / Stage 4 Drift 使用）
         rec = thesis.to_store_record()
         store.upsert_thesis(rec)
         recent_theses.insert(0, rec)
         cards.append(thesis)
 
-        # 仅 PASS_DEEP 文章同步至飞书表 1
-        if gate.verdict == "PASS_DEEP" and sync_service is not None:
-            sync_res = sync_article_to_feishu(
-                article,
-                thesis,
-                sync_service,
-                existing_records=feishu_records_cache,
-                dry_run=dry_run,
-            )
-            feishu_results.append(sync_res)
-            rid = sync_res.get("record_id")
-            # 批内建新行后同步更新本地缓存，防同批出现相同 URL/article_id 重复建行
-            if feishu_records_cache is not None and not sync_res.get("matched_existing") and sync_res.get("patch"):
-                feishu_records_cache.append(
+        # 仅 PASS_DEEP 且 route_to_table1=True（默认 True）的文章同步至飞书表 1
+        if gate.verdict == "PASS_DEEP":
+            raw_meta = article.raw_meta if isinstance(article.raw_meta, Mapping) else {}
+            if source_route_to_table1 is not None:
+                should_route_table1 = bool(route_map.get(article.source_key, raw_meta.get("route_to_table1", True)))
+            elif "route_to_table1" in raw_meta:
+                should_route_table1 = bool(raw_meta["route_to_table1"])
+            else:
+                should_route_table1 = bool(route_map.get(article.source_key, True))
+
+            if not should_route_table1:
+                skipped_non_inbox_articles.append(
                     {
-                        "record_id": str(rid or f"planned_{article.article_id}"),
-                        "fields": dict(sync_res["patch"]),
+                        "article_id": article.article_id,
+                        "source_key": article.source_key,
+                        "title": article.title,
                     }
                 )
-            if rid and not dry_run:
-                store.update_article_gate(
-                    article.article_id,
-                    gate_verdict=gate.verdict,
-                    gate_score=gate.score,
-                    gate_reason=gate.reason,
-                    feishu_record_id=str(rid),
-                    status="TRIAGED",
+                if not dry_run:
+                    store.update_article_gate(
+                        article.article_id,
+                        gate_verdict=gate.verdict,
+                        gate_score=gate.score,
+                        gate_reason=gate.reason,
+                        status="TRIAGED",
+                    )
+            elif sync_service is not None:
+                sync_res = sync_article_to_feishu(
+                    article,
+                    thesis,
+                    sync_service,
+                    existing_records=feishu_records_cache,
+                    dry_run=dry_run,
                 )
-            elif not dry_run:
-                store.update_article_gate(
-                    article.article_id,
-                    gate_verdict=gate.verdict,
-                    gate_score=gate.score,
-                    gate_reason=gate.reason,
-                    status="TRIAGED",
-                )
+                feishu_results.append(sync_res)
+                rid = sync_res.get("record_id")
+                # 批内建新行后同步更新本地缓存，防同批出现相同 URL/article_id 重复建行
+                if feishu_records_cache is not None and not sync_res.get("matched_existing") and sync_res.get("patch"):
+                    feishu_records_cache.append(
+                        {
+                            "record_id": str(rid or f"planned_{article.article_id}"),
+                            "fields": dict(sync_res["patch"]),
+                        }
+                    )
+                if rid and not dry_run:
+                    store.update_article_gate(
+                        article.article_id,
+                        gate_verdict=gate.verdict,
+                        gate_score=gate.score,
+                        gate_reason=gate.reason,
+                        feishu_record_id=str(rid),
+                        status="TRIAGED",
+                    )
+                elif not dry_run:
+                    store.update_article_gate(
+                        article.article_id,
+                        gate_verdict=gate.verdict,
+                        gate_score=gate.score,
+                        gate_reason=gate.reason,
+                        status="TRIAGED",
+                    )
 
     return {
         "triaged_count": len(cards),
         "conflict_count": conflict_count,
         "feishu_synced_count": sum(1 for r in feishu_results if r.get("written")),
         "feishu_planned_count": len(feishu_results),
+        "skipped_non_inbox_source": len(skipped_non_inbox_articles),
+        "skipped_non_inbox_articles": skipped_non_inbox_articles,
         "theses": [c.to_dict() for c in cards],
         "feishu_results": feishu_results,
     }

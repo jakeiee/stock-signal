@@ -2414,6 +2414,217 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("adapter=openapi", err_msg)
         self.assertIn(articles_tid, err_msg)
 
+    # ── 16. 收件箱提纯：法定格式噪音硬拦截 + route_to_table1 解耦 + 5 可见列回填 ──
+
+    def test_gate0_blocks_statutory_filing_noise_even_tier_s_and_manual_deep(self) -> None:
+        noisy_titles = [
+            "博时标普500交易型开放式指数证券投资基金基金合同",
+            "上证红利交易型开放式指数证券投资基金托管协议",
+            "博时标普500交易型开放式指数证券投资基金更新招募说明书",
+            "华泰柏瑞沪深300ETF基金产品资料概要更新",
+            "盈富基金發行章程及基金說明書",
+            "某ETF份额发售公告与上市交易公告书",
+            "2026年12月资产净值公告",
+            "关于2027年节假日休市安排的通知",
+            "人民银行关于储值账户运营与支付机构变更许可公告",
+        ]
+        for idx, title in enumerate(noisy_titles):
+            art = CanonicalArticle(
+                article_id=f"stat_noise_{idx}",
+                source_key="core_etf_filings",
+                channel_type="official_filing",
+                source_tier="S",
+                author_name="交易所公告",
+                title=title,
+                canonical_url=f"https://example.com/filing/{idx}.pdf",
+                published_at="2026-12-27T08:00:00Z",
+                language="zh",
+                plain_text="沪深300(510300)与标普500(513500)基金份额持有人大会及合同条款，股息率5.8%，收益率8.2%。" * 8,
+                image_count=5,
+                raw_meta={"manual_deep": True, "force_deep": True},
+            )
+            res = evaluate_article_gate(art, entity_dict=self.entity_dict)
+            self.assertEqual("REJECT", res.verdict, msg=f"Must reject statutory filing: {title}")
+            self.assertEqual("STATUTORY_FILING_NOISE", res.reject_reason, msg=title)
+            self.assertIn("STATUTORY_FILING_NOISE", res.flags)
+            self.assertEqual(0.0, res.score)
+
+        # 正向对照：普通策略干货正文顺带提及“招募说明书/基金合同”，绝不误杀
+        strategy_art = _make_rich_dividend_article("strategy_mentions_prospectus")
+        strategy_art.plain_text += "\n\n附注：筛选ETF前建议顺手翻一下招募说明书和基金合同里的管理费与托管费条款。"
+        strategy_art.clean_markdown = strategy_art.plain_text
+        res_ok = evaluate_article_gate(strategy_art, entity_dict=self.entity_dict)
+        self.assertEqual("PASS_DEEP", res_ok.verdict)
+        self.assertIsNone(res_ok.reject_reason)
+
+    def test_route_to_table1_false_skips_feishu_but_keeps_sqlite_and_drift(self) -> None:
+        from research_loop.stage4_drift import detect_narrative_drift
+
+        # 1) L0 实质性暂停申购公告（非格式噪音，PASS_DEEP，但 route_to_table1=False）
+        l0_art = CanonicalArticle(
+            article_id="art_l0_suspend_513500",
+            source_key="core_etf_filings",
+            channel_type="official_filing",
+            source_tier="S",
+            author_name="博时基金",
+            title="博时标普500ETF(513500)关于暂停申购业务及溢价风险提示公告",
+            canonical_url="https://example.com/l0/513500-suspend",
+            published_at="2026-12-27T09:00:00Z",
+            language="zh",
+            plain_text=(
+                "博时标普500ETF(513500)近期场内交易价格显著高于参考净值，溢价率达 6.8%，"
+                "因外汇额度紧张，基金管理人决定自2026年12月28日起暂停申购业务。"
+                "投资者高溢价追买可能面临较大回撤风险，建议密切关注折溢价率变化。" * 4
+            ),
+        )
+        # 2) 策略干货博客（PASS_DEEP 且 route_to_table1=True）
+        blog_art = CanonicalArticle(
+            article_id="art_ern_tips_01",
+            source_key="earlyretirementnow",
+            channel_type="rss",
+            source_tier="A",
+            author_name="Karsten Jeske",
+            title="Can a TIPS Allocation Raise Safe Withdrawal Rate and Bond Duration Balance?",
+            canonical_url="https://earlyretirementnow.com/2026/12/20/tips-swr/",
+            published_at="2026-12-20T10:00:00Z",
+            language="en",
+            plain_text=(
+                "## Empirical Asset Allocation and Bond TIPS Study\n\n"
+                "Using historical data from 1926 to 2026, we backtest a 60/40 equity and fixed income portfolio "
+                "combining S&P 500 index funds (513500), 10-year Treasury bonds (US10Y, 511010), and TIPS.\n\n"
+                "When real yield rises by 80 bps to 2.2% and CAPE stands at 32.5, adding a 20% TIPS ladder "
+                "reduces max drawdown from 34.5% to 21.8% while improving safe withdrawal rate by 0.45%.\n\n"
+                "However, caveats and limitations exist: inflation shocks and duration risk can hurt long-term bonds "
+                "if policy rate stays elevated. Rebalancing discipline remains essential for portfolio construction.\n"
+            ) * 3,
+        )
+
+        self.store.upsert_article(l0_art, write_markdown=False)
+        self.store.upsert_article(blog_art, write_markdown=False)
+        g_l0 = evaluate_article_gate(l0_art, entity_dict=self.entity_dict)
+        g_blog = evaluate_article_gate(blog_art, entity_dict=self.entity_dict)
+        self.assertEqual("PASS_DEEP", g_l0.verdict)
+        self.assertEqual("PASS_DEEP", g_blog.verdict)
+
+        articles_tid = self.sync_config["tables"]["articles"]["table_id"]
+        bitable = FakeBitableAdapter(records_by_table={articles_tid: []})
+        svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=bitable,
+            series_provider=FakeSeriesProvider(),
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "route_t1.db"),
+        )
+
+        triage_out = triage_articles(
+            self.store,
+            [(l0_art, g_l0), (blog_art, g_blog)],
+            entity_dict=self.entity_dict,
+            sync_service=svc,
+            dry_run=False,
+        )
+        # 2 篇全部落库 SQLite theses，但仅策略博客写入表 1，L0 公告计入 skipped_non_inbox_source
+        self.assertEqual(2, triage_out["triaged_count"])
+        self.assertEqual(1, triage_out["skipped_non_inbox_source"])
+        self.assertEqual(1, triage_out["feishu_synced_count"])
+        self.assertEqual(1, len(bitable.writes))
+        self.assertEqual("art_ern_tips_01", bitable.writes[0]["fields"]["article_id"])
+
+        # L0 公告虽未污染表 1，但照常喂给 Stage 4 Drift 监测触发 L0_FILING_EVENT
+        watch_records = [
+            {
+                "record_id": "recWatchQdii",
+                "fields": {
+                    "预测命题": "标普500ETF(513500) 长期配置",
+                    "风险档位": "R2实盘决策",
+                    "纪律执行状态": "正常监测",
+                    "自动结算状态": "PENDING",
+                    "判定规则Spec": json.dumps(
+                        {
+                            "version": "1.0",
+                            "kind": "price_return",
+                            "series": "etf:513500",
+                            "operator": "gt",
+                            "threshold": 0.0,
+                            "window_days": 90,
+                        }
+                    ),
+                },
+            }
+        ]
+        # 透传 channel_type 供 Stage 4 识别 L0_FILING_EVENT
+        drift_theses = [
+            {**t, "channel_type": "official_filing" if t["source_key"] == "core_etf_filings" else "rss"}
+            for t in triage_out["theses"]
+        ]
+        dr = detect_narrative_drift(
+            self.store,
+            watch_records=watch_records,
+            recent_theses=drift_theses,
+            entity_dict=self.entity_dict,
+            signal_snapshot_path=self.tmp_dir / "missing_sig.json",
+            as_of="2026-12-27",
+            now_iso="2026-12-27T12:00:00Z",
+            dry_run=True,
+        )
+        drift_types = {a["drift_type"] for a in dr["active_alerts"]}
+        self.assertIn("L0_FILING_EVENT", drift_types)
+
+    def test_stage1_populates_five_visible_columns_and_protects_human_cells(self) -> None:
+        articles_tid = self.sync_config["tables"]["articles"]["table_id"]
+        human_row = {
+            "record_id": "recHumanRow01",
+            "fields": {
+                "文章标题": "人类已评估红利文章",
+                "外部原文": "https://mp.weixin.qq.com/s/human_protected_01",
+                "核心主张": "人类手写核心主张，绝不可被覆写",
+                "可保留的证据": "人类手写证据笔记",
+                "我的初判": "人类初判不可动",
+                "R0分诊动作": "升R2研究",
+            },
+        }
+        bitable = FakeBitableAdapter(records_by_table={articles_tid: [human_row]})
+        svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=bitable,
+            series_provider=FakeSeriesProvider(),
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "visible_cols.db"),
+        )
+
+        # (1) 新行创建：5 个可见列全部自动填满，且核心主张无裸 URL、可保留的证据含原文链接
+        new_art = _make_rich_dividend_article("art_visible_new_01")
+        g_new = evaluate_article_gate(new_art, entity_dict=self.entity_dict)
+        card_new = extract_thesis_card(new_art, gate_result=g_new, entity_dict=self.entity_dict)
+        res_new = sync_article_to_feishu(new_art, card_new, svc, dry_run=False)
+        self.assertTrue(res_new["written"])
+        created_fields = bitable.writes[0]["fields"]
+        for col in ("核心主张", "可保留的证据", "反例与局限", "改判条件", "下一步核查"):
+            self.assertIn(col, created_fields, msg=f"Missing visible col: {col}")
+            self.assertTrue(str(created_fields[col]).strip(), msg=f"Empty visible col: {col}")
+        self.assertNotIn("http://", created_fields["核心主张"])
+        self.assertNotIn("https://", created_fields["核心主张"])
+        self.assertIn("原文链接:", created_fields["可保留的证据"])
+        self.assertIn(new_art.canonical_url, created_fields["可保留的证据"])
+        self.assertIn("outputs/research_briefs/art_visible_new_01.md", created_fields["下一步核查"])
+
+        # (2) 存量人工行更新：非空人工列 100% 保护不覆写，仅空单元格安全补填
+        upd_art = _make_rich_dividend_article("art_visible_upd_01")
+        upd_art.canonical_url = "https://mp.weixin.qq.com/s/human_protected_01"
+        g_upd = evaluate_article_gate(upd_art, entity_dict=self.entity_dict)
+        card_upd = extract_thesis_card(upd_art, gate_result=g_upd, entity_dict=self.entity_dict)
+        res_upd = sync_article_to_feishu(upd_art, card_upd, svc, dry_run=False)
+        self.assertTrue(res_upd["matched_existing"])
+        self.assertTrue(res_upd["written"])
+        upd_fields = bitable.writes[1]["fields"]
+        # 已由人类填写的列绝不出现在 patch 中
+        self.assertNotIn("核心主张", upd_fields)
+        self.assertNotIn("可保留的证据", upd_fields)
+        self.assertNotIn("我的初判", upd_fields)
+        self.assertNotIn("R0分诊动作", upd_fields)
+        # 原本为空的 3 个可见列可被安全补填
+        self.assertIn("反例与局限", upd_fields)
+        self.assertIn("改判条件", upd_fields)
+        self.assertIn("下一步核查", upd_fields)
+
 
 if __name__ == "__main__":
     unittest.main()

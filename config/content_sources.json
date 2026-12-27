@@ -28,9 +28,22 @@
       "channel_type": "feishu_inbox",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": true,
       "language": "mixed",
-      "topics": ["index_fund", "bond_fixed_income", "macro", "manual_curated"],
-      "portfolio_tags": ["511360", "511010", "510300", "512890", "513500", "518880"],
+      "topics": [
+        "index_fund",
+        "bond_fixed_income",
+        "macro",
+        "manual_curated"
+      ],
+      "portfolio_tags": [
+        "511360",
+        "511010",
+        "510300",
+        "512890",
+        "513500",
+        "518880"
+      ],
       "url": "",
       "table_ref": "config/decision_sync.json#tables.articles.views.inbox",
       "poll_interval_minutes": 60,
@@ -43,9 +56,20 @@
       "channel_type": "wechat",
       "source_tier": "A",
       "enabled": true,
+      "route_to_table1": true,
       "language": "zh",
-      "topics": ["index_fund", "dividend_factor", "quant_fund", "valuation"],
-      "portfolio_tags": ["512890", "510300", "510880", "513500"],
+      "topics": [
+        "index_fund",
+        "dividend_factor",
+        "quant_fund",
+        "valuation"
+      ],
+      "portfolio_tags": [
+        "512890",
+        "510300",
+        "510880",
+        "513500"
+      ],
       "url": "https://mp.weixin.qq.com/",
       "book_id": "MP_WXS_3235615385",
       "mp_name": "葫芦军师",
@@ -60,9 +84,19 @@
       "channel_type": "rss",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "en",
-      "topics": ["central_bank_rates", "bond_fixed_income", "macro"],
-      "portfolio_tags": ["511010", "511360", "513500", "518880"],
+      "topics": [
+        "central_bank_rates",
+        "bond_fixed_income",
+        "macro"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "511360",
+        "513500",
+        "518880"
+      ],
       "url": "https://www.federalreserve.gov/feeds/press_monetary.xml",
       "feed_format": "rss2",
       "fetch_full_body": true,
@@ -76,9 +110,19 @@
       "channel_type": "rss",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "en",
-      "topics": ["bond_fixed_income", "central_bank_rates", "macro", "asset_allocation"],
-      "portfolio_tags": ["511010", "513500", "518880"],
+      "topics": [
+        "bond_fixed_income",
+        "central_bank_rates",
+        "macro",
+        "asset_allocation"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "513500",
+        "518880"
+      ],
       "url": "https://www.federalreserve.gov/feeds/feds_notes.xml",
       "feed_format": "rss2",
       "fetch_full_body": true,
@@ -92,9 +136,20 @@
       "channel_type": "rss",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "en",
-      "topics": ["bond_fixed_income", "central_bank_rates", "treasury_liquidity", "macro"],
-      "portfolio_tags": ["511010", "511360", "513500", "518880"],
+      "topics": [
+        "bond_fixed_income",
+        "central_bank_rates",
+        "treasury_liquidity",
+        "macro"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "511360",
+        "513500",
+        "518880"
+      ],
       "url": "https://libertystreeteconomics.newyorkfed.org/feed/",
       "feed_format": "rss2",
       "fetch_full_body": false,
@@ -108,9 +163,20 @@
       "channel_type": "rss",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "en",
-      "topics": ["central_bank_rates", "bond_fixed_income", "global_liquidity", "index_fund"],
-      "portfolio_tags": ["511010", "511360", "513500", "518880"],
+      "topics": [
+        "central_bank_rates",
+        "bond_fixed_income",
+        "global_liquidity",
+        "index_fund"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "511360",
+        "513500",
+        "518880"
+      ],
       "url": "https://www.bis.org/doclist/wppubls.rss",
       "feed_format": "rdf",
       "fetch_full_body": true,
@@ -124,9 +190,20 @@
       "channel_type": "rss",
       "source_tier": "A",
       "enabled": true,
+      "route_to_table1": true,
       "language": "en",
-      "topics": ["bond_fixed_income", "duration", "credit_spread", "central_bank_rates"],
-      "portfolio_tags": ["511010", "511360", "511020", "511090"],
+      "topics": [
+        "bond_fixed_income",
+        "duration",
+        "credit_spread",
+        "central_bank_rates"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "511360",
+        "511020",
+        "511090"
+      ],
       "url": "https://www.bondvigilantes.com/feed/",
       "feed_format": "rss2",
       "fetch_full_body": false,
@@ -140,9 +217,19 @@
       "channel_type": "rss",
       "source_tier": "A",
       "enabled": true,
+      "route_to_table1": true,
       "language": "en",
-      "topics": ["index_fund", "dividend_factor", "trend_following", "asset_allocation"],
-      "portfolio_tags": ["510300", "512890", "513500"],
+      "topics": [
+        "index_fund",
+        "dividend_factor",
+        "trend_following",
+        "asset_allocation"
+      ],
+      "portfolio_tags": [
+        "510300",
+        "512890",
+        "513500"
+      ],
       "url": "https://alphaarchitect.com/feed/",
       "feed_format": "rss2",
       "fetch_full_body": false,
@@ -156,9 +243,19 @@
       "channel_type": "rss",
       "source_tier": "A",
       "enabled": true,
+      "route_to_table1": true,
       "language": "en",
-      "topics": ["index_fund", "asset_allocation", "bond_fixed_income", "erp_valuation"],
-      "portfolio_tags": ["511010", "513500", "510300"],
+      "topics": [
+        "index_fund",
+        "asset_allocation",
+        "bond_fixed_income",
+        "erp_valuation"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "513500",
+        "510300"
+      ],
       "url": "https://elmwealth.com/feed/",
       "feed_format": "rss2",
       "fetch_full_body": false,
@@ -172,9 +269,20 @@
       "channel_type": "rss",
       "source_tier": "A",
       "enabled": true,
+      "route_to_table1": true,
       "language": "en",
-      "topics": ["index_fund", "etf_portfolio", "bond_fixed_income", "gold_macro"],
-      "portfolio_tags": ["513500", "511010", "518880", "512890"],
+      "topics": [
+        "index_fund",
+        "etf_portfolio",
+        "bond_fixed_income",
+        "gold_macro"
+      ],
+      "portfolio_tags": [
+        "513500",
+        "511010",
+        "518880",
+        "512890"
+      ],
       "url": "https://www.bankeronwheels.com/feed/",
       "feed_format": "rss2",
       "fetch_full_body": false,
@@ -183,14 +291,126 @@
       "probe_status": "verified_2026-12-27: HTTP 200 (3.22s, 10 items, inline content:encoded)"
     },
     {
+      "source_key": "earlyretirementnow",
+      "name": "Early Retirement Now (SWR & Asset Allocation)",
+      "channel_type": "rss",
+      "source_tier": "A",
+      "enabled": true,
+      "route_to_table1": true,
+      "language": "en",
+      "topics": [
+        "asset_allocation",
+        "index_fund",
+        "bond_fixed_income",
+        "risk_parity"
+      ],
+      "portfolio_tags": [
+        "513500",
+        "511010",
+        "510300",
+        "518880"
+      ],
+      "url": "https://earlyretirementnow.com/feed/",
+      "feed_format": "rss2",
+      "fetch_full_body": false,
+      "poll_interval_minutes": 1440,
+      "max_items": 10,
+      "probe_status": "verified_2026-12-27: HTTP 200 (10 items, inline full body ~4000-10000 words, SWR/TIPS/Risk Parity/International Equity 3/3 PASS_DEEP)"
+    },
+    {
+      "source_key": "ofdollarsanddata",
+      "name": "Of Dollars And Data (Nick Maggiulli)",
+      "channel_type": "rss",
+      "source_tier": "A",
+      "enabled": true,
+      "route_to_table1": true,
+      "language": "en",
+      "topics": [
+        "index_fund",
+        "asset_allocation",
+        "dca",
+        "wealth_building"
+      ],
+      "portfolio_tags": [
+        "513500",
+        "510300",
+        "511010"
+      ],
+      "url": "https://ofdollarsanddata.com/feed/",
+      "feed_format": "rss2",
+      "fetch_full_body": false,
+      "poll_interval_minutes": 1440,
+      "max_items": 10,
+      "probe_status": "verified_2026-12-27: HTTP 200 (10 items, inline content:encoded ~1200-1600 words, empirical index investing & DCA analysis)"
+    },
+    {
+      "source_key": "awealthofcommonsense",
+      "name": "A Wealth of Common Sense (Ben Carlson)",
+      "channel_type": "rss",
+      "source_tier": "A",
+      "enabled": true,
+      "route_to_table1": true,
+      "language": "en",
+      "topics": [
+        "index_fund",
+        "asset_allocation",
+        "market_signal",
+        "behavioral"
+      ],
+      "portfolio_tags": [
+        "513500",
+        "511010",
+        "518880"
+      ],
+      "url": "https://awealthofcommonsense.com/feed/",
+      "feed_format": "rss2",
+      "fetch_full_body": true,
+      "poll_interval_minutes": 1440,
+      "max_items": 10,
+      "probe_status": "verified_2026-12-27: HTTP 200 (10 items, linked HTML ~800-1600 words, index investing & portfolio behavior)"
+    },
+    {
+      "source_key": "behaviouralinvestment",
+      "name": "Behavioural Investment (Joe Wiggins)",
+      "channel_type": "rss",
+      "source_tier": "A",
+      "enabled": true,
+      "route_to_table1": true,
+      "language": "en",
+      "topics": [
+        "asset_allocation",
+        "index_fund",
+        "behavioral",
+        "decision_hygiene"
+      ],
+      "portfolio_tags": [
+        "513500",
+        "510300",
+        "511010"
+      ],
+      "url": "https://behaviouralinvestment.com/feed/",
+      "feed_format": "rss2",
+      "fetch_full_body": false,
+      "poll_interval_minutes": 1440,
+      "max_items": 10,
+      "probe_status": "verified_2026-12-27: HTTP 200 (10 items, inline content:encoded ~600-900 words, long-term investing & decision psychology)"
+    },
+    {
       "source_key": "ecb_press",
       "name": "ECB Press Releases",
       "channel_type": "rss",
       "source_tier": "S",
       "enabled": false,
+      "route_to_table1": false,
       "language": "en",
-      "topics": ["central_bank_rates", "bond_fixed_income"],
-      "portfolio_tags": ["511010", "518880"],
+      "topics": [
+        "central_bank_rates",
+        "bond_fixed_income"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "518880"
+      ],
       "url": "https://www.ecb.europa.eu/rss/press.html",
       "feed_format": "rss2",
       "fetch_full_body": true,
@@ -204,8 +424,12 @@
       "channel_type": "rss",
       "source_tier": "S",
       "enabled": false,
+      "route_to_table1": false,
       "language": "en",
-      "topics": ["macro", "bond_fixed_income"],
+      "topics": [
+        "macro",
+        "bond_fixed_income"
+      ],
       "url": "https://www.imf.org/en/Blogs/rss",
       "disabled_reason": "实测不可达(2026-12-27): HTTP 403 Cloudflare/WAF 拦截。"
     },
@@ -215,8 +439,12 @@
       "channel_type": "rss",
       "source_tier": "S",
       "enabled": false,
+      "route_to_table1": true,
       "language": "en",
-      "topics": ["bond_fixed_income", "credit_cycle"],
+      "topics": [
+        "bond_fixed_income",
+        "credit_cycle"
+      ],
       "url": "https://www.oaktreecapital.com/insights/rss",
       "disabled_reason": "实测不可达(2026-12-27): 官方已下线公开 RSS 端点(HTTP 404)，建议通过 feishu_inbox 人工投喂 PDF/链接。"
     },
@@ -226,8 +454,13 @@
       "channel_type": "rss",
       "source_tier": "A",
       "enabled": false,
+      "route_to_table1": true,
       "language": "en",
-      "topics": ["index_fund", "factor_investing", "asset_allocation"],
+      "topics": [
+        "index_fund",
+        "factor_investing",
+        "asset_allocation"
+      ],
       "url": "https://www.aqr.com/Insights/Research/RSS",
       "disabled_reason": "实测不可达(2026-12-27): 该地址重定向返回 HTML 页面(50KB)，无有效 XML/RSS 供稳定解析。"
     },
@@ -237,8 +470,13 @@
       "channel_type": "rss",
       "source_tier": "A",
       "enabled": false,
+      "route_to_table1": true,
       "language": "en",
-      "topics": ["index_fund", "asset_allocation", "valuation"],
+      "topics": [
+        "index_fund",
+        "asset_allocation",
+        "valuation"
+      ],
       "url": "https://www.researchaffiliates.com/en_us/publications/rss.xml",
       "disabled_reason": "实测不可达(2026-12-27): 端点返回 HTML 站点页而非 XML RSS。"
     },
@@ -248,8 +486,13 @@
       "channel_type": "rss",
       "source_tier": "A",
       "enabled": false,
+      "route_to_table1": true,
       "language": "en",
-      "topics": ["index_fund", "bond_fixed_income", "asset_allocation"],
+      "topics": [
+        "index_fund",
+        "bond_fixed_income",
+        "asset_allocation"
+      ],
       "url": "https://advisors.vanguard.com/insights/rss",
       "disabled_reason": "实测不可达(2026-12-27): HTTP 404，官方无稳定 RSS。"
     },
@@ -259,8 +502,13 @@
       "channel_type": "rss",
       "source_tier": "A",
       "enabled": false,
+      "route_to_table1": true,
       "language": "en",
-      "topics": ["macro", "bond_fixed_income", "gold_macro"],
+      "topics": [
+        "macro",
+        "bond_fixed_income",
+        "gold_macro"
+      ],
       "url": "https://www.lynalden.com/feed/",
       "disabled_reason": "实测不可达(2026-12-27): 当前网络环境触发 SSL 握手异常(SSLError)。"
     },
@@ -270,8 +518,13 @@
       "channel_type": "rss",
       "source_tier": "A",
       "enabled": false,
+      "route_to_table1": true,
       "language": "en",
-      "topics": ["index_fund", "sp500", "dividend_factor"],
+      "topics": [
+        "index_fund",
+        "sp500",
+        "dividend_factor"
+      ],
       "url": "https://www.indexologyblog.com/feed/",
       "disabled_reason": "实测不可达(2026-12-27): HTTP 403 WAF 拦截。"
     },
@@ -281,8 +534,13 @@
       "channel_type": "rss",
       "source_tier": "S",
       "enabled": false,
+      "route_to_table1": false,
       "language": "en",
-      "topics": ["macro", "central_bank_rates", "bond_fixed_income"],
+      "topics": [
+        "macro",
+        "central_bank_rates",
+        "bond_fixed_income"
+      ],
       "url": "https://fredblog.stlouisfed.org/feed/",
       "disabled_reason": "实测超时(2026-12-27): ReadTimeout (>10s)，当前网络路径不稳定。"
     },
@@ -293,12 +551,35 @@
       "parser": "eastmoney_fund",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "zh",
-      "topics": ["index_fund", "bond_fixed_income", "dividend_factor", "qdii_us_equity", "gold_macro"],
-      "portfolio_tags": ["510300", "512890", "513500", "511010", "511360", "518880", "510880"],
+      "topics": [
+        "index_fund",
+        "bond_fixed_income",
+        "dividend_factor",
+        "qdii_us_equity",
+        "gold_macro"
+      ],
+      "portfolio_tags": [
+        "510300",
+        "512890",
+        "513500",
+        "511010",
+        "511360",
+        "518880",
+        "510880"
+      ],
       "url": "https://api.fund.eastmoney.com/f10/JJGG",
       "detail_url": "https://np-cnotice-stock.eastmoney.com/api/content/ann",
-      "fund_codes": ["510300", "512890", "513500", "511010", "511360", "518880", "510880"],
+      "fund_codes": [
+        "510300",
+        "512890",
+        "513500",
+        "511010",
+        "511360",
+        "518880",
+        "510880"
+      ],
       "notice_type": 0,
       "per_fund_size": 6,
       "fetch_detail": true,
@@ -313,9 +594,22 @@
       "parser": "cninfo_fund",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "zh",
-      "topics": ["index_fund", "dividend_factor", "bond_fixed_income", "qdii_us_equity", "gold_macro"],
-      "portfolio_tags": ["510300", "512890", "513500", "511010", "518880"],
+      "topics": [
+        "index_fund",
+        "dividend_factor",
+        "bond_fixed_income",
+        "qdii_us_equity",
+        "gold_macro"
+      ],
+      "portfolio_tags": [
+        "510300",
+        "512890",
+        "513500",
+        "511010",
+        "518880"
+      ],
       "url": "http://www.cninfo.com.cn/new/hisAnnouncement/query",
       "column": "fund",
       "fund_stocks": [
@@ -326,7 +620,11 @@
         "159650,jjjl0000035",
         "161125,jjjl0000041"
       ],
-      "search_keywords": ["分红", "暂停申购", "份额折算"],
+      "search_keywords": [
+        "分红",
+        "暂停申购",
+        "份额折算"
+      ],
       "fetch_pdf_text": false,
       "poll_interval_minutes": 240,
       "max_items": 10,
@@ -339,18 +637,39 @@
       "parser": "hkex_news",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "zh",
-      "topics": ["index_fund", "dividend_factor", "hk_equity"],
-      "portfolio_tags": ["02800", "03033", "03110"],
+      "topics": [
+        "index_fund",
+        "dividend_factor",
+        "hk_equity"
+      ],
+      "portfolio_tags": [
+        "02800",
+        "03033",
+        "03110"
+      ],
       "url": "https://www1.hkexnews.hk/search/titleSearchServlet.do",
       "hkex_lang": "ZH",
       "lookback_days": 90,
       "pdf_only": true,
       "row_range": 40,
       "stocks": [
-        {"code": "02800", "stock_id": 4649, "name": "盈富基金"},
-        {"code": "03033", "stock_id": 1000054062, "name": "南方恒生科技"},
-        {"code": "03110", "stock_id": 88918, "name": "GX恒生高股息率"}
+        {
+          "code": "02800",
+          "stock_id": 4649,
+          "name": "盈富基金"
+        },
+        {
+          "code": "03033",
+          "stock_id": 1000054062,
+          "name": "南方恒生科技"
+        },
+        {
+          "code": "03110",
+          "stock_id": 88918,
+          "name": "GX恒生高股息率"
+        }
       ],
       "poll_interval_minutes": 360,
       "max_items": 10,
@@ -363,9 +682,18 @@
       "parser": "pbc_html",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "zh",
-      "topics": ["central_bank_rates", "bond_fixed_income", "macro"],
-      "portfolio_tags": ["511010", "511360", "518880"],
+      "topics": [
+        "central_bank_rates",
+        "bond_fixed_income",
+        "macro"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "511360",
+        "518880"
+      ],
       "url": "http://www.pbc.gov.cn/zhengcehuobisi/125207/125213/125431/125475/index.html",
       "fetch_detail": true,
       "poll_interval_minutes": 180,
@@ -379,9 +707,19 @@
       "parser": "pbc_html",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "zh",
-      "topics": ["central_bank_rates", "bond_fixed_income", "macro"],
-      "portfolio_tags": ["511010", "511360", "510300", "518880"],
+      "topics": [
+        "central_bank_rates",
+        "bond_fixed_income",
+        "macro"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "511360",
+        "510300",
+        "518880"
+      ],
       "url": "http://www.pbc.gov.cn/goutongjiaoliu/113456/113469/index.html",
       "fetch_detail": true,
       "poll_interval_minutes": 360,
@@ -395,9 +733,17 @@
       "parser": "chinamoney_html",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "zh",
-      "topics": ["central_bank_rates", "bond_fixed_income", "macro"],
-      "portfolio_tags": ["511010", "511360"],
+      "topics": [
+        "central_bank_rates",
+        "bond_fixed_income",
+        "macro"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "511360"
+      ],
       "url": "https://www.chinamoney.com.cn/chinese/rdgz/",
       "fetch_detail": true,
       "poll_interval_minutes": 360,
@@ -411,9 +757,19 @@
       "parser": "csindex_json",
       "source_tier": "S",
       "enabled": true,
+      "route_to_table1": false,
       "language": "zh",
-      "topics": ["index_fund", "dividend_factor", "bond_fixed_income"],
-      "portfolio_tags": ["510300", "512890", "510880", "511010"],
+      "topics": [
+        "index_fund",
+        "dividend_factor",
+        "bond_fixed_income"
+      ],
+      "portfolio_tags": [
+        "510300",
+        "512890",
+        "510880",
+        "511010"
+      ],
       "url": "https://www.csindex.com.cn/csindex-home/announcement/queryAnnouncementByVo",
       "detail_url": "https://www.csindex.com.cn/csindex-home/announcement/queryAnnouncementById",
       "fetch_detail": true,
@@ -428,9 +784,21 @@
       "parser": "sse_fund",
       "source_tier": "S",
       "enabled": false,
+      "route_to_table1": false,
       "language": "zh",
-      "topics": ["index_fund", "bond_fixed_income"],
-      "portfolio_tags": ["510300", "512890", "513500", "511010", "511360", "518880", "510880"],
+      "topics": [
+        "index_fund",
+        "bond_fixed_income"
+      ],
+      "portfolio_tags": [
+        "510300",
+        "512890",
+        "513500",
+        "511010",
+        "511360",
+        "518880",
+        "510880"
+      ],
       "url": "https://query.sse.com.cn/infodisplay/queryLatestBulletinNew.do",
       "disabled_reason": "实测不可用(2026-12-27): HTTP 200 但按 productId=510300 查询返回空集 total=0，且 COMMON_SSE_ZQPZ_JJ_JJGG_L 返回 data=null；沪市 51xxxx 核心 ETF 已改由 core_etf_filings（F10官方公告+PDF）稳定覆盖。"
     },
@@ -441,9 +809,16 @@
       "parser": "mof_html",
       "source_tier": "S",
       "enabled": false,
+      "route_to_table1": false,
       "language": "zh",
-      "topics": ["bond_fixed_income", "central_bank_rates"],
-      "portfolio_tags": ["511010", "511360"],
+      "topics": [
+        "bond_fixed_income",
+        "central_bank_rates"
+      ],
+      "portfolio_tags": [
+        "511010",
+        "511360"
+      ],
       "url": "http://gks.mof.gov.cn/ztztz/guozaiguanli/gzfxzjs/",
       "disabled_reason": "实测不可用(2026-12-27): HTTP 200 但返回空壳跳转页（有效公告链接数为0）；债市利率政策已由 pbc_omo_announcements / pbc_monetary_news / chinamoney_notices 覆盖。"
     },
@@ -453,8 +828,13 @@
       "channel_type": "research_api",
       "source_tier": "A",
       "enabled": false,
+      "route_to_table1": true,
       "language": "zh",
-      "topics": ["index_fund", "bond_fixed_income", "macro"],
+      "topics": [
+        "index_fund",
+        "bond_fixed_income",
+        "macro"
+      ],
       "url": "https://mkapi2.dfcfs.com/finskillshub/api/claw",
       "disabled_reason": "实测不可用(2026-12-27): 仅 .env 中存在 MX_APIKEY（默认进程环境未注入），使用该密钥调用 data_access/market/miaoxiang.py::query_miaoxiang 返回非JSON响应（JSONDecodeError），暂不启用为自动 L1 研报源。"
     }

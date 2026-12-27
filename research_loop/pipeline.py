@@ -512,6 +512,7 @@ class ResearchLoopPipeline:
                     "score": g.score,
                     "topic": g.topic,
                     "reason": g.reason,
+                    "reject_reason": g.reject_reason,
                     "flags": g.flags,
                 }
                 for art, g in gated_pairs
@@ -538,11 +539,17 @@ class ResearchLoopPipeline:
             pairs = list(gated_pairs)
 
         sync_service = None if self.no_feishu else self.get_sync_service()
+        source_route_map = {
+            str(s.get("source_key")): bool(s.get("route_to_table1", True))
+            for s in load_content_sources(self.sources_config_path, enabled_only=False)
+            if s.get("source_key")
+        }
         out = triage_articles(
             store,
             pairs,
             entity_dict=dic,
             sync_service=sync_service,
+            source_route_to_table1=source_route_map,
             dry_run=dry_run,
         )
         out["article_map"] = {art.article_id: art for art, _ in pairs}

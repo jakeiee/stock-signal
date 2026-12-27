@@ -449,6 +449,60 @@ class FirewallIdempotencyAndSyncServiceTest(unittest.TestCase):
         self.assertEqual(86.5, art_create_patch["AI门控评分"])
         self.assertEqual("Tier A · 葫芦军师", art_create_patch["信源与等级"])
 
+        # 新增 5 个表 1 收件箱可见字段映射与 script_fill_if_empty 防火墙校验
+        expected_visible_map = {
+            "core_thesis": ("核心主张", "fldgC6xMZb"),
+            "retained_evidence": ("可保留的证据", "fldMwBF0CO"),
+            "counterexamples_limits": ("反例与局限", "fldoxqGRO4"),
+            "falsification_condition": ("改判条件", "fld1pG0KOV"),
+            "next_check": ("下一步核查", "fld7qRlzWM"),
+        }
+        for lk, (cname, fid) in expected_visible_map.items():
+            self.assertEqual(cname, self.config["field_map"]["articles"][lk]["name"])
+            self.assertEqual(fid, self.config["field_map"]["articles"][lk]["field_id"])
+            self.assertIn(lk, self.config["table_write_policies"]["articles"]["script_fill_if_empty_fields"])
+
+        vis_create_patch, _ = filter_writable_patch(
+            {
+                "core_thesis": "[BULLISH/LONG] 核心主张",
+                "retained_evidence": "硬数字 + 原文链接: https://example.com/a1",
+                "counterexamples_limits": "单源未复核勿直采",
+                "falsification_condition": "跌破10M均线",
+                "next_check": "查阅简报",
+            },
+            {},
+            self.config,
+            table_key="articles",
+            is_create=True,
+            strict=True,
+        )
+        self.assertEqual(5, len(vis_create_patch))
+
+        vis_update_patch, vis_notes = filter_writable_patch(
+            {
+                "core_thesis": "AI拟覆盖核心主张",
+                "retained_evidence": "AI拟覆盖证据",
+                "counterexamples_limits": "AI补填局限",
+                "falsification_condition": "AI补填改判",
+                "next_check": "AI补填核查",
+            },
+            {
+                "核心主张": "人类手写核心主张",
+                "可保留的证据": "人类手写证据",
+            },
+            self.config,
+            table_key="articles",
+            is_create=False,
+            strict=True,
+        )
+        self.assertNotIn("核心主张", vis_update_patch)
+        self.assertNotIn("可保留的证据", vis_update_patch)
+        self.assertEqual("AI补填局限", vis_update_patch["反例与局限"])
+        self.assertEqual("AI补填改判", vis_update_patch["改判条件"])
+        self.assertEqual("AI补填核查", vis_update_patch["下一步核查"])
+        self.assertTrue(any("保护非空协管列 核心主张" in n for n in vis_notes))
+        self.assertTrue(any("保护非空协管列 可保留的证据" in n for n in vis_notes))
+
         # 更新已有收件箱行：已有标题/链接不被覆写，空白作者可补填，AI 独占列允许更新
         art_existing = {
             "文章标题": "人类手写标题",

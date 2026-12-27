@@ -322,6 +322,23 @@ KEYWORD_SERIES_MAP: Tuple[Tuple[str, str], ...] = (
     ("cape", "val:shiller:cape"),
 )
 
+# 法定格式/行政公告噪音黑名单（Gate 0 硬拦截，即使 Tier S / 人工 #精读 也不允许绕过）
+STATUTORY_FILING_NOISE_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"基金合同"),
+    re.compile(r"托管协议"),
+    re.compile(r"招募说明书"),
+    re.compile(r"基金产品资料概要"),
+    re.compile(r"發[行]章程|发行章程"),
+    re.compile(r"基金[說说]明[書书]"),
+    re.compile(r"发售公告"),
+    re.compile(r"上市交易公告书"),
+    re.compile(r"资产净值公告"),
+    re.compile(r"节假日休市安排"),
+    re.compile(r"休市安排的通知"),
+    re.compile(r"储值账户运营"),
+    re.compile(r"支付机构"),
+)
+
 # 强营销/垃圾软文黑名单（命中即 Gate 0 REJECT）
 SPAM_BLACKLIST_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"加\s*[vV微]\s*[:：]?\s*[a-zA-Z0-9_-]{0,20}"),
@@ -413,6 +430,7 @@ class GateResult:
     score_breakdown: Dict[str, float] = field(default_factory=dict)
     pretag: EntityPreTag = field(default_factory=EntityPreTag)
     llm_gate1_status: str = "LLM_DISABLED_BY_CONFIG"
+    reject_reason: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -753,6 +771,23 @@ def _is_manual_deep(article: CanonicalArticle) -> bool:
     return False
 
 
+def _detect_statutory_filing_noise(article: CanonicalArticle) -> List[str]:
+    """检测法定格式文件/行政事务公告噪音（命中即 Gate 0 硬拦截，不放行 Tier S）。
+
+    - 对所有渠道：严格检查标题，避免策略干货文章正文顺带提及“招募说明书/基金合同”被误杀；
+    - 对 `official_filing` 渠道：额外检查正文前 300 字抬头，拦截标题简略的法定格式文件。
+    """
+    title = article.title or ""
+    body_head = (article.plain_text or article.clean_markdown or "")[:300]
+    target = f"{title}\n{body_head}" if (article.channel_type or "").lower() == "official_filing" else title
+    hits: List[str] = []
+    for pat in STATUTORY_FILING_NOISE_PATTERNS:
+        m = pat.search(target)
+        if m:
+            hits.append(m.group(0))
+    return hits
+
+
 def _detect_spam_matches(text: str) -> List[str]:
     hits: List[str] = []
     for pat in SPAM_BLACKLIST_PATTERNS:
@@ -795,6 +830,23 @@ def evaluate_article_gate(
     if pretag.target_core_hit:
         flags.append("TARGET_CORE_HIT")
 
+    # ── Gate 0.0 法定格式/行政公告噪音硬拦截（Tier S 亦不可绕过）────────────────
+    statutory_hits = _detect_statutory_filing_noise(article)
+    if statutory_hits:
+        flags.append("STATUTORY_FILING_NOISE")
+        return GateResult(
+            article_id=article.article_id,
+            verdict="REJECT",
+            score=0.0,
+            reason=f"Gate0[STATUTORY_FILING_NOISE]: 命中法定格式/行政公告噪音黑名单 ({', '.join(statutory_hits[:3])})",
+            topic=topic,
+            ai_gate_status="FAIL-缺源或口径冲突",
+            flags=flags,
+            score_breakdown={"statutory_filing_reject": 0.0},
+            pretag=pretag,
+            reject_reason="STATUTORY_FILING_NOISE",
+        )
+
     # ── Gate 0.1 重复稿 ────────────────────────────────────────────────────────
     if article.near_dup_of:
         flags.append("DUPLICATE")
@@ -808,6 +860,7 @@ def evaluate_article_gate(
             flags=flags,
             score_breakdown={},
             pretag=pretag,
+            reject_reason="DUPLICATE",
         )
 
     # ── Gate 0.2 纯图长文（不误杀，转 PASS_DIGEST + NEEDS_OCR）────────────────
@@ -839,6 +892,7 @@ def evaluate_article_gate(
             flags=flags,
             score_breakdown={"spam_reject": 0.0},
             pretag=pretag,
+            reject_reason="SPAM_BLACKLIST",
         )
 
     # ── Gate 0.4 标题党且正文无数字/百分比/标的实体 ────────────────────────────
@@ -854,6 +908,7 @@ def evaluate_article_gate(
             flags=flags,
             score_breakdown={"clickbait_reject": 0.2},
             pretag=pretag,
+            reject_reason="CLICKBAIT_NO_EVIDENCE",
         )
 
     # ── Gate 0.5 非 L0 / Tier S / 人工 #精读 篇幅门槛 ─────────────────────────
@@ -870,6 +925,7 @@ def evaluate_article_gate(
             flags=flags,
             score_breakdown={"short_reject": 0.8},
             pretag=pretag,
+            reject_reason="TOO_SHORT",
         )
 
     # ── 纯确定性质量评分（0.0 ~ 5.0）──────────────────────────────────────────
@@ -967,6 +1023,7 @@ def evaluate_article_gate(
         score_breakdown=breakdown,
         pretag=pretag,
         llm_gate1_status="LLM_DISABLED_BY_CONFIG",
+        reject_reason="LOW_SCORE" if verdict == "REJECT" else None,
     )
 
     # 预留可选 LLM Gate 1 钩子（默认关闭，仅在调用方显式注入且返回非空覆盖时生效）
