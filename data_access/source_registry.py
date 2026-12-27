@@ -170,17 +170,15 @@ SOURCES: Tuple[DataSource, ...] = (
         name="xalpha 全球市场代理",
         provider="xalpha（雪球）",
         category="market",
-        status=SourceStatus.ACTIVE,
+        status=SourceStatus.BLOCKED,
         metrics=("global_index", "commodity", "asia_index"),
         priority=2,
         scope="港股指数 HKHSI/HKHSTECH（原生指数）；美股 SPY/DIA/QQQ、"
               "商品 GLD/USO（ETF 代理）。不覆盖 BRENT/DXY/USDCNY/N225/KOSPI",
         module="data_access/market/global_mkt.py",
-        verified_at="2026-12-06",
-        note="备用源，2026-12-06 新增。⚠️ xalpha 对裸代码按美股个股解析"
-             "（DJIA→道琼斯Cboe BuyWrite、GOLD→Gold.com、WTI→W&T海底钻探、"
-             "USD→半导体2X做多），必须只用 _XA_PROXY 白名单代码。"
-             "ETF 代理有跟踪误差，但评分仅用近5日涨跌幅与 MA200 关系，可接受。",
+        verified_at="2026-12-27",
+        note="2026-12-27 实测失效：雪球收紧反爬不再下发匿名 xq_a_token cookie，"
+             "xalpha.universal.get_token() 抛 KeyError('xq_a_token')，导致美股/港股/商品代理全部不可用。",
     ),
     DataSource(
         key="westock_kline",
@@ -416,6 +414,78 @@ SOURCES: Tuple[DataSource, ...] = (
         verified_at="2026-12-06",
         note="fetch_szse_monthly 抛 ValueError（no SZSE ETF share "
              "history），疑为 AkShare fund_scale_daily_szse 参数变更。",
+    ),
+    # ══ QDII 可买清单筛选 ═══════════════════════════════════════════════════
+    DataSource(
+        key="em_fund_purchase_status",
+        name="东财基金申购状态",
+        provider="东方财富",
+        category="market",
+        status=SourceStatus.ACTIVE,
+        metrics=("fund_purchase_status",),
+        priority=1,
+        scope="全市场开放式基金申购/赎回状态与日累计限定金额，"
+              "含场内 ETF（赎回状态为「场内交易」）",
+        module="data_access/market/qdii_screen.py",
+        verified_at="2026-12-27",
+        note="主源。实测一次返回全市场；暂停申购/封闭期状态下日额度字段"
+             "仍残留旧值，业务层必须按状态过滤后再使用额度。",
+    ),
+    DataSource(
+        key="tencent_fund_quote",
+        name="腾讯基金实时行情",
+        provider="腾讯财经",
+        category="market",
+        status=SourceStatus.ACTIVE,
+        metrics=("fund_realtime_quote",),
+        priority=1,
+        scope="qt.gtimg.cn 批量行情，场内 ETF 现价与昨收",
+        module="data_access/market/qdii_screen.py",
+        verified_at="2026-12-27",
+        note="主源。实测与新浪 fund_etf_hist_sina 收盘价一致；"
+             "东财 push2delay/push2his 在本机被代理阻断，故不用东财行情。",
+    ),
+    DataSource(
+        key="em_fund_nav_lsjz",
+        name="东财基金历史净值",
+        provider="东方财富",
+        category="market",
+        status=SourceStatus.ACTIVE,
+        metrics=("fund_nav",),
+        priority=1,
+        scope="f10/lsjz 最新及近 30 日公布单位净值，场内场外通用",
+        module="data_access/market/qdii_screen.py",
+        verified_at="2026-12-27",
+        note="主源。实测与 akshare fund_open_fund_info_em 一致；"
+             "akshare fund_etf_fund_info_em 在 1.18.64 报字段数不匹配，不可用。",
+    ),
+    DataSource(
+        key="sina_index_futures",
+        name="新浪外盘指数期货",
+        provider="新浪财经",
+        category="market",
+        status=SourceStatus.ACTIVE,
+        metrics=("index_futures",),
+        priority=1,
+        scope="hf_ES 标普500期货、hf_NQ 纳斯达克100期货实时快照，"
+              "含昨结算价（对应美股 T-1 收盘时点）",
+        module="data_access/market/qdii_screen.py",
+        verified_at="2026-12-27",
+        note="主源，用于 IOPV 校正。休市时快照日期非当日，业务层必须"
+             "标记 is_stale 并放弃校正，不得冒充当日估值。",
+    ),
+    DataSource(
+        key="sina_usdcny",
+        name="新浪在岸人民币",
+        provider="新浪财经",
+        category="market",
+        status=SourceStatus.ACTIVE,
+        metrics=("usdcny_spot",),
+        priority=1,
+        scope="fx_susdcny 在岸人民币实时价、昨收、最高最低",
+        module="data_access/market/qdii_screen.py",
+        verified_at="2026-12-27",
+        note="主源，用于 IOPV 汇率校正。仅覆盖 USDCNY，美元指数仍无源（见 forex）。",
     ),
     # ══ 跨资产 ═════════════════════════════════════════════════════════════
     DataSource(
@@ -867,6 +937,13 @@ UNAVAILABLE_METRICS: Dict[str, str] = {
              "外汇评分维度保持不可用，全球市场评分按缺失处理；"
              "后续如需恢复，优先调研央行中间价或专业外汇数据源。",
     "stock_ohlcv": "依赖东财 stock_zh_a_hist（push2his），当前被代理阻断。",
+    "global_index": "东财 push2his 被阻断、westock SSL 异常，备选源 xalpha_global_proxy "
+                    "因雪球不再下发匿名 xq_a_token cookie 失效（2026-12-27 实测确认）。"
+                    "当前市场日报已停用定时推送，暂不继续排查。",
+    "asia_index": "东财 push2his 被阻断、westock SSL 异常，备选源 xalpha_global_proxy "
+                  "因雪球不再下发匿名 xq_a_token cookie 失效（2026-12-27 实测确认）。",
+    "commodity": "东财 push2his 被阻断，备选源 xalpha_global_proxy 因雪球不再下发匿名 "
+                 "xq_a_token cookie 失效（2026-12-27 实测确认）。",
 }
 
 _BY_KEY: Dict[str, DataSource] = {src.key: src for src in SOURCES}

@@ -2,8 +2,8 @@ name: 数据源健康检查
 
 on:
   schedule:
-    # 交易日收盘后北京时间 18:20（UTC 10:20），周一至周五
-    - cron: '20 10 * * 1-5'
+    # 每周五收盘后北京时间 18:20（UTC 10:20）执行一次周度巡检
+    - cron: '20 10 * * 5'
   workflow_dispatch:
     inputs:
       strict:
@@ -18,6 +18,9 @@ jobs:
   healthcheck:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
+    env:
+      TZ: Asia/Shanghai
 
     steps:
       - name: 检出代码
@@ -51,7 +54,6 @@ jobs:
         continue-on-error: true
         run: |
           python -m tools.source_healthcheck --json > healthcheck.json || echo "exit_code=$?" >> "$GITHUB_OUTPUT"
-          python -m tools.source_healthcheck || true
 
       - name: 汇总结果
         id: summary
@@ -72,7 +74,7 @@ jobs:
           stale = stale_sources()
 
           lines = []
-          lines.append(f"## 数据源健康检查")
+          lines.append("## 数据源健康检查")
           lines.append("")
           lines.append(f"- 可用指标: {len(ok)}")
           lines.append(f"- 不可用指标: {len(failed)}（其中意外失败 {len(unexpected)}）")
@@ -102,6 +104,14 @@ jobs:
               lines.append("### 已知无源（预期内）")
               for r in known:
                   lines.append(f"- `{r['metric']}`")
+              lines.append("")
+          if ok:
+              lines.append("<details><summary>可用指标明细</summary>")
+              lines.append("")
+              for r in ok:
+                  lines.append(f"- `{r['metric']}`: {r.get('detail')}")
+              lines.append("")
+              lines.append("</details>")
               lines.append("")
 
           summary = "\n".join(lines)

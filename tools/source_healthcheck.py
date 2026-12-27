@@ -275,12 +275,104 @@ def _probe_global_market(metric: str) -> Tuple[bool, str]:
 def _probe_etf_stock_ohlcv(metric: str) -> Tuple[bool, str]:
     from data_access.market.ohlcv import fetch_etf_ohlcv, fetch_stock_ohlcv
     if metric == "etf_ohlcv":
-        r = fetch_etf_ohlcv("510300", start_date="20261101")
+        # 东财 push2his 不可用时新浪兜底源仅支持不复权，探针按不复权口径验证连通性
+        r = fetch_etf_ohlcv("510300", start_date="20261101", adjust="")
     else:
         r = fetch_stock_ohlcv("600519", start_date="20261101")
     if not r.available:
         return False, r.error or "不可用"
-    return True, f"@ {r.data_date}"
+    return True, f"@ {r.data_date} ({r.source})"
+
+
+def _probe_danjuan_snapshot() -> Tuple[bool, str]:
+    from data_access.market.live_valuation import fetch_danjuan_valuation_snapshot
+    r = fetch_danjuan_valuation_snapshot(["SH000300", "CSIH30269", "NDX", "SP500"])
+    if not r.available:
+        return False, r.error or "不可用"
+    return True, f"{r.payload.get('rows', 0)} 个指数 @ {r.data_date}"
+
+
+def _probe_danjuan_history() -> Tuple[bool, str]:
+    import tempfile
+    from pathlib import Path
+    from data_access.market.live_valuation import fetch_danjuan_valuation_history
+    with tempfile.TemporaryDirectory() as tmp:
+        r = fetch_danjuan_valuation_history("SH000300", cache_dir=Path(tmp), force=True)
+    if not r.available:
+        return False, r.error or "不可用"
+    return True, f"{r.payload.get('rows', 0)} 周 @ {r.data_date}"
+
+
+def _probe_csindex_official_valuation() -> Tuple[bool, str]:
+    import tempfile
+    from pathlib import Path
+    from data_access.market.live_valuation import fetch_csindex_official_valuation
+    with tempfile.TemporaryDirectory() as tmp:
+        r = fetch_csindex_official_valuation("H30269", cache_dir=Path(tmp), force=True)
+    if not r.available:
+        return False, r.error or "不可用"
+    return True, f"{r.payload.get('rows', 0)} 日 @ {r.data_date}"
+
+
+def _probe_csindex_total_return_daily() -> Tuple[bool, str]:
+    import tempfile
+    from datetime import date, timedelta
+    from pathlib import Path
+    from data_access.market.live_valuation import fetch_csindex_total_return_history
+    start = (date.today() - timedelta(days=30)).strftime("%Y%m%d")
+    with tempfile.TemporaryDirectory() as tmp:
+        r = fetch_csindex_total_return_history(
+            "H20269", start_date=start, cache_dir=Path(tmp), force=True
+        )
+    if not r.available:
+        return False, r.error or "不可用"
+    return True, f"{r.payload.get('rows', 0)} 日 @ {r.data_date}"
+
+
+def _probe_fund_purchase_status() -> Tuple[bool, str]:
+    from data_access.market import qdii_screen as qs
+    r = qs.fetch_purchase_status()
+    if not r.available:
+        return False, r.error or "不可用"
+    df = r.payload.get("df")
+    return True, f"{len(df) if df is not None else 0} 只 @ {r.data_date}"
+
+
+def _probe_fund_realtime_quote() -> Tuple[bool, str]:
+    from data_access.market import qdii_screen as qs
+    r = qs.fetch_onshore_quotes(["513500", "513100"])
+    if not r.available:
+        return False, r.error or "不可用"
+    return True, f"{len(r.payload.get('quotes', {}))} 只 ({r.source})"
+
+
+def _probe_fund_nav() -> Tuple[bool, str]:
+    from data_access.market import qdii_screen as qs
+    r = qs.fetch_nav(["513500", "513100"], page_size=5)
+    if not r.available:
+        return False, r.error or "不可用"
+    nav = r.payload.get("nav", {})
+    dates = sorted(v["nav_date"] for v in nav.values())
+    return True, f"{len(nav)} 只 @ {dates[-1] if dates else '?'}"
+
+
+def _probe_index_futures() -> Tuple[bool, str]:
+    from data_access.market import qdii_screen as qs
+    r = qs.fetch_index_futures({"SPX": "hf_ES", "NDX": "hf_NQ"})
+    if not r.available:
+        return False, r.error or "不可用"
+    stale_tag = "（休市快照）" if r.is_stale else ""
+    return True, f"{len(r.payload.get('futures', {}))} 个期货 @ {r.data_date}{stale_tag}"
+
+
+def _probe_usdcny_spot() -> Tuple[bool, str]:
+    from data_access.market import qdii_screen as qs
+    r = qs.fetch_usdcny()
+    if not r.available:
+        return False, r.error or "不可用"
+    fx = r.payload.get("fx", {})
+    stale_tag = "（休市快照）" if r.is_stale else ""
+    return True, f"{fx.get('price')} @ {r.data_date}{stale_tag}"
 
 
 def _probe_industry_history() -> Tuple[bool, str]:
@@ -381,6 +473,16 @@ PROBES: Dict[str, Callable[[], Tuple[bool, str]]] = {
     "industry_history": _probe_industry_history,
     "active_market_cap": _probe_active_market_cap,
     "wa_valuation": _probe_wa_valuation,
+    # 核心中长线数据源（雪球蛋卷实时估值 + 中证官方估值/全收益 + QDII 可买清单）
+    "live_index_valuation_snapshot": _probe_danjuan_snapshot,
+    "live_index_valuation_history": _probe_danjuan_history,
+    "csindex_official_valuation": _probe_csindex_official_valuation,
+    "csindex_total_return_daily": _probe_csindex_total_return_daily,
+    "fund_purchase_status": _probe_fund_purchase_status,
+    "fund_realtime_quote": _probe_fund_realtime_quote,
+    "fund_nav": _probe_fund_nav,
+    "index_futures": _probe_index_futures,
+    "usdcny_spot": _probe_usdcny_spot,
 }
 
 
