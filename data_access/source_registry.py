@@ -788,6 +788,53 @@ SOURCES: Tuple[DataSource, ...] = (
                    "并更新本字段 data_as_of。"
                    "过期期间全市场 PE 百分位仅反映 2026-05 状态。",
     ),
+    DataSource(
+        key="fred_official_macro",
+        name="FRED 美联储官方宏观序列",
+        provider="Federal Reserve Bank of St. Louis (fred.stlouisfed.org)",
+        category="macro",
+        status=SourceStatus.ACTIVE,
+        metrics=("us_real_yield_10y", "us_macro_fred"),
+        priority=1,
+        scope="美国10Y名义国债(DGS10)、10Y实际利率(DFII10/黄金核心锚)、"
+              "10Y通胀预期(T10YIE)、联邦基金利率(FEDFUNDS)、CPI(CPIAUCSL)、失业率(UNRATE)",
+        module="data_access/market/fred_macro.py",
+        verified_at="2026-12-27",
+        effective_from="2026-12-27",
+        note="主源（免费免 Key 官方 CSV，CachedSeries 缓存于 cache_data/fred_macro/）。"
+             "2026-12-27 实测 6 条核心序列全通：DGS10=5.02%、DFII10=2.86%、T10YIE=2.17%、"
+             "FEDFUNDS=3.88%、UNRATE=4.0%（历史覆盖 1947/1962/2003 至今）。",
+    ),
+    DataSource(
+        key="sina_dxy_realtime",
+        name="新浪公开美元指数实时行情",
+        provider="新浪财经 (hq.sinajs.cn)",
+        category="market",
+        status=SourceStatus.ACTIVE,
+        metrics=("dxy_spot",),
+        priority=1,
+        scope="美元指数 DINIW 实时报价、涨跌幅与交易日期",
+        module="data_access/market/global_public.py",
+        verified_at="2026-12-27",
+        effective_from="2026-12-27",
+        note="主源（免费免登录），补齐东财 push2his 阻断后的美元指数实时缺口；"
+             "2026-12-27 实测 DINIW=106.1201 @ 2026-12-26。",
+    ),
+    DataSource(
+        key="sina_global_futures",
+        name="新浪公开外盘指数与商品期货实时行情",
+        provider="新浪财经 (hq.sinajs.cn)",
+        category="market",
+        status=SourceStatus.ACTIVE,
+        metrics=("global_futures_realtime",),
+        priority=1,
+        scope="标普500(hf_ES)、纳指100(hf_NQ)、道指(hf_YM)、COMEX黄金(hf_GC)、WTI原油(hf_CL)实时报价",
+        module="data_access/market/global_public.py",
+        verified_at="2026-12-27",
+        effective_from="2026-12-27",
+        note="主源（免费免登录），在雪球匿名接口失效与东财被阻断时提供外盘实时报价；"
+             "2026-12-27 实测 5 个品种全通至 2026-12-25。",
+    ),
     # ══ 宏观 ═══════════════════════════════════════════════════════════════
     DataSource(
         key="em_macro",

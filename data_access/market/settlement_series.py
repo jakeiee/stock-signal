@@ -616,6 +616,35 @@ class SettlementSeriesProvider:
 
     def _load_macro_rate(self, series_name: str) -> DataResult:
         key = series_name.upper().strip()
+        if key.startswith("FRED:") or key in {"DFII10", "T10YIE", "FEDFUNDS", "CPIAUCSL", "UNRATE"}:
+            from data_access.market.fred_macro import FRED_SERIES_META, fetch_fred_series
+
+            fred_id = key.split(":", 1)[1].strip() if key.startswith("FRED:") else key
+            res = fetch_fred_series(fred_id)
+            if not res.available:
+                return DataResult.failed(
+                    f"DATA_UNAVAILABLE: {res.error}",
+                    source=res.source,
+                    payload={"currency": "PCT", "source_tier": "auto"},
+                )
+            meta = FRED_SERIES_META.get(fred_id, {})
+            tier = "monthly_auto" if meta.get("frequency") == "monthly" else "auto"
+            df = _validate_date_value_frame(res["df"][["date", "value"]])
+            return DataResult.ok(
+                {
+                    "df": df,
+                    "currency": str(meta.get("unit") or "PCT"),
+                    "source_tier": tier,
+                    "max_staleness_days": self._default_staleness(tier),
+                    "series_id": f"macro:{key}",
+                },
+                source=res.source,
+                data_date=str(df["date"].iloc[-1].date()),
+                is_stale=res.is_stale,
+                from_cache=res.from_cache,
+                stale_cache=res.stale_cache,
+            )
+
         if key == "DGS10":
             key = "US10Y"
         if key not in {"US10Y", "CN10Y", "US_CN_10Y_SPREAD"}:

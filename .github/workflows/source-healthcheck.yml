@@ -55,6 +55,26 @@ jobs:
         run: |
           python -m tools.source_healthcheck --json > healthcheck.json || echo "exit_code=$?" >> "$GITHUB_OUTPUT"
 
+      - name: 数据源缺口扫描与交叉验真闭环
+        continue-on-error: true
+        run: |
+          python -m tools.source_discovery \
+            --healthcheck healthcheck.json \
+            --output-json discovery_report.json \
+            --output-md discovery_report.md
+          cat discovery_report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传巡检与自动拓展评审报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-healthcheck-and-discovery
+          path: |
+            healthcheck.json
+            discovery_report.json
+            discovery_report.md
+          retention-days: 30
+
       - name: 汇总结果
         id: summary
         env:

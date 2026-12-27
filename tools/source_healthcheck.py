@@ -431,6 +431,44 @@ def _probe_dividend_total_return() -> Tuple[bool, str]:
         return result.available, result.error or f"H20269 @ {result.data_date}"
 
 
+def _probe_us_real_yield_10y() -> Tuple[bool, str]:
+    import tempfile
+    from pathlib import Path
+    from data_access.market.fred_macro import fetch_fred_series
+    with tempfile.TemporaryDirectory() as tmp:
+        r = fetch_fred_series("DFII10", cache_dir=Path(tmp), force=True)
+    if not r.available:
+        return False, r.error or "不可用"
+    return True, f"DFII10 {r.payload.get('latest')}% @ {r.data_date}"
+
+
+def _probe_us_macro_fred() -> Tuple[bool, str]:
+    import tempfile
+    from pathlib import Path
+    from data_access.market.fred_macro import fetch_us_macro_snapshot
+    with tempfile.TemporaryDirectory() as tmp:
+        r = fetch_us_macro_snapshot(["DGS10", "T10YIE", "FEDFUNDS"], cache_dir=Path(tmp), force=True)
+    if not r.available:
+        return False, r.error or "不可用"
+    return True, f"{r.payload.get('count', 0)} 序列 @ {r.data_date}"
+
+
+def _probe_dxy_spot() -> Tuple[bool, str]:
+    from data_access.market.global_public import fetch_sina_dxy
+    r = fetch_sina_dxy()
+    if not r.available:
+        return False, r.error or "不可用"
+    return True, f"DXY {r.payload.get('price')} @ {r.data_date}"
+
+
+def _probe_global_futures_realtime() -> Tuple[bool, str]:
+    from data_access.market.global_public import fetch_sina_global_futures
+    r = fetch_sina_global_futures()
+    if not r.available:
+        return False, r.error or "不可用"
+    return True, f"{r.payload.get('rows', 0)} 品种 @ {r.data_date}"
+
+
 PROBES: Dict[str, Callable[[], Tuple[bool, str]]] = {
     "etf_crisis_adjusted": lambda: _probe_crisis("SPY"),
     "etf_crisis_fx": lambda: _probe_crisis("fx"),
@@ -483,6 +521,10 @@ PROBES: Dict[str, Callable[[], Tuple[bool, str]]] = {
     "fund_nav": _probe_fund_nav,
     "index_futures": _probe_index_futures,
     "usdcny_spot": _probe_usdcny_spot,
+    "us_real_yield_10y": _probe_us_real_yield_10y,
+    "us_macro_fred": _probe_us_macro_fred,
+    "dxy_spot": _probe_dxy_spot,
+    "global_futures_realtime": _probe_global_futures_realtime,
 }
 
 
