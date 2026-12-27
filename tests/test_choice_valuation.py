@@ -185,9 +185,10 @@ class FetchTest(unittest.TestCase):
             self.assertIn("official_percentile_caliber", spec, code)
             self.assertIn("基日以来", str(spec["official_percentile_caliber"]), code)
 
-    def test_total_return_caliber_is_h00300_only(self):
-        """H00300 是唯一全收益口径，其余为价格口径，不得混用。"""
-        self.assertTrue(INDEX_FILES["H00300.CSI"]["total_return"])
+    def test_total_return_caliber_is_declared_correctly(self):
+        """H00300/H20269 为全收益口径，其余为价格口径，不得混用。"""
+        for code in ("H00300.CSI", "H20269.CSI"):
+            self.assertTrue(INDEX_FILES[code]["total_return"])
         for code in ("HSI.HI", "HSTECH.HI", "NDX.GI"):
             self.assertFalse(INDEX_FILES[code]["total_return"])
 
