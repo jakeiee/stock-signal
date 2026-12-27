@@ -13,19 +13,16 @@ RUNTIME_WORKFLOWS = (
 
 
 class WorkflowConfigurationTest(unittest.TestCase):
-    def test_only_full_daily_workflow_runs_at_close(self):
-        files = list(WORKFLOWS.glob("*.yml"))
-        scheduled = [
-            path.name
-            for path in files
-            if "cron: '0 8 * * 1-5'" in path.read_text(encoding="utf-8")
-        ]
-
-        self.assertEqual(scheduled, ["portfolio-daily.yml"])
-        self.assertNotIn(
-            "schedule:",
-            (WORKFLOWS / "portfolio-selection.yml").read_text(encoding="utf-8"),
-        )
+    def test_market_and_portfolio_workflows_are_manual_only(self):
+        for name in (
+            "market-monitor.yml",
+            "portfolio-daily.yml",
+            "portfolio-report.yml",
+            "portfolio-selection.yml",
+        ):
+            content = (WORKFLOWS / name).read_text(encoding="utf-8")
+            self.assertNotIn("schedule:", content)
+            self.assertIn("workflow_dispatch:", content)
 
     def test_feishu_workflows_require_secret(self):
         for name in ("market-monitor.yml", "dividend-monitor.yml"):
