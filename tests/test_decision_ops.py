@@ -46,6 +46,7 @@ from decision_ops.feishu_bitable import (
     create_bitable_adapter,
     extract_link_record_ids,
     normalize_link_field_value,
+    normalize_url_field_value,
 )
 from decision_ops.spec_schema import SUPPORTED_VERSIONS, validate_spec_json
 from decision_ops.sync_service import (
@@ -1140,6 +1141,158 @@ class OpenApiAdapterAndWorkflowTest(unittest.TestCase):
             strict=True,
         )
         self.assertEqual({}, patch_out)
+
+    def test_openapi_url_field_conversion_prevents_1254068_and_roundtrip_idempotency(self):
+        """回归测试：OpenAPI v1 type=15 (Url) 必须转为 {link, text} 对象防 1254068 URLFieldConvFail。"""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        # 1. 纯辅助函数双模归一化验证
+        self.assertEqual(
+            {"link": "https://example.com/a1", "text": "https://example.com/a1"},
+            normalize_url_field_value("https://example.com/a1", mode="openapi"),
+        )
+        self.assertEqual(
+            {"link": "https://mp.weixin.qq.com/s/abc", "text": "公众号"},
+            normalize_url_field_value("[公众号](https://mp.weixin.qq.com/s/abc)", mode="openapi"),
+        )
+        self.assertEqual(
+            {"link": "https://example.com/a1", "text": "原文"},
+            normalize_url_field_value({"link": "https://example.com/a1", "text": "原文"}, mode="openapi"),
+        )
+        self.assertEqual("https://example.com/a1", normalize_url_field_value({"link": "https://example.com/a1", "text": "原文"}, mode="lark-cli"))
+        self.assertEqual("https://mp.weixin.qq.com/s/abc", normalize_url_field_value("[公众号](https://mp.weixin.qq.com/s/abc)", mode="lark-cli"))
+        self.assertIsNone(normalize_url_field_value("   ", mode="openapi"))
+        with self.assertRaises(BitableError):
+            normalize_url_field_value("file:///tmp/local.pdf", mode="openapi")
+
+        # 2. extract_link_record_ids 兼容 OpenAPI v1 实表读回格式 [{'record_ids': ['recX'], ...}] 与空包装
+        self.assertEqual(
+            ["recArt001"],
+            extract_link_record_ids(
+                [{"record_ids": ["recArt001"], "table_id": "tblpqvJgbNn6OHYD", "text": "标题", "text_arr": ["标题"], "type": "text"}]
+            ),
+        )
+        self.assertEqual(
+            [],
+            extract_link_record_ids([{"table_id": "tblsD5rTddnyuojJ", "text_arr": [], "type": "text"}]),
+        )
+
+        # 3. OpenApiAdapter 写入表 1 (articles)：外部原文(type=15 Url) + 发布日期(type=5 DateTime) + AI门控评分(type=2 Number)
+        posted: List[Dict[str, Any]] = []
+        pub_ms = int(datetime(2026, 12, 27, 0, 0, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
+
+        class _Resp:
+            def __init__(self, status_code: int, payload: Dict[str, Any]):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = str(payload)
+
+            def json(self):
+                return self._payload
+
+        def fake_req(method, url, headers=None, params=None, json=None, timeout=30):
+            if url.endswith("/tenant_access_token/internal"):
+                return _Resp(200, {"code": 0, "tenant_access_token": "t-url"})
+            if "/fields" in url:
+                return _Resp(
+                    200,
+                    {
+                        "code": 0,
+                        "data": {
+                            "items": [
+                                {"field_id": "fld0ikps2T", "field_name": "文章标题", "type": 1, "ui_type": "Text"},
+                                {"field_id": "fldgyTNYuD", "field_name": "发布日期", "type": 5, "ui_type": "DateTime"},
+                                {"field_id": "fld0jOdiIy", "field_name": "外部原文", "type": 15, "ui_type": "Url"},
+                                {"field_id": "fldguZAdbW", "field_name": "飞书原文", "type": 15, "ui_type": "Url"},
+                                {"field_id": "fldAHRX7jH", "field_name": "AI门控评分", "type": 2, "ui_type": "Number"},
+                            ],
+                            "has_more": False,
+                        },
+                    },
+                )
+            if "/records" in url and method == "POST":
+                # 严格模拟飞书 OpenAPI v1 校验：type=15 Url 字段非 dict 时返回 1254068 URLFieldConvFail
+                fields_payload = (json or {}).get("fields") or {}
+                for url_col in ("外部原文", "飞书原文"):
+                    if url_col in fields_payload and fields_payload[url_col] is not None:
+                        val = fields_payload[url_col]
+                        if not isinstance(val, dict) or not str(val.get("link") or "").startswith(("http://", "https://")):
+                            return _Resp(200, {"code": 1254068, "msg": "URLFieldConvFail"})
+                posted.append(dict(fields_payload))
+                return _Resp(200, {"code": 0, "data": {"record": {"record_id": "recArtNew1"}}})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        api_adapter = OpenApiAdapter(app_id="cli_demo", app_secret="sec_demo")
+        with patch("decision_ops.feishu_bitable.requests.request", side_effect=fake_req):
+            resp = api_adapter.upsert_record(
+                "FI9kbXZO2aGXnOs3b0ccdkfYnmg",
+                "tblpqvJgbNn6OHYD",
+                {
+                    "文章标题": "美债久期分析",
+                    "发布日期": "2026-12-27",
+                    "外部原文": "https://bondvigilantes.com/blog/2026/12/test/",
+                    "飞书原文": "[读原文](https://my.feishu.cn/wiki/demo123)",
+                    "AI门控评分": 4.25,
+                },
+            )
+        self.assertEqual("recArtNew1", resp["data"]["record"]["record_id"])
+        self.assertEqual(1, len(posted))
+        self.assertEqual(
+            {"link": "https://bondvigilantes.com/blog/2026/12/test/", "text": "https://bondvigilantes.com/blog/2026/12/test/"},
+            posted[0]["外部原文"],
+        )
+        self.assertEqual(
+            {"link": "https://my.feishu.cn/wiki/demo123", "text": "读原文"},
+            posted[0]["飞书原文"],
+        )
+        self.assertEqual(pub_ms, posted[0]["发布日期"])
+        self.assertEqual(4.25, posted[0]["AI门控评分"])
+
+        # 4. OpenAPI 读回 URL dict + ms 时间戳经写防火墙比对严格幂等且不覆盖非空人工列
+        config = load_sync_config(DEFAULT_CONFIG_PATH)
+        existing_openapi = {
+            "文章标题": "美债久期分析",
+            "发布日期": pub_ms,
+            "外部原文": {"link": "https://bondvigilantes.com/blog/2026/12/test/", "text": "公众号"},
+            "AI门控评分": 4.25,
+            "AI门禁状态": "PASS",
+        }
+        patch_idemp, _ = filter_writable_patch(
+            {
+                "title": "美债久期分析",
+                "published_at": "2026-12-27",
+                "external_url": "https://bondvigilantes.com/blog/2026/12/test/",
+                "ai_gate_score": 4.25,
+                "ai_gate_status": "PASS",
+            },
+            existing_openapi,
+            config,
+            table_key="articles",
+            is_create=False,
+            strict=True,
+        )
+        self.assertEqual({}, patch_idemp)
+
+        # 5. LarkCliAdapter 自动将 dict/Markdown URL 归一化为纯 URL 字符串
+        cli_cmds: List[List[str]] = []
+
+        def fake_cli_run(cmd, cwd=None, capture_output=True, text=True, timeout=120, env=None):
+            cli_cmds.append(list(cmd))
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": True, "data": {"record": {"id": "rec1"}}}), stderr="")
+
+        with tempfile.TemporaryDirectory() as fake_bin_dir:
+            fake_cli = Path(fake_bin_dir) / "lark-cli"
+            fake_cli.write_text("#!/bin/sh\n", encoding="utf-8")
+            cli_ad = LarkCliAdapter(lark_cli_bin=str(fake_cli), runner=fake_cli_run)
+            cli_ad.upsert_record(
+                "app_x",
+                "tblpqvJgbNn6OHYD",
+                {"外部原文": {"link": "https://example.com/a", "text": "原文"}, "飞书原文": "[读原文](https://my.feishu.cn/wiki/x)"},
+            )
+        cli_payload = json.loads(cli_cmds[-1][cli_cmds[-1].index("--json") + 1])
+        self.assertEqual("https://example.com/a", cli_payload["外部原文"])
+        self.assertEqual("https://my.feishu.cn/wiki/x", cli_payload["飞书原文"])
 
     def test_openapi_permission_error_gives_actionable_hint(self):
         class _Resp:

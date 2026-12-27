@@ -60,8 +60,27 @@ def _is_empty_cell(value: Any) -> bool:
         return True
     if isinstance(value, str):
         return value.strip() == ""
-    if isinstance(value, (list, dict)):
-        return len(value) == 0
+    if isinstance(value, dict):
+        if len(value) == 0:
+            return True
+        if set(value.keys()) <= {"link", "text", "url"}:
+            return not str(value.get("link") or value.get("url") or value.get("text") or "").strip()
+        return False
+    if isinstance(value, list):
+        if len(value) == 0:
+            return True
+        # OpenAPI 空关联列读回常为 [{'table_id': 'tbl...', 'text_arr': [], 'type': 'text'}]
+        if all(
+            isinstance(item, dict)
+            and not item.get("record_ids")
+            and not item.get("link_record_ids")
+            and not item.get("id")
+            and not str(item.get("text") or "").strip()
+            and not item.get("text_arr")
+            for item in value
+        ):
+            return True
+        return False
     return False
 
 
@@ -148,13 +167,27 @@ def _values_equal(existing: Any, proposed: Any) -> bool:
         return abs(float(existing) - float(proposed)) < 1e-6
     if isinstance(proposed, str):
         proposed_clean = proposed.strip()
-        # 兼容飞书 datetime 写 "YYYY-MM-DD HH:MM:SS"、读回 "YYYY-MM-DDTHH:MM:SS.000+08:00" 或时间戳
+        # 兼容飞书 datetime 写 "YYYY-MM-DD HH:MM:SS"、读回 "YYYY-MM-DDTHH:MM:SS.000+08:00" 或毫秒时间戳
         proposed_dt = _extract_iso_datetime_minute(proposed_clean)
         if proposed_dt is not None:
             existing_dt = _extract_iso_datetime_minute(existing)
             if existing_dt is not None:
                 return existing_dt == proposed_dt
+        # 兼容纯日期 "YYYY-MM-DD" 与 OpenAPI 毫秒时间戳 / ISO 日期读回
+        if len(proposed_clean) == 10:
+            proposed_date = _extract_iso_date(proposed_clean)
+            if proposed_date is not None:
+                existing_date = _extract_iso_date(existing)
+                if existing_date is not None:
+                    return existing_date == proposed_date
+        # 兼容 OpenAPI 超链接对象读回 {"link": "https://...", "text": "..."}
+        if isinstance(existing, Mapping) and isinstance(existing.get("link"), str):
+            if existing["link"].strip() == proposed_clean:
+                return True
         return _extract_cell_text(existing) == proposed_clean
+    if isinstance(proposed, Mapping) and isinstance(existing, Mapping):
+        if "link" in proposed and "link" in existing:
+            return str(existing.get("link") or "").strip() == str(proposed.get("link") or "").strip()
     return existing == proposed
 
 

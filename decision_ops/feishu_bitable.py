@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -26,7 +27,10 @@ from zoneinfo import ZoneInfo
 import requests
 
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+FEISHU_NUMBER_FIELD_TYPE = 2
+FEISHU_MULTI_SELECT_FIELD_TYPE = 4
 FEISHU_DATETIME_FIELD_TYPE = 5
+FEISHU_URL_FIELD_TYPE = 15
 FEISHU_SINGLE_LINK_FIELD_TYPE = 18
 FEISHU_DUPLEX_LINK_FIELD_TYPE = 21
 FEISHU_LINK_FIELD_TYPES = frozenset({FEISHU_SINGLE_LINK_FIELD_TYPE, FEISHU_DUPLEX_LINK_FIELD_TYPE})
@@ -42,7 +46,21 @@ DEFAULT_LINK_FIELD_KEYS = frozenset(
         "fldMFVX7rv",
     }
 )
+DEFAULT_URL_FIELD_KEYS = frozenset(
+    {
+        "外部原文",
+        "fld0jOdiIy",
+        "飞书原文",
+        "fldguZAdbW",
+        "证据链接",
+        "fld4slbfCG",
+        "数据来源",
+        "fldTyp60N5",
+    }
+)
 FEISHU_PERMISSION_ERROR_CODES = frozenset({91403, 99991672, 99991668, 99991663, 1254302})
+_MD_LINK_RE = re.compile(r"^\s*\[([^\]]*)\]\((https?://[^)\s]+)\)\s*$", re.IGNORECASE)
+_HTTP_URL_RE = re.compile(r"^https?://\S+$", re.IGNORECASE)
 
 
 def extract_link_record_ids(value: Any) -> List[str]:
@@ -71,8 +89,11 @@ def extract_link_record_ids(value: Any) -> List[str]:
         if isinstance(item, str):
             rid = item.strip()
         elif isinstance(item, Mapping):
-            if isinstance(item.get("link_record_ids"), (list, tuple)):
-                for sub_id in extract_link_record_ids(item["link_record_ids"]):
+            nested_ids = item.get("link_record_ids")
+            if not isinstance(nested_ids, (list, tuple)):
+                nested_ids = item.get("record_ids")
+            if isinstance(nested_ids, (list, tuple)):
+                for sub_id in extract_link_record_ids(nested_ids):
                     if sub_id not in seen:
                         seen.add(sub_id)
                         ids.append(sub_id)
@@ -101,6 +122,64 @@ def normalize_link_field_value(value: Any, *, mode: str) -> List[Any]:
     if normalized_mode in {"openapi", "open_api", "api"}:
         return list(ids)
     raise ValueError(f"不支持的关联列转换模式: {mode!r}")
+
+
+def _extract_url_and_label(value: Any) -> Tuple[str, str]:
+    """从纯 URL 字符串、Markdown `[label](https://...)` 或 `{link, text}` 映射提取 (link, text)。"""
+    if value is None:
+        return "", ""
+    link = ""
+    text = ""
+    if isinstance(value, Mapping):
+        raw_link = value.get("link") or value.get("url") or ""
+        raw_text = value.get("text") or ""
+        link = str(raw_link).strip()
+        text = str(raw_text).strip()
+        if not link and text:
+            md_m = _MD_LINK_RE.match(text)
+            if md_m:
+                text = md_m.group(1).strip()
+                link = md_m.group(2).strip()
+            else:
+                link = text
+    else:
+        raw_str = str(value).strip()
+        if not raw_str:
+            return "", ""
+        md_m = _MD_LINK_RE.match(raw_str)
+        if md_m:
+            text = md_m.group(1).strip()
+            link = md_m.group(2).strip()
+        else:
+            link = raw_str
+            text = raw_str
+
+    if not link:
+        return "", ""
+    if link.lower().startswith("www."):
+        link = f"https://{link}"
+    return link, text or link
+
+
+def normalize_url_field_value(value: Any, *, mode: str) -> Any:
+    """将飞书超链接列（type=15 / ui_type=Url）值归一化为对应适配器要求的写入格式。
+
+    - mode='openapi':  {\"link\": \"https://...\", \"text\": \"...\"}（空字符串返回 None）
+    - mode='lark-cli': \"https://...\"（空字符串返回 None）
+    """
+    normalized_mode = (mode or "").lower().strip()
+    if normalized_mode not in {"lark-cli", "lark_cli", "cli", "openapi", "open_api", "api"}:
+        raise ValueError(f"不支持的超链接列转换模式: {mode!r}")
+    if value is None:
+        return None
+    link, text = _extract_url_and_label(value)
+    if not link:
+        return None
+    if not _HTTP_URL_RE.match(link):
+        raise BitableError(f"无法将 URL 字段值 {value!r} 转为合法 http(s) 超链接")
+    if normalized_mode in {"openapi", "open_api", "api"}:
+        return {"link": link, "text": text or link}
+    return link
 
 
 class BitableError(RuntimeError):
@@ -227,6 +306,7 @@ class LarkCliAdapter:
         self._runner = runner
         self._extra_link_fields = set(link_fields or ())
         self._link_fields_cache: Dict[Tuple[str, str], set[str]] = {}
+        self._url_fields_cache: Dict[Tuple[str, str], set[str]] = {}
 
     def _prefix(self) -> List[str]:
         if self._cmd_prefix is None:
@@ -314,6 +394,7 @@ class LarkCliAdapter:
                 break
             offset += len(items)
         link_keys: set[str] = set()
+        url_keys: set[str] = set()
         for f in fields:
             raw_type = f.get("type")
             raw_obj = f.get("raw") or {}
@@ -323,7 +404,13 @@ class LarkCliAdapter:
                     link_keys.add(str(f["field_name"]))
                 if f.get("field_id"):
                     link_keys.add(str(f["field_id"]))
+            elif raw_type == "url" or raw_type == FEISHU_URL_FIELD_TYPE or ui_type == "Url":
+                if f.get("field_name"):
+                    url_keys.add(str(f["field_name"]))
+                if f.get("field_id"):
+                    url_keys.add(str(f["field_id"]))
         self._link_fields_cache[(base_token, table_id)] = link_keys
+        self._url_fields_cache[(base_token, table_id)] = url_keys
         return fields
 
     def list_records(
@@ -364,16 +451,19 @@ class LarkCliAdapter:
     def _convert_fields_for_write(
         self, base_token: str, table_id: str, fields: Mapping[str, Any]
     ) -> Dict[str, Any]:
-        """自动归一化 lark-cli 关联列格式（转为 [{\"id\": \"recXXX\"}]）。"""
+        """自动归一化 lark-cli 关联列（[{\"id\": \"recXXX\"}]）与超链接列（纯 URL 字符串）。"""
         known_link_keys = (
             DEFAULT_LINK_FIELD_KEYS
             | self._extra_link_fields
             | self._link_fields_cache.get((base_token, table_id), set())
         )
+        known_url_keys = DEFAULT_URL_FIELD_KEYS | self._url_fields_cache.get((base_token, table_id), set())
         converted: Dict[str, Any] = {}
         for k, v in fields.items():
             if v is not None and k in known_link_keys:
                 converted[k] = normalize_link_field_value(v, mode="lark-cli")
+            elif v is not None and k in known_url_keys:
+                converted[k] = normalize_url_field_value(v, mode="lark-cli")
             else:
                 converted[k] = v
         return converted
@@ -540,10 +630,16 @@ class OpenApiAdapter:
                 ui_type = item.get("ui_type")
                 if raw_type == FEISHU_DATETIME_FIELD_TYPE or ui_type == "DateTime":
                     ftype = FEISHU_DATETIME_FIELD_TYPE
+                elif raw_type == FEISHU_URL_FIELD_TYPE or ui_type == "Url" or raw_type == "url":
+                    ftype = FEISHU_URL_FIELD_TYPE
                 elif raw_type == FEISHU_SINGLE_LINK_FIELD_TYPE or ui_type == "SingleLink":
                     ftype = FEISHU_SINGLE_LINK_FIELD_TYPE
                 elif raw_type == FEISHU_DUPLEX_LINK_FIELD_TYPE or ui_type == "DuplexLink" or raw_type == "link":
                     ftype = FEISHU_DUPLEX_LINK_FIELD_TYPE
+                elif raw_type == FEISHU_MULTI_SELECT_FIELD_TYPE or ui_type == "MultiSelect":
+                    ftype = FEISHU_MULTI_SELECT_FIELD_TYPE
+                elif raw_type == FEISHU_NUMBER_FIELD_TYPE or ui_type == "Number":
+                    ftype = FEISHU_NUMBER_FIELD_TYPE
                 elif isinstance(raw_type, int):
                     ftype = raw_type
                 else:
@@ -599,7 +695,13 @@ class OpenApiAdapter:
     def _convert_fields_for_write(
         self, base_token: str, table_id: str, fields: Mapping[str, Any]
     ) -> Dict[str, Any]:
-        """按表 Schema 自动转换 OpenAPI v1 字段类型（datetime -> 毫秒整型；关联列 -> [\"recXXX\"]）。"""
+        """按表 Schema 自动转换 OpenAPI v1 字段类型。
+
+        - DateTime (type=5) -> Unix 毫秒整型
+        - Url (type=15) -> {\"link\": \"https://...\", \"text\": \"...\"}
+        - SingleLink/DuplexLink (type=18/21) -> [\"recXXX\"]
+        - MultiSelect (type=4) -> [\"opt1\", ...]
+        """
         type_map = self._get_field_type_map(base_token, table_id)
         converted: Dict[str, Any] = {}
         for k, v in fields.items():
@@ -607,9 +709,16 @@ class OpenApiAdapter:
             if v is not None and ftype == FEISHU_DATETIME_FIELD_TYPE:
                 converted[k] = _parse_datetime_to_ms(v)
             elif v is not None and (
+                ftype == FEISHU_URL_FIELD_TYPE or (k not in type_map and k in DEFAULT_URL_FIELD_KEYS)
+            ):
+                converted[k] = normalize_url_field_value(v, mode="openapi")
+            elif v is not None and (
                 ftype in FEISHU_LINK_FIELD_TYPES or (k not in type_map and k in DEFAULT_LINK_FIELD_KEYS)
             ):
                 converted[k] = normalize_link_field_value(v, mode="openapi")
+            elif v is not None and ftype == FEISHU_MULTI_SELECT_FIELD_TYPE and isinstance(v, str):
+                s = v.strip()
+                converted[k] = [s] if s else []
             else:
                 converted[k] = v
         return converted
@@ -623,23 +732,30 @@ class OpenApiAdapter:
         record_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         payload_fields = self._convert_fields_for_write(base_token, table_id, fields)
-        if record_id:
-            url = f"{self.BASE_URL}/bitable/v1/apps/{base_token}/tables/{table_id}/records/{record_id}"
+        action = "update_record" if record_id else "create_record"
+        try:
+            if record_id:
+                url = f"{self.BASE_URL}/bitable/v1/apps/{base_token}/tables/{table_id}/records/{record_id}"
+                return self._request_json(
+                    "PUT",
+                    url,
+                    action,
+                    headers=self._headers(),
+                    json_body={"fields": payload_fields},
+                )
+            url = f"{self.BASE_URL}/bitable/v1/apps/{base_token}/tables/{table_id}/records"
             return self._request_json(
-                "PUT",
+                "POST",
                 url,
-                "update_record",
+                action,
                 headers=self._headers(),
                 json_body={"fields": payload_fields},
             )
-        url = f"{self.BASE_URL}/bitable/v1/apps/{base_token}/tables/{table_id}/records"
-        return self._request_json(
-            "POST",
-            url,
-            "create_record",
-            headers=self._headers(),
-            json_body={"fields": payload_fields},
-        )
+        except BitableError as exc:
+            field_summary = ", ".join(f"{k}:{type(v).__name__}" for k, v in payload_fields.items())
+            raise BitableError(
+                f"{exc} [table_id={table_id}, record_id={record_id or 'NEW'}, fields=({field_summary})]"
+            ) from exc
 
 
 def create_bitable_adapter(mode: str = "auto", lark_cli_bin: Optional[str] = None) -> BitableAdapter:

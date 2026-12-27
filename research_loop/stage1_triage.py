@@ -889,16 +889,27 @@ def sync_article_to_feishu(
     pub_date = _normalize_date_for_feishu(article.published_at)
     if pub_date:
         proposed["published_at"] = pub_date
-    if article.canonical_url:
-        proposed["external_url"] = article.canonical_url
+    clean_url = (article.canonical_url or "").strip()
+    if clean_url.lower().startswith(("http://", "https://")):
+        proposed["external_url"] = clean_url
 
-    result = sync_service.upsert_article_record(
-        proposed,
-        record_id=matched_rid,
-        existing_fields=matched_fields if matched_rid else None,
-        dry_run=dry_run,
-        strict=True,
-    )
+    try:
+        result = sync_service.upsert_article_record(
+            proposed,
+            record_id=matched_rid,
+            existing_fields=matched_fields if matched_rid else None,
+            dry_run=dry_run,
+            strict=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        if exc.__class__.__name__ == "WriteFirewallViolation":
+            raise
+        adapter_name = getattr(getattr(sync_service, "bitable", None), "adapter_name", "unknown")
+        raise type(exc)(
+            f"飞书表1文章同步失败 [adapter={adapter_name}, article_id={article.article_id}, "
+            f"record_id={matched_rid or 'NEW'}, title={(article.title or '')[:40]!r}, "
+            f"external_url={proposed.get('external_url', '')!r}]: {exc}"
+        ) from exc
     result["matched_existing"] = bool(matched_rid)
     result["article_id"] = article.article_id
     return result

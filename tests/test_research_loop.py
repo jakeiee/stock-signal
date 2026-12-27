@@ -2285,6 +2285,135 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn(ing["source_reports"][0]["status"], {"UNAVAILABLE", "ERROR", "SKIPPED"})
         self.assertEqual([], ing["articles"])
 
+    def test_stage1_sync_article_via_openapi_handles_url_field_and_diagnostics(self) -> None:
+        """端到端回归：经真实 OpenApiAdapter 同步表 1，自动转换 type=15 URL 与 type=5 DateTime，零 1254068 报错。"""
+        from decision_ops.feishu_bitable import BitableError, OpenApiAdapter
+
+        articles_tid = self.sync_config["tables"]["articles"]["table_id"]
+        sent_payloads: List[Dict[str, Any]] = []
+        existing_rows: List[Dict[str, Any]] = [
+            {
+                "record_id": "recExistingOa1",
+                "fields": {
+                    "文章标题": "存量红利文",
+                    "外部原文": {"link": "https://mp.weixin.qq.com/s/existing_oa_01", "text": "公众号"},
+                    "发布日期": 1798214400000,
+                    "我的初判": "人类手写初判不可覆写",
+                },
+            }
+        ]
+
+        class _Resp:
+            def __init__(self, status_code: int, payload: Dict[str, Any]):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = str(payload)
+
+            def json(self):
+                return self._payload
+
+        def fake_openapi(method, url, headers=None, params=None, json=None, timeout=30):
+            if url.endswith("/tenant_access_token/internal"):
+                return _Resp(200, {"code": 0, "tenant_access_token": "t-stage1"})
+            if "/fields" in url:
+                return _Resp(
+                    200,
+                    {
+                        "code": 0,
+                        "data": {
+                            "items": [
+                                {"field_id": "fld0ikps2T", "field_name": "文章标题", "type": 1, "ui_type": "Text"},
+                                {"field_id": "flduHPb9iW", "field_name": "作者", "type": 1, "ui_type": "Text"},
+                                {"field_id": "fldgyTNYuD", "field_name": "发布日期", "type": 5, "ui_type": "DateTime"},
+                                {"field_id": "fld0jOdiIy", "field_name": "外部原文", "type": 15, "ui_type": "Url"},
+                                {"field_id": "fldCKlP4vi", "field_name": "主题", "type": 3, "ui_type": "SingleSelect"},
+                                {"field_id": "fldJQJrfZ7", "field_name": "article_id", "type": 1, "ui_type": "Text"},
+                                {"field_id": "fld45Ctqq7", "field_name": "信源与等级", "type": 1, "ui_type": "Text"},
+                                {"field_id": "fldESIoNbu", "field_name": "关联ETF/板块", "type": 1, "ui_type": "Text"},
+                                {"field_id": "fldt2UCkf7", "field_name": "AI门禁状态", "type": 3, "ui_type": "SingleSelect"},
+                                {"field_id": "fldAHRX7jH", "field_name": "AI门控评分", "type": 2, "ui_type": "Number"},
+                                {"field_id": "fldi5fmGY7", "field_name": "AI论点与冲突摘要", "type": 1, "ui_type": "Text"},
+                            ],
+                            "has_more": False,
+                        },
+                    },
+                )
+            if "/records" in url and method == "GET":
+                return _Resp(200, {"code": 0, "data": {"items": existing_rows, "has_more": False}})
+            if "/records" in url and method in ("POST", "PUT"):
+                fields_payload = (json or {}).get("fields") or {}
+                if "外部原文" in fields_payload:
+                    uv = fields_payload["外部原文"]
+                    if not isinstance(uv, dict) or not str(uv.get("link") or "").startswith(("http://", "https://")):
+                        return _Resp(200, {"code": 1254068, "msg": "URLFieldConvFail"})
+                if "发布日期" in fields_payload and not isinstance(fields_payload["发布日期"], int):
+                    return _Resp(200, {"code": 1254064, "msg": "DatetimeFieldConvFail"})
+                sent_payloads.append({"method": method, "url": url, "fields": dict(fields_payload)})
+                rid = "recCreatedOa1" if method == "POST" else "recExistingOa1"
+                return _Resp(200, {"code": 0, "data": {"record": {"record_id": rid}}})
+            raise AssertionError(f"Unexpected OpenAPI request: {method} {url}")
+
+        adapter = OpenApiAdapter(app_id="cli_demo", app_secret="sec_demo")
+        svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=adapter,
+            series_provider=FakeSeriesProvider(),
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "oa_stage1.db"),
+        )
+
+        # (a) 新文章创建：外部原文自动转为 {link, text}，发布日期自动转为 int 毫秒时间戳
+        new_art = _make_rich_dividend_article("art_oa_new_01")
+        g_new = evaluate_article_gate(new_art, entity_dict=self.entity_dict)
+        card_new = extract_thesis_card(new_art, gate_result=g_new, entity_dict=self.entity_dict)
+        with mock.patch("decision_ops.feishu_bitable.requests.request", side_effect=fake_openapi):
+            res_new = sync_article_to_feishu(new_art, card_new, svc, dry_run=False)
+        self.assertTrue(res_new["written"])
+        self.assertEqual("recCreatedOa1", res_new["record_id"])
+        self.assertEqual("POST", sent_payloads[0]["method"])
+        self.assertEqual(
+            {"link": new_art.canonical_url, "text": new_art.canonical_url},
+            sent_payloads[0]["fields"]["外部原文"],
+        )
+        self.assertIsInstance(sent_payloads[0]["fields"]["发布日期"], int)
+
+        # (b) 匹配存量 OpenAPI 记录（外部原文为 dict）：走 PUT 更新且不覆盖非空标题/外部原文/人类列
+        upd_art = _make_rich_dividend_article("art_oa_upd_01")
+        upd_art.canonical_url = "https://mp.weixin.qq.com/s/existing_oa_01"
+        g_upd = evaluate_article_gate(upd_art, entity_dict=self.entity_dict)
+        card_upd = extract_thesis_card(upd_art, gate_result=g_upd, entity_dict=self.entity_dict)
+        with mock.patch("decision_ops.feishu_bitable.requests.request", side_effect=fake_openapi):
+            res_upd = sync_article_to_feishu(upd_art, card_upd, svc, dry_run=False)
+        self.assertTrue(res_upd["matched_existing"])
+        self.assertEqual("recExistingOa1", res_upd["record_id"])
+        self.assertEqual("PUT", sent_payloads[1]["method"])
+        self.assertNotIn("文章标题", sent_payloads[1]["fields"])
+        self.assertNotIn("外部原文", sent_payloads[1]["fields"])
+        self.assertNotIn("我的初判", sent_payloads[1]["fields"])
+
+        # (c) 本地 PDF file:// URI 自动跳过 external_url，避免触发 OpenAPI URLFieldConvFail
+        pdf_art = _make_rich_dividend_article("art_oa_pdf_01")
+        pdf_art.canonical_url = "file:///tmp/research_note.pdf"
+        g_pdf = evaluate_article_gate(pdf_art, entity_dict=self.entity_dict)
+        card_pdf = extract_thesis_card(pdf_art, gate_result=g_pdf, entity_dict=self.entity_dict)
+        with mock.patch("decision_ops.feishu_bitable.requests.request", side_effect=fake_openapi):
+            res_pdf = sync_article_to_feishu(pdf_art, card_pdf, svc, dry_run=False)
+        self.assertTrue(res_pdf["written"])
+        self.assertNotIn("外部原文", sent_payloads[2]["fields"])
+
+        # (d) 写入失败时附带完整文章与表字段诊断上下文
+        def fake_openapi_fail(method, url, headers=None, params=None, json=None, timeout=30):
+            if "/records" in url and method == "POST":
+                return _Resp(200, {"code": 1254060, "msg": "TextFieldConvFail"})
+            return fake_openapi(method, url, headers=headers, params=params, json=json, timeout=timeout)
+
+        with mock.patch("decision_ops.feishu_bitable.requests.request", side_effect=fake_openapi_fail):
+            with self.assertRaises(BitableError) as ctx:
+                sync_article_to_feishu(new_art, card_new, svc, dry_run=False)
+        err_msg = str(ctx.exception)
+        self.assertIn("art_oa_new_01", err_msg)
+        self.assertIn("adapter=openapi", err_msg)
+        self.assertIn(articles_tid, err_msg)
+
 
 if __name__ == "__main__":
     unittest.main()
