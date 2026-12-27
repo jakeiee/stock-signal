@@ -26,6 +26,7 @@ MIGRATED_MODULES = {
     "data_access.market.realtime",
     "data_access.market.market_index",
     "data_access.market.choice_valuation",
+    "data_access.market.live_valuation",
     "data_access.market.miaoxiang",
     "data_access.market.paper_portfolio",
     "data_access.market.qdii_screen",

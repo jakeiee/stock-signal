@@ -339,6 +339,8 @@ class SettlementSeriesProvider:
           - val:shiller:<cape|pe_ttm|gs10>          Shiller 官方月度数据（monthly_auto）
           - val:wind_a:<pe|pe_pct>                  万得全A除金融石油石化手动记录（manual）
           - val:choice:<code>:<pe|pb|pe_pct|pb_pct|erp> Choice 手动导出估值（manual）
+          - val:danjuan:<code>:<pe|pb>              雪球蛋卷实时+10年指数估值（auto）
+          - val:csindex:<code>:<pe1|pe2|dy1|dy2>    中证指数官网官方估值（auto，pe2为R-004调和PE）
         """
         cache_key = f"{series_id}|adjust={adjust}"
         if cache_key in self._mem_cache:
@@ -1017,6 +1019,77 @@ class SettlementSeriesProvider:
                 },
                 source=f"choice_manual:{index_code}:{field}",
                 data_date=str(df["date"].iloc[-1].date()),
+            )
+
+        if provider == "danjuan" and len(parts) >= 3:
+            from data_access.market.live_valuation import fetch_danjuan_valuation_history
+
+            index_code, field = parts[1], parts[2].lower()
+            if field not in {"pe", "pb"}:
+                return DataResult.failed(
+                    f"DATA_UNAVAILABLE: danjuan 历史序列仅支持 pe/pb，收到 {field}",
+                    source="danjuan_valuation_history",
+                )
+            res = fetch_danjuan_valuation_history(index_code)
+            if not res.available:
+                return DataResult.failed(
+                    f"DATA_UNAVAILABLE: {res.error}",
+                    source=res.source,
+                    payload={"currency": "RATIO", "source_tier": "auto"},
+                )
+            df = _validate_date_value_frame(res["df"][["date", field]].rename(columns={field: "value"}))
+            return DataResult.ok(
+                {
+                    "df": df,
+                    "currency": "RATIO",
+                    "source_tier": "auto",
+                    "max_staleness_days": self._default_staleness("auto"),
+                    "series_id": f"val:{rest}",
+                },
+                source=f"danjuan_valuation_history:{res['index_code']}:{field}",
+                data_date=str(df["date"].iloc[-1].date()),
+                is_stale=res.is_stale,
+                from_cache=res.from_cache,
+                stale_cache=res.stale_cache,
+            )
+
+        if provider == "csindex" and len(parts) >= 3:
+            from data_access.market.live_valuation import fetch_csindex_official_valuation
+
+            index_code, field = parts[1], parts[2].lower()
+            col_map = {
+                "pe1": ("pe1", "RATIO"),
+                "pe2": ("pe2", "RATIO"),
+                "dy1": ("dividend_yield1", "PCT"),
+                "dy2": ("dividend_yield2", "PCT"),
+            }
+            if field not in col_map:
+                return DataResult.failed(
+                    f"DATA_UNAVAILABLE: csindex 官方估值仅支持 pe1/pe2/dy1/dy2，收到 {field}",
+                    source="csindex_official_valuation",
+                )
+            res = fetch_csindex_official_valuation(index_code)
+            if not res.available:
+                return DataResult.failed(
+                    f"DATA_UNAVAILABLE: {res.error}",
+                    source=res.source,
+                    payload={"currency": col_map[field][1], "source_tier": "auto"},
+                )
+            col_name, currency = col_map[field]
+            df = _validate_date_value_frame(res["df"][["date", col_name]].rename(columns={col_name: "value"}))
+            return DataResult.ok(
+                {
+                    "df": df,
+                    "currency": currency,
+                    "source_tier": "auto",
+                    "max_staleness_days": self._default_staleness("auto"),
+                    "series_id": f"val:{rest}",
+                },
+                source=f"csindex_official_valuation:{res['index_code']}:{field}",
+                data_date=str(df["date"].iloc[-1].date()),
+                is_stale=res.is_stale,
+                from_cache=res.from_cache,
+                stale_cache=res.stale_cache,
             )
 
         return DataResult.failed(f"DATA_UNAVAILABLE: 不支持的估值源 val:{rest}", source="valuation")

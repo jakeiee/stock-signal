@@ -547,12 +547,50 @@ SOURCES: Tuple[DataSource, ...] = (
                    "过期期间红利估值百分位仅反映 2026Q1 状态。",
     ),
     DataSource(
+        key="danjuan_valuation_history",
+        name="雪球基金（蛋卷）实时与10年指数估值",
+        provider="danjuanfunds.com",
+        category="valuation",
+        status=SourceStatus.ACTIVE,
+        metrics=("live_index_valuation_history", "live_index_valuation_snapshot"),
+        priority=1,
+        scope="SH000300 沪深300 / CSIH30269 红利低波 / HKHSTECH 恒生科技 / "
+              "HKHSI 恒生指数 / NDX 纳指100 / SP500 标普500 的实时估值快照、"
+              "股息率及 10 年周度 PE/PB 历史序列",
+        module="data_access/market/live_valuation.py",
+        verified_at="2026-12-27",
+        effective_from="2026-12-27",
+        note="主源（免费免登录、日更，CachedSeries 缓存于 cache_data/danjuan_valuation/）。"
+             "2026-12-27 与 Choice 10 年周度历史交叉校验（n=513 周）："
+             "SH000300 PE corr=0.9998 (中位误差 0.21%)、PB corr=0.9942 (0.58%)；"
+             "CSIH30269 PE corr=1.0000 (中位误差 0.05%)、PB corr=0.9992 (0.64%)。"
+             "内置百分位为蛋卷近 10 年口径，仅透传，滚动分位由业务层基于原始 PE/PB 重算。",
+    ),
+    DataSource(
+        key="csindex_official_valuation",
+        name="中证指数官网官方估值与全收益行情",
+        provider="中证指数有限公司 (csindex.com.cn)",
+        category="valuation",
+        status=SourceStatus.ACTIVE,
+        metrics=("csindex_official_valuation", "csindex_total_return_daily"),
+        priority=1,
+        scope="中证指数官方近 20 日市盈率1/市盈率2（真实权重调和平均，R-004首选）/"
+              "股息率1/股息率2，及 H00300/H20269 等官方全收益日频收盘点位",
+        module="data_access/market/live_valuation.py",
+        verified_at="2026-12-27",
+        effective_from="2026-12-27",
+        note="主源（免费官方源，CachedSeries 缓存于 cache_data/csindex_valuation/ 与 "
+             "cache_data/csindex_total_return/）。2026-12-27 实测至 2026-12-25："
+             "H00300=5888.24 / H20269=25194.94 与 Choice 0.00 点一致；"
+             "H30269 市盈率2=7.59、股息率2=4.96%。",
+    ),
+    DataSource(
         key="choice_terminal_export",
         name="Choice 金融终端手动导出",
         provider="Choice",
         category="valuation",
         status=SourceStatus.MANUAL,
-        metrics=("choice_index_valuation_history",),
+        metrics=("choice_index_valuation_history", "live_index_valuation_history"),
         priority=1,
         scope="H00300.CSI 沪深300全收益（2005-04 起）、H20269.CSI 红利低波全收益"
               "（2013-12 起）、HSI.HI 恒生指数（1991-01 起，PE/PB 自 2000-10 起）、"
