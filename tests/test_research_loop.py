@@ -1,0 +1,2290 @@
+"""投研闭环核心引擎全离线单元测试。
+
+覆盖范围（100% 离线、零外部 LLM Key、零真实网络/飞书写入）：
+1. L1/L2/L3 三级去重（URL 规范化、文本 SHA-256、14 日滑窗 SimHash 近重复）；
+2. Gate 0 硬规则闸门（重复稿、纯图 NEEDS_OCR 不误杀、篇幅门槛、营销黑名单、标题党无证据）与确定性打分/主题映射；
+3. Stage 1 ThesisCard 规则抽取、7 日滑窗聚类与 4 类冲突检测（跨信源对立、挑战持仓、R-001~R-009 护栏、核心命中）；
+4. 飞书表 1 幂等写入与写权限防火墙（严禁触碰人类不可写列、`ai_gate_status` 合法枚举、`--dry-run` 零写飞书）；
+5. Stage 2 纯确定性定量核验（含 `DATA_UNAVAILABLE` fail-closed、QDII R-002 溢价缓存、R-001~R-009 护栏、`SpecV1` 编译与探活、Markdown 落盘）；
+6. 编排层 `feishu_inbox` 零反向依赖桥接与 CLI `--check` / `--dry-run`。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing, redirect_stdout
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional
+from unittest import mock
+
+from data_access.content.dedup import enrich_article_fingerprints
+from data_access.content.models import CanonicalArticle
+from data_access.content.store import ResearchLoopStore
+from data_access.contracts import DataResult
+from data_access.market.settlement_series import PointObservation, WindowObservation
+from data_access.paths import PROJECT_ROOT
+from decision_ops.spec_schema import validate_spec_json
+from decision_ops.sync_service import (
+    DecisionSyncService,
+    SyncAuditLedger,
+    WriteFirewallViolation,
+    filter_writable_patch,
+    load_sync_config,
+)
+from research_loop.gating import (
+    FEISHU_AI_GATE_STATUS_OPTIONS,
+    FEISHU_TOPICS,
+    EntityDictionary,
+    evaluate_article_gate,
+    load_entity_dictionary,
+)
+from research_loop.pipeline import ResearchLoopPipeline
+from research_loop.srs_engine import (
+    build_srs_monthly_card,
+    compute_all_source_srs,
+    render_srs_monthly_report,
+    sample_canary_mis_kills,
+)
+from research_loop.stage1_triage import (
+    detect_thesis_conflicts,
+    extract_thesis_card,
+    sync_article_to_feishu,
+    triage_articles,
+)
+from research_loop.stage2_verify import verify_thesis
+from research_loop.stage3_action import (
+    build_action_proposal,
+    build_research_digest_card,
+    build_spec_v11_specs,
+    generate_action_proposals,
+    query_trade_journal_activity,
+    send_research_digest_card,
+    sync_proposal_to_feishu_table2,
+)
+from research_loop.stage4_drift import (
+    detect_narrative_drift,
+    extract_active_watch_items,
+    probe_signal_state,
+)
+from research_loop.stage5_feedback import (
+    RULE_LIFECYCLE_DRAFT,
+    load_active_guardrails,
+    load_settled_decisions,
+    run_stage5_feedback,
+    submit_rule_patch_to_feishu,
+    sync_approved_guardrails,
+)
+from scripts import run_research_loop
+
+
+class FakeBitableAdapter:
+    """离线可观测飞书多维表格内存 mock。"""
+
+    adapter_name = "fake-bitable"
+
+    def __init__(self, records_by_table: Optional[Dict[str, List[Dict[str, Any]]]] = None) -> None:
+        self.records_by_table: Dict[str, List[Dict[str, Any]]] = {
+            k: [dict(r) for r in v] for k, v in (records_by_table or {}).items()
+        }
+        self.writes: List[Dict[str, Any]] = []
+        self._seq = 1
+
+    def list_fields(self, base_token: str, table_id: str) -> List[Dict[str, Any]]:
+        return []
+
+    def list_records(
+        self,
+        base_token: str,
+        table_id: str,
+        *,
+        view_id: Optional[str] = None,
+        limit: int = 200,
+    ) -> List[Dict[str, Any]]:
+        return list(self.records_by_table.get(table_id, []))
+
+    def upsert_record(
+        self,
+        base_token: str,
+        table_id: str,
+        fields: Mapping[str, Any],
+        *,
+        record_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        rid = record_id or f"recMock{self._seq:03d}"
+        if record_id is None:
+            self._seq += 1
+        self.writes.append({"table_id": table_id, "record_id": rid, "fields": dict(fields)})
+        rows = self.records_by_table.setdefault(table_id, [])
+        for row in rows:
+            if row["record_id"] == rid:
+                row["fields"].update(fields)
+                return {"ok": True, "data": {"record": {"record_id": rid}}}
+        rows.append({"record_id": rid, "fields": dict(fields)})
+        return {"ok": True, "data": {"record": {"record_id": rid}}}
+
+
+class FakeSeriesProvider:
+    """离线可注入的 SettlementSeriesProvider mock（支持正常序列与缺失 fail-closed）。"""
+
+    def __init__(
+        self,
+        points: Optional[Dict[str, PointObservation]] = None,
+        windows: Optional[Dict[str, WindowObservation]] = None,
+    ) -> None:
+        self.points = points or {}
+        self.windows = windows or {}
+
+    def get_point_as_of(
+        self,
+        series_id: str,
+        as_of: str,
+        adjust: str = "hfq",
+        max_staleness_days: Optional[int] = None,
+    ) -> PointObservation:
+        if series_id in self.points:
+            return self.points[series_id]
+        return PointObservation(
+            available=False,
+            status="DATA_UNAVAILABLE",
+            currency="UNKNOWN",
+            source="fake_provider",
+            reason=f"DATA_UNAVAILABLE: {series_id} missing",
+        )
+
+    def get_window_as_of(
+        self,
+        series_id: str,
+        start_date: str,
+        as_of: str,
+        adjust: str = "hfq",
+        max_staleness_days: Optional[int] = None,
+    ) -> WindowObservation:
+        if series_id in self.windows:
+            return self.windows[series_id]
+        return WindowObservation(
+            available=False,
+            status="DATA_UNAVAILABLE",
+            currency="UNKNOWN",
+            source="fake_provider",
+            reason=f"DATA_UNAVAILABLE: {series_id} window missing",
+        )
+
+
+def _make_rich_dividend_article(article_id: str = "art_div_001", source_key: str = "weread_hulu") -> CanonicalArticle:
+    body = (
+        "## 红利低波 512890 估值与国债利率实证复盘\n\n"
+        "### 一、当前估值与股息率利差\n\n"
+        "- 当前红利低波 ETF (512890) 调和平均市盈率 PE2 约 7.1 倍，市净率 PB 约 0.88 倍，股息率 5.3%，"
+        "相对 CN10Y 十年期国债收益率 1.75% 利差超过 355 bp，处于过去五年滚动窗口的较高赔率区间。\n"
+        "- 与此同时，沪深300 ETF (510300) 的股债性价比 ERP 仍位于中性偏低位置，横向对比中证红利与红利低波的现金流稳定性显著更强。\n\n"
+        "### 二、2015-2026 历史全收益回测与回撤特征\n\n"
+        "- 我们在 2015-2026 年 5年滚动窗口样本中严格采用全收益指数与后复权净值回测，扣除管理费、托管费与红利税后，"
+        "红利低波年化收益 CAGR 达 9.2%，最大回撤 -18.4%，年化波动率低于沪深300与创业板指，且与成长风格相关性显著偏低。\n"
+        "- 在资产配置框架中，将永续宽基核心（510300、512890、513500）与真固收底仓（511360短融ETF、511010国债ETF）组合再平衡，"
+        "能够将全周期回撤控制在可承受范围内。\n\n"
+        "### 三、风险、前提与口径边界\n\n"
+        "- 核心风险与前提：红利低波本质仍是低波权益股票，极端股灾中仍会同跌，不可替代短融ETF(511360)或5年国债ETF(511010)充当零回撤现金防守垫；"
+        "同时须留意 2026-12 编制修订对旧历史分位的折价参考边界，绝不盲从全历史扩张分位。\n"
+        "- 结论：在 3-5 年中长期持有周期下，当股息率与 CN10Y 利差维持高位且 PE2 <= 7.20 时，512890 具备明确配置价值与看多赔率，建议按月度窗口分批建仓。"
+    )
+    art = CanonicalArticle(
+        article_id=article_id,
+        source_key=source_key,
+        channel_type="wechat",
+        source_tier="A",
+        author_name="葫芦军师",
+        title="红利低波512890股息率与估值实证：低估具备配置价值",
+        canonical_url="https://mp.weixin.qq.com/s/test_div_001",
+        published_at="2026-12-26",
+        clean_markdown=body,
+        plain_text=body,
+        image_count=2,
+    )
+    return enrich_article_fingerprints(art)
+
+
+class ResearchLoopTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_dir = Path(self._tmp.name)
+        self.db_path = self.tmp_dir / "research_loop.db"
+        self.cache_dir = self.tmp_dir / "content_articles"
+        self.briefs_dir = self.tmp_dir / "research_briefs"
+        self.store = ResearchLoopStore(db_path=self.db_path, content_cache_dir=self.cache_dir)
+        self.entity_dict = EntityDictionary(
+            holdings_codes={"513180": "恒生科技ETF华夏", "562500": "机器人ETF华夏"},
+            target_core_codes={"511360": "短融ETF", "511010": "国债ETF", "510300": "沪深300ETF", "512890": "红利低波ETF", "513500": "标普500ETF"},
+            target_satellite_codes={"513180": "恒生科技ETF华夏", "562500": "机器人ETF华夏"},
+            all_known_codes={
+                "511360": "短融ETF",
+                "511010": "国债ETF",
+                "510300": "沪深300ETF",
+                "512890": "红利低波ETF",
+                "513500": "标普500ETF",
+                "513180": "恒生科技ETF华夏",
+                "562500": "机器人ETF华夏",
+                "518880": "黄金ETF",
+            },
+            name_to_code={
+                "红利低波": "512890",
+                "沪深300": "510300",
+                "标普500": "513500",
+                "短融": "511360",
+                "国债etf": "511010",
+                "恒生科技": "513180",
+                "机器人": "562500",
+                "黄金": "518880",
+            },
+        )
+        self.sync_config = load_sync_config()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    # ── 1. 三层去重测试 ───────────────────────────────────────────────────────
+
+    def test_three_layer_dedup_l1_l2_l3(self) -> None:
+        base = _make_rich_dividend_article("art_base")
+        r0 = self.store.upsert_article(base)
+        self.assertEqual("inserted", r0["action"])
+
+        # L1: 同规范 URL（带跟踪参数）-> duplicate
+        dup_l1 = CanonicalArticle(
+            article_id="art_dup_l1",
+            source_key="rss_mirror",
+            channel_type="rss",
+            source_tier="A",
+            title="镜像标题",
+            canonical_url="https://mp.weixin.qq.com/s/test_div_001?utm_source=wechat&spm=123",
+            plain_text="完全不同的正文但相同规范 URL",
+        )
+        r1 = self.store.upsert_article(dup_l1)
+        self.assertEqual("duplicate", r1["action"])
+        self.assertEqual("L1_URL", r1["match_level"])
+
+        # L2: 不同 URL 但同清洗正文（仅多免责声明页脚）-> duplicate
+        dup_l2 = CanonicalArticle(
+            article_id="art_dup_l2",
+            source_key="rss_mirror",
+            channel_type="rss",
+            source_tier="A",
+            title="同文转载",
+            canonical_url="https://example.com/repost/div_001",
+            plain_text=base.plain_text + "\n\n免责声明：本文仅供参考，不构成任何投资建议。\n点击阅读原文关注公众号",
+        )
+        r2 = self.store.upsert_article(dup_l2)
+        self.assertEqual("duplicate", r2["action"])
+        self.assertEqual("L2_CONTENT", r2["match_level"])
+
+        # L3: 不同 URL 且细微改写 -> SimHash 近重复（标记 near_dup_of）
+        dup_l3 = CanonicalArticle(
+            article_id="art_dup_l3",
+            source_key="rss_mirror",
+            channel_type="rss",
+            source_tier="A",
+            title="红利低波512890与国债利差实证（转载版）",
+            canonical_url="https://example.com/near_dup/div_001",
+            plain_text=base.plain_text.replace("分批建仓", "逐步定投配置"),
+        )
+        r3 = self.store.upsert_article(dup_l3)
+        self.assertEqual("near_duplicate", r3["action"])
+        self.assertEqual("L3_SIMHASH", r3["match_level"])
+        self.assertEqual("art_base", dup_l3.near_dup_of)
+
+        # Gate 0 对 near_dup_of 非空稿件必须 REJECT
+        g = evaluate_article_gate(dup_l3, entity_dict=self.entity_dict)
+        self.assertEqual("REJECT", g.verdict)
+        self.assertIn("DUPLICATE", g.flags)
+
+    # ── 2. Gate 0 规则闸门与确定性评分 ────────────────────────────────────────
+
+    def test_gate0_rules_and_deterministic_scoring(self) -> None:
+        # (a) 纯图长文 -> PASS_DIGEST + NEEDS_OCR 不误杀
+        img_art = CanonicalArticle(
+            article_id="art_img_only",
+            source_key="weread_hulu",
+            channel_type="wechat",
+            source_tier="A",
+            title="2026国债收益率曲线图解",
+            plain_text="见下方图表",
+            word_count=5,
+            image_count=6,
+        )
+        g_img = evaluate_article_gate(img_art, entity_dict=self.entity_dict)
+        self.assertEqual("PASS_DIGEST", g_img.verdict)
+        self.assertIn("NEEDS_OCR", g_img.flags)
+        self.assertEqual("DATA_UNAVAILABLE", g_img.ai_gate_status)
+
+        # (b) 营销软文黑名单 -> REJECT
+        spam_art = CanonicalArticle(
+            article_id="art_spam",
+            source_key="blog_x",
+            channel_type="rss",
+            source_tier="B",
+            title="红利ETF分析",
+            plain_text=("沪深300与红利低波机会来了，限时早鸟名额有限，扫码领牛股并加V进私域群获取开户返佣。" * 15),
+        )
+        g_spam = evaluate_article_gate(spam_art, entity_dict=self.entity_dict)
+        self.assertEqual("REJECT", g_spam.verdict)
+        self.assertIn("SPAM_BLACKLIST", g_spam.flags)
+
+        # (c) 标题党且无数字/实体 -> REJECT
+        cb_art = CanonicalArticle(
+            article_id="art_clickbait",
+            source_key="blog_x",
+            channel_type="rss",
+            source_tier="B",
+            title="震惊！明天满仓赶紧上车，错过拍断大腿！",
+            plain_text=("今天盘面风云突变，大家一定要保持好心态，情绪面全面升温，切勿盲目追涨杀跌，多看少动静待花开。" * 12),
+        )
+        g_cb = evaluate_article_gate(cb_art, entity_dict=self.entity_dict)
+        self.assertEqual("REJECT", g_cb.verdict)
+        self.assertIn("CLICKBAIT_NO_EVIDENCE", g_cb.flags)
+
+        # (d) 非 Tier S 短文 -> REJECT，但 Tier S 或人工 #精读放行
+        short_a = CanonicalArticle(
+            article_id="art_short_a",
+            source_key="blog_a",
+            channel_type="rss",
+            source_tier="A",
+            title="短评沪深300",
+            plain_text="沪深300 今日上涨 1.2%，估值偏低，值得关注。",
+        )
+        self.assertEqual("REJECT", evaluate_article_gate(short_a, entity_dict=self.entity_dict).verdict)
+
+        short_manual = CanonicalArticle(
+            article_id="art_manual_deep",
+            source_key="feishu_inbox",
+            channel_type="feishu_inbox",
+            source_tier="S",
+            title="#精读 FOMC 声明要点",
+            plain_text="FOMC 维持政策利率 4.25% 不变，US10Y 变动 5bp，强调通胀风险。",
+        )
+        g_manual = evaluate_article_gate(short_manual, entity_dict=self.entity_dict)
+        self.assertEqual("PASS_DEEP", g_manual.verdict)
+        self.assertIn("MANUAL_DEEP", g_manual.flags)
+        self.assertIn(g_manual.topic, FEISHU_TOPICS)
+        self.assertEqual("债券", g_manual.topic)
+
+        # (e) 高证据密度专业文 -> PASS_DEEP + 精确主题枚举 + 零 LLM Key 默认关闭
+        rich = _make_rich_dividend_article()
+        g_rich = evaluate_article_gate(rich, entity_dict=self.entity_dict)
+        self.assertEqual("PASS_DEEP", g_rich.verdict)
+        self.assertGreaterEqual(g_rich.score, 3.4)
+        self.assertIn(g_rich.topic, FEISHU_TOPICS)
+        self.assertEqual("红利", g_rich.topic)
+        self.assertEqual("LLM_DISABLED_BY_CONFIG", g_rich.llm_gate1_status)
+
+        # (f) 7 日重复标题会压低新颖度分
+        g_repeat = evaluate_article_gate(
+            rich,
+            entity_dict=self.entity_dict,
+            recent_titles=["红利低波512890股息率与估值实证：低估具备配置价值（复发）"],
+        )
+        self.assertLess(g_repeat.score_breakdown["novelty"], g_rich.score_breakdown["novelty"])
+
+    # ── 3. Stage 1 抽取、4 类冲突检测与飞书表 1 写权限防火墙 ──────────────────
+
+    def test_stage1_triage_conflicts_and_feishu_firewall(self) -> None:
+        # 构造先入库的看空 512890 论点（来自不同信源，7 日滑窗内）
+        bear_art = CanonicalArticle(
+            article_id="art_bear_div",
+            source_key="bond_vigilantes",
+            channel_type="rss",
+            source_tier="A",
+            title="红利低波512890高估警惕回调风险，恒生科技513180看空减仓",
+            canonical_url="https://example.com/bear_div",
+            published_at="2026-12-25",
+            plain_text=(
+                "红利低波(512890)当前高估昂贵存在回调风险，建议减仓回避；"
+                "同时恒生科技(513180)下行风险扩大，看空减仓，资金回流短融511360。" * 10
+            ),
+        )
+        enrich_article_fingerprints(bear_art)
+        self.store.upsert_article(bear_art)
+        g_bear = evaluate_article_gate(bear_art, entity_dict=self.entity_dict)
+        card_bear = extract_thesis_card(bear_art, gate_result=g_bear, entity_dict=self.entity_dict)
+        self.assertEqual("BEARISH", card_bear.direction)
+        self.store.upsert_thesis(card_bear.to_store_record())
+
+        # 新文章看多 512890 -> 触发跨信源对立 + 核心池命中
+        bull_art = _make_rich_dividend_article("art_bull_div", source_key="weread_hulu")
+        self.store.upsert_article(bull_art)
+        g_bull = evaluate_article_gate(bull_art, entity_dict=self.entity_dict)
+
+        # 再构造一篇触碰 R-002 / R-006 / R-004 的文章（挑战护栏）
+        risky_art = CanonicalArticle(
+            article_id="art_risky_rules",
+            source_key="alpha_architect",
+            channel_type="rss",
+            source_tier="A",
+            title="纳指513100溢价率8.5%照买不误，恒生科技513180静态PE低估值抄底",
+            canonical_url="https://example.com/risky_rules",
+            published_at="2026-12-26",
+            plain_text=(
+                "标普500与纳指513100虽然场内溢价率 8.5%，但依然看多追高具备性价比；"
+                "同时采用算术平均PE计算，恒生科技513180处于PE分位底部，建议低估值抄底增配；"
+                "另外美联储降息长债必涨，同时可长期持有C类基金省事。" * 6
+            ),
+        )
+        enrich_article_fingerprints(risky_art)
+        self.store.upsert_article(risky_art)
+        g_risky = evaluate_article_gate(risky_art, entity_dict=self.entity_dict)
+        card_risky = extract_thesis_card(risky_art, gate_result=g_risky, entity_dict=self.entity_dict)
+        risky_conflicts = detect_thesis_conflicts(
+            card_risky,
+            article_text=risky_art.plain_text,
+            recent_theses=self.store.list_theses(),
+            entity_dict=self.entity_dict,
+        )
+        rule_ids = {c.get("rule_id") for c in risky_conflicts if c.get("type") == "GUARDRAIL_CONFLICT"}
+        self.assertTrue({"R-002", "R-004", "R-006", "R-009"}.issubset(rule_ids))
+
+        # 挑战持仓（对 holdings 中 513180 看空）
+        bear_conflicts = detect_thesis_conflicts(
+            card_bear,
+            article_text=bear_art.plain_text,
+            recent_theses=[],
+            entity_dict=self.entity_dict,
+        )
+        self.assertTrue(any(c.get("type") == "HOLDINGS_CHALLENGE" for c in bear_conflicts))
+        self.assertTrue(any(c.get("type") == "PORTFOLIO_CORE_HIT" for c in bear_conflicts))
+
+        # 飞书表 1 幂等写入 + dry_run 零写入 + 人类列防火墙拦截
+        articles_tid = self.sync_config["tables"]["articles"]["table_id"]
+        bitable = FakeBitableAdapter({articles_tid: []})
+        svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=bitable,
+            series_provider=FakeSeriesProvider(),
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "audit.db"),
+        )
+
+        # dry_run=True -> 0 次飞书写入
+        res_dry = triage_articles(
+            self.store,
+            [(bull_art, g_bull)],
+            entity_dict=self.entity_dict,
+            sync_service=svc,
+            dry_run=True,
+        )
+        self.assertEqual(1, res_dry["triaged_count"])
+        self.assertEqual(1, res_dry["conflict_count"])  # 跨信源对立
+        self.assertEqual(0, res_dry["feishu_synced_count"])
+        self.assertEqual(0, len(bitable.writes))
+
+        # 正式写入 -> 建行 1 次；再跑一次 -> 匹配同 article_id 且无 diff，幂等 0 新增
+        res_real1 = triage_articles(
+            self.store,
+            [(bull_art, g_bull)],
+            entity_dict=self.entity_dict,
+            sync_service=svc,
+            dry_run=False,
+        )
+        self.assertEqual(1, res_real1["feishu_synced_count"])
+        self.assertEqual(1, len(bitable.writes))
+        written_fields = bitable.writes[0]["fields"]
+        self.assertEqual("art_bull_div", written_fields["article_id"])
+        self.assertIn(written_fields["AI门禁状态"], FEISHU_AI_GATE_STATUS_OPTIONS)
+        self.assertIn(written_fields["主题"], FEISHU_TOPICS)
+        # 绝不包含任何人类列
+        for human_col in ("R0分诊动作", "分诊完成", "评估进度", "我的初判", "我的结论", "AI 参考评读"):
+            self.assertNotIn(human_col, written_fields)
+
+        # 二次幂等调用：匹配已有记录，不重复建行
+        res_real2 = sync_article_to_feishu(
+            bull_art,
+            extract_thesis_card(bull_art, gate_result=g_bull, entity_dict=self.entity_dict),
+            svc,
+            dry_run=False,
+        )
+        self.assertTrue(res_real2["matched_existing"])
+        self.assertEqual(1, len(bitable.records_by_table[articles_tid]))
+
+        # [P0 回归] 飞书表 1 存量记录 `外部原文` 存 Markdown 链接 `[公众号](https://...)` 且标题简写时必须精确匹配不重复建行
+        existing_md_row = {
+            "record_id": "reczz28nNZXPh841",
+            "fields": {
+                "文章标题": "红利基金估值口径",
+                "外部原文": "[公众号](https://mp.weixin.qq.com/s/1rqNlX8ZQMAULX6Q6aAsig?utm_source=wx)",
+                "我的初判": "人类已填写初判不可覆盖",
+            },
+        }
+        md_bitable = FakeBitableAdapter({articles_tid: [existing_md_row]})
+        md_svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=md_bitable,
+            series_provider=FakeSeriesProvider(),
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "audit_md.db"),
+        )
+        hulu_art = _make_rich_dividend_article("weread_hulu_md_test", source_key="weread_hulu")
+        hulu_art.canonical_url = "https://mp.weixin.qq.com/s/1rqNlX8ZQMAULX6Q6aAsig"
+        hulu_art.title = "红利基金估值口径？红利基金加权估值跟踪方法"
+        g_hulu = evaluate_article_gate(hulu_art, entity_dict=self.entity_dict)
+        card_hulu = extract_thesis_card(hulu_art, gate_result=g_hulu, entity_dict=self.entity_dict)
+        res_md = sync_article_to_feishu(hulu_art, card_hulu, md_svc, dry_run=False)
+        self.assertTrue(res_md["matched_existing"])
+        self.assertFalse(res_md["is_create"])
+        self.assertEqual("reczz28nNZXPh841", res_md["record_id"])
+        self.assertEqual(1, len(md_bitable.records_by_table[articles_tid]))
+        self.assertEqual("人类已填写初判不可覆盖", md_bitable.records_by_table[articles_tid][0]["fields"]["我的初判"])
+
+        # [P1 回归] 正文含裸图片 URL 时，Stage 1 core_summary 必须剥离裸 URL
+        url_heavy_art = CanonicalArticle(
+            article_id="art_url_strip",
+            source_key="bond_vigilantes",
+            channel_type="rss",
+            source_tier="A",
+            title="Treasury Duration and Yield Curve Review",
+            plain_text=(
+                "https://bondvigilantes.com/wp-content/uploads/2026/12/chart_1234567890_yield_curve_5pct.png "
+                "US10Y Treasury yields rose 25 bps to 4.35%, signaling attractive duration risk-reward over a 5-year horizon. "
+                "See more charts at https://bondvigilantes.com/wp-content/uploads/2026/12/extra_chart.jpg for details."
+            ),
+        )
+        url_card = extract_thesis_card(url_heavy_art, entity_dict=self.entity_dict)
+        self.assertNotIn("https://", url_card.core_summary)
+        self.assertNotIn("http://", url_card.core_summary)
+
+        # 防火墙显式验证：企图写入人类列必抛 WriteFirewallViolation
+        for forbidden_key in ("r0_triage_action", "triage_done", "my_initial_view", "my_conclusion", "eval_progress"):
+            with self.assertRaises(WriteFirewallViolation):
+                filter_writable_patch(
+                    {forbidden_key: "越权写入"},
+                    {},
+                    self.sync_config,
+                    table_key="articles",
+                    is_create=True,
+                    strict=True,
+                )
+
+    # ── 4. Stage 2 纯确定性定量核验（含 DATA_UNAVAILABLE 与 SpecV1 校验）───────
+
+    def test_stage2_deterministic_verify_and_spec_probe(self) -> None:
+        rich = _make_rich_dividend_article("art_stage2_ok")
+        self.store.upsert_article(rich)
+        g = evaluate_article_gate(rich, entity_dict=self.entity_dict)
+        thesis = extract_thesis_card(rich, gate_result=g, entity_dict=self.entity_dict)
+
+        provider = FakeSeriesProvider(
+            points={
+                "etf:512890": PointObservation(True, "OK", 1.18, "2026-12-26", "CNY", "mock_etf"),
+                "dy:csindex:H30269": PointObservation(True, "OK", 5.32, "2026-12-26", "PCT", "mock_csindex"),
+                "val:csindex:H30269:pe2": PointObservation(True, "OK", 7.12, "2026-12-26", "RATIO", "mock_csindex"),
+                "macro:CN10Y": PointObservation(True, "OK", 1.75, "2026-12-26", "PCT", "mock_bond"),
+                "etf:511360": PointObservation(True, "OK", 100.12, "2026-12-26", "CNY", "mock_etf"),
+                "etf:511010": PointObservation(True, "OK", 112.40, "2026-12-26", "CNY", "mock_etf"),
+                "etf:510300": PointObservation(True, "OK", 3.92, "2026-12-26", "CNY", "mock_etf"),
+            },
+            windows={
+                "etf:512890": WindowObservation(
+                    True, "OK", 1.05, "2025-12-26", 1.18, "2026-12-26", 1.22, -0.04, -0.08, "CNY", "mock_etf"
+                ),
+                "etf:511360": WindowObservation(
+                    True, "OK", 98.5, "2025-12-26", 100.12, "2026-12-26", 100.15, -0.001, -0.002, "CNY", "mock_etf"
+                ),
+                "etf:511010": WindowObservation(
+                    True, "OK", 108.0, "2025-12-26", 112.40, "2026-12-26", 113.0, -0.01, -0.015, "CNY", "mock_etf"
+                ),
+                "etf:510300": WindowObservation(
+                    True, "OK", 3.60, "2025-12-26", 3.92, "2026-12-26", 4.10, -0.05, -0.09, "CNY", "mock_etf"
+                ),
+            },
+        )
+
+        brief = verify_thesis(
+            thesis,
+            article=rich,
+            as_of="2026-12-27",
+            provider=provider,
+            store=self.store,
+            outputs_dir=self.briefs_dir,
+            write_markdown=True,
+        )
+
+        self.assertEqual("LLM_DISABLED_BY_CONFIG", brief.llm_redteam_status)
+        self.assertTrue(brief.spec_probe.applicable)
+        self.assertEqual("VALID", brief.spec_probe.eval_validation_status)
+        self.assertEqual("VALID", brief.spec_probe.kill_validation_status)
+        self.assertTrue(validate_spec_json(brief.spec_probe.eval_spec).valid)
+        self.assertTrue(validate_spec_json(brief.spec_probe.kill_spec).valid)
+        self.assertNotEqual("DATA_UNAVAILABLE", brief.spec_probe.eval_probe_status)
+        self.assertEqual(9, len(brief.guardrails))  # R-001 ~ R-009 全覆盖
+        self.assertTrue(Path(brief.markdown_path).is_file())
+        md_text = Path(brief.markdown_path).read_text(encoding="utf-8")
+        self.assertIn("LLM_DISABLED_BY_CONFIG", md_text)
+        self.assertIn("etf:512890", md_text)
+        # [P2 回归] 非 QDII 简报章节号严格连续 1..5 不跳号
+        for sec_heading in ("## 1. ", "## 2. ", "## 3. ", "## 4. ", "## 5. "):
+            self.assertIn(sec_heading, md_text)
+
+        # SQLite research_briefs 已落盘
+        stored_briefs = self.store.list_research_briefs(article_id="art_stage2_ok")
+        self.assertEqual(1, len(stored_briefs))
+        self.assertEqual(brief.brief_id, stored_briefs[0]["brief_id"])
+
+        # 数据全缺失时严格 fail-closed -> DATA_UNAVAILABLE
+        empty_brief = verify_thesis(
+            thesis,
+            article=rich,
+            as_of="2026-12-27",
+            provider=FakeSeriesProvider(),
+            store=self.store,
+            outputs_dir=self.briefs_dir,
+            write_markdown=False,
+        )
+        self.assertEqual("DATA_UNAVAILABLE", empty_brief.verdict)
+        self.assertTrue(all(ev.status == "DATA_UNAVAILABLE" and ev.value is None for ev in empty_brief.evidence))
+
+        # 触发 R-002 高溢价 VETO
+        qdii_art = CanonicalArticle(
+            article_id="art_qdii_veto",
+            source_key="blog_qdii",
+            channel_type="rss",
+            source_tier="A",
+            title="标普500 ETF 513500 溢价率 7.8% 继续看多增配",
+            plain_text="标普500 ETF 513500 当前场内溢价率 7.8%，我们仍然看多美股建议增配买入。" * 10,
+        )
+        enrich_article_fingerprints(qdii_art)
+        qdii_thesis = extract_thesis_card(qdii_art, entity_dict=self.entity_dict)
+        qdii_brief = verify_thesis(
+            qdii_thesis,
+            article=qdii_art,
+            as_of="2026-12-27",
+            provider=FakeSeriesProvider(),
+            outputs_dir=self.briefs_dir,
+            write_markdown=False,
+        )
+        self.assertEqual("VETO", qdii_brief.verdict)
+        r002 = next(x for x in qdii_brief.guardrails if x.rule_id == "R-002")
+        self.assertEqual("VETO", r002.verdict)
+
+    # ── 5. 业务层 feishu_inbox 桥接与 CLI --check / --dry-run ─────────────────
+
+    def test_feishu_inbox_bridge_and_cli_check_dry_run(self) -> None:
+        articles_tid = self.sync_config["tables"]["articles"]["table_id"]
+        inbox_rows = [
+            {
+                "record_id": "recInbox01",
+                "fields": {
+                    "文章标题": "#精读 十年期美债久期分析",
+                    "作者": "人工投喂",
+                    "外部原文": "[公众号](https://example.com/us10y-duration)",
+                    "article_id": "",
+                },
+            },
+            {
+                "record_id": "recAlreadyDone",
+                "fields": {
+                    "文章标题": "已处理文章",
+                    "外部原文": "https://example.com/done",
+                    "article_id": "feishu_inbox_existing",
+                },
+            },
+        ]
+        bitable = FakeBitableAdapter({articles_tid: inbox_rows})
+        captured_rows: List[Dict[str, Any]] = []
+
+        def _fake_fetch_inbox(rows: List[Dict[str, Any]], timeout: int = 15) -> DataResult:
+            captured_rows.extend(rows)
+            art = CanonicalArticle(
+                article_id="feishu_inbox_mock01",
+                source_key="feishu_inbox",
+                channel_type="feishu_inbox",
+                source_tier="S",
+                author_name="人工投喂",
+                title="#精读 十年期美债久期分析",
+                canonical_url="https://example.com/us10y-duration",
+                published_at="2026-12-27",
+                plain_text=(
+                    "US10Y 十年期美债收益率 4.25%，长债久期敏感度上升 25bp，"
+                    "在股债平衡配置中需控制 511010 国债ETF 久期风险，不可盲目赌美联储首次降息长债必涨。" * 4
+                ),
+            )
+            enrich_article_fingerprints(art)
+            return DataResult.ok(
+                {"status": "OK", "source_key": "feishu_inbox", "articles": [art], "count": 1, "failed_count": 0, "errors": []},
+                source="feishu_inbox",
+            )
+
+        pipeline = ResearchLoopPipeline(
+            db_path=self.db_path,
+            content_cache_dir=self.cache_dir,
+            briefs_output_dir=self.briefs_dir,
+            no_feishu=False,
+            bitable_adapter=bitable,
+            series_provider=FakeSeriesProvider(
+                points={"macro:US10Y": PointObservation(True, "OK", 4.25, "2026-12-26", "PCT", "mock_fred")}
+            ),
+        )
+        with mock.patch("research_loop.pipeline.fetch_inbox_articles", side_effect=_fake_fetch_inbox):
+            out = pipeline.run(stage="all", sources=["feishu_inbox"], limit=5, dry_run=True, as_of="2026-12-27")
+
+        # 仅将缺失 article_id 且有外部原文的 1 条行传给 data_access.content.feishu_inbox_adapter
+        self.assertEqual(1, len(captured_rows))
+        self.assertEqual("recInbox01", captured_rows[0]["record_id"])
+        self.assertEqual("https://example.com/us10y-duration", captured_rows[0]["fields"]["url"])
+        self.assertEqual(1, out["ingest"]["fetched_total"])
+        self.assertEqual(1, out["gate"]["verdict_counts"]["PASS_DEEP"])
+        # dry_run=True 严格 0 次飞书写入
+        self.assertEqual(0, len(bitable.writes))
+
+        # CLI --check --no-feishu --json（无副作用，不新建不存在的 DB）
+        fresh_db = self.tmp_dir / "nonexistent_check.db"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = run_research_loop.main(["--check", "--no-feishu", "--db-path", str(fresh_db), "--json"])
+        self.assertEqual(0, rc)
+        check_payload = json.loads(buf.getvalue())
+        self.assertTrue(check_payload["ok"])
+        self.assertFalse(fresh_db.exists())
+        self.assertGreaterEqual(check_payload["sources_enabled"], 1)
+
+        # CLI --stage all --dry-run --no-feishu --source weread_hulu --json（全离线 mock 跑通，零污染 outputs/）
+        mock_weread_art = _make_rich_dividend_article("weread_cli_001")
+        with (
+            mock.patch(
+                "research_loop.pipeline.fetch_weread_articles",
+                return_value=DataResult.ok(
+                    {"status": "OK", "articles": [mock_weread_art], "count": 1},
+                    source="weread_hulu",
+                ),
+            ),
+            mock.patch("research_loop.pipeline.SettlementSeriesProvider", return_value=FakeSeriesProvider()),
+            mock.patch("research_loop.pipeline.DEFAULT_BRIEFS_OUTPUT_DIR", self.briefs_dir),
+            mock.patch("research_loop.pipeline.DEFAULT_CONTENT_CACHE_DIR", self.cache_dir),
+        ):
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                rc2 = run_research_loop.main(
+                    [
+                        "--stage",
+                        "all",
+                        "--dry-run",
+                        "--no-feishu",
+                        "--source",
+                        "weread_hulu",
+                        "--limit",
+                        "2",
+                        "--db-path",
+                        str(self.tmp_dir / "cli_run.db"),
+                        "--as-of",
+                        "2026-12-27",
+                        "--json",
+                    ]
+                )
+        self.assertEqual(0, rc2)
+        run_payload = json.loads(buf2.getvalue())
+        self.assertTrue(run_payload["ok"])
+        self.assertEqual(1, run_payload["ingest"]["fetched_total"])
+        self.assertEqual(1, run_payload["triage"]["triaged_count"])
+        self.assertEqual(1, run_payload["verify"]["verified_count"])
+        self.assertIn("action", run_payload)
+        self.assertIn("drift", run_payload)
+
+    # ── 6. Stage 1 视频文稿导语过滤 + L0 官方公告入库 ─────────────────────────
+
+    def test_stage1_summary_skips_video_intro_and_l0_official_filing_ingest(self) -> None:
+        vid_art = CanonicalArticle(
+            article_id="art_video_intro",
+            source_key="weread_hulu",
+            channel_type="wechat",
+            source_tier="A",
+            title="红利低波估值拆解",
+            plain_text=(
+                "本文是同名视频的文稿，欢迎收看本期节目，点击上方关注公众号。"
+                "免责声明：本文仅供参考，不构成任何投资建议。"
+                "核心结论：当前红利低波 512890 调和平均 PE2 约 7.1 倍，股息率 5.3%，相对 CN10Y 利差仍具备 3-5 年配置价值。"
+            ),
+        )
+        card = extract_thesis_card(vid_art, entity_dict=self.entity_dict)
+        self.assertNotIn("同名视频的文稿", card.core_summary)
+        self.assertNotIn("免责声明", card.core_summary)
+        self.assertIn("512890", card.core_summary)
+
+        # L0 官方公告接入 pipeline.run_ingest (channel_type == "official_filing")
+        l0_art = CanonicalArticle(
+            article_id="l0_csindex_001",
+            source_key="csindex_announce",
+            channel_type="official_filing",
+            source_tier="S",
+            author_name="中证指数公司",
+            title="关于修订中证红利低波动指数编制方案的公告",
+            canonical_url="https://www.csindex.com.cn/announce/test_001",
+            published_at="2026-12-27",
+            plain_text=(
+                "中证指数有限公司决定修订中证红利低波动指数（H30269，对应 512890 红利低波ETF）编制方案，"
+                "涉及样本筛选及权重上限调整，自 2027 年 1 月起正式生效，历史回测与估值分位须折价参考。"
+            ),
+            raw_meta={"parser": "csindex_json", "related_codes": ["512890"]},
+        )
+        enrich_article_fingerprints(l0_art)
+
+        pipeline = ResearchLoopPipeline(
+            db_path=self.db_path,
+            content_cache_dir=self.cache_dir,
+            briefs_output_dir=self.briefs_dir,
+            no_feishu=True,
+            series_provider=FakeSeriesProvider(),
+        )
+        with mock.patch(
+            "research_loop.pipeline.fetch_official_filings",
+            return_value=DataResult.ok(
+                {"status": "OK", "articles": [l0_art], "count": 1, "errors": []},
+                source="csindex_announce",
+            ),
+        ):
+            ing = pipeline.run_ingest(sources=["csindex_announce"], limit=2)
+
+        self.assertEqual(1, ing["fetched_total"])
+        self.assertEqual(1, ing["inserted_total"])
+        stored = self.store.list_articles(channel_type="official_filing")
+        self.assertEqual(1, len(stored))
+        self.assertEqual("l0_csindex_001", stored[0]["article_id"])
+        self.assertEqual("S", stored[0]["source_tier"])
+
+    # ── 7. Stage 3 三重硬约束（观察期拦截 / 观察期外 24h 冷静期 / 纪律阻断）────
+
+    def test_stage3_three_hard_constraints_and_spec_v11(self) -> None:
+        # 1) 观察期内（2026-12-27 ~ 2027-01-31）：R2/R2+ 提案必须标记 OBSERVATION_WINDOW_BLOCKED 并降级 R1
+        brief_512890 = {
+            "brief_id": "br_obs_001",
+            "article_id": "art_obs_001",
+            "thesis_id": "th_obs_001",
+            "as_of": "2026-12-28",
+            "title": "红利低波512890具备中长期配置价值，建议分批建仓",
+            "source_key": "weread_hulu",
+            "direction": "BULLISH",
+            "horizon": "LONG",
+            "primary_asset": "etf:512890",
+            "verdict": "VERIFIED_PASS",
+            "guardrails": [],
+        }
+        prop_obs = build_action_proposal(
+            brief_512890,
+            as_of="2026-12-28",
+            trade_journal_db_path=self.tmp_dir / "missing_journal.db",
+        )
+        self.assertIsNotNone(prop_obs)
+        assert prop_obs is not None
+        self.assertEqual("OBSERVATION_WINDOW_BLOCKED", prop_obs.status)
+        self.assertEqual("MONITOR_ONLY_R1", prop_obs.action_type)
+        self.assertEqual("R1纯预测", prop_obs.risk_tier)
+        self.assertIn(prop_obs.original_action_type, ("POSITION_CHANGE_R2", "OVERRIDE_ALERT_R2_PLUS"))
+        self.assertTrue(any(v["code"] == "OBSERVATION_WINDOW_BLOCKED" for v in prop_obs.violations))
+        # 无 trade_journal.db 时不新建文件且安全返回 0
+        self.assertFalse((self.tmp_dir / "missing_journal.db").exists())
+        self.assertEqual(0, query_trade_journal_activity("2027-02-15", db_path=self.tmp_dir / "missing_journal.db")["weekly_trades"])
+
+        # 2) VETO 简报不生成行动提案
+        veto_brief = dict(brief_512890, verdict="VETO")
+        self.assertIsNone(build_action_proposal(veto_brief, as_of="2027-02-15"))
+
+        # 3) 观察期外（2027-02-15）：港股风险簇/单标超限 + 真固收不足 -> COOLING_24H + cooling_until (+24h)
+        brief_hk_add = {
+            "brief_id": "br_hk_001",
+            "article_id": "art_hk_001",
+            "thesis_id": "th_hk_001",
+            "as_of": "2027-02-15",
+            "title": "恒生科技 513180 左侧抄底补仓机会",
+            "source_key": "alpha_architect",
+            "direction": "BULLISH",
+            "horizon": "LONG",
+            "primary_asset": "etf:513180",
+            "verdict": "VERIFIED_PASS",
+            "guardrails": [],
+        }
+        synthetic_holdings = {
+            "holdings": [
+                {"code": "513180", "weight_pct": 0.14},
+                {"code": "159217", "weight_pct": 0.10},
+                {"code": "511010", "weight_pct": 0.10},
+            ]
+        }
+        prop_cool = build_action_proposal(
+            brief_hk_add,
+            as_of="2027-02-15",
+            now_iso="2027-02-15T10:00:00Z",
+            holdings_config=synthetic_holdings,
+            trade_journal_db_path=self.tmp_dir / "no_journal.db",
+        )
+        self.assertIsNotNone(prop_cool)
+        assert prop_cool is not None
+        self.assertEqual("COOLING_24H", prop_cool.status)
+        self.assertEqual("OVERRIDE_ALERT_R2_PLUS", prop_cool.action_type)
+        self.assertEqual("2027-02-16T10:00:00Z", prop_cool.cooling_until)
+        v_codes = {v["code"] for v in prop_cool.violations}
+        self.assertTrue({"SINGLE_ETF_CAP_EXCEEDED", "HK_CLUSTER_CAP_EXCEEDED"}.issubset(v_codes))
+        # 同时验证 513180 命中 10M 均线卫星池 -> 自动挂载 Spec v1.1 ma_ratio < 1.0 (window_months=10)
+        self.assertEqual("1.1", prop_cool.kill_spec.get("version"))
+        self.assertTrue(validate_spec_json(prop_cool.kill_spec).valid)
+        self.assertEqual("ma_ratio", prop_cool.kill_spec["rules"][0]["metric"])
+        self.assertEqual(10, prop_cool.kill_spec["rules"][0]["window_months"])
+        self.assertEqual(1.0, prop_cool.kill_spec["rules"][0]["threshold"])
+
+        # 4) 观察期外触发交易纪律红线（周频 >= 2 & 同标冷静期 < 5 天）-> 阻断 R2 并记录 violations
+        tj_db = self.tmp_dir / "trade_journal.db"
+        with closing(sqlite3.connect(str(tj_db))) as conn:
+            conn.execute(
+                """
+                CREATE TABLE trades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    trade_date TEXT NOT NULL,
+                    etf_code TEXT NOT NULL,
+                    action TEXT NOT NULL
+                )
+                """
+            )
+            conn.executemany(
+                "INSERT INTO trades (trade_date, etf_code, action) VALUES (?, ?, ?)",
+                [
+                    ("2027-02-12", "510300", "BUY"),
+                    ("2027-02-14", "512890", "BUY"),
+                ],
+            )
+            conn.commit()
+
+        prop_disc = build_action_proposal(
+            dict(brief_512890, as_of="2027-02-15"),
+            as_of="2027-02-15",
+            trade_journal_db_path=tj_db,
+        )
+        self.assertIsNotNone(prop_disc)
+        assert prop_disc is not None
+        self.assertEqual("DISCIPLINE_BLOCKED", prop_disc.status)
+        self.assertEqual("MONITOR_ONLY_R1", prop_disc.action_type)
+        self.assertEqual("R1纯预测", prop_disc.risk_tier)
+        d_codes = {v["code"] for v in prop_disc.violations}
+        self.assertIn("WEEKLY_TRADE_LIMIT", d_codes)
+        self.assertIn("SAME_SYMBOL_COOLDOWN", d_codes)
+
+        # 5) Spec v1.1 自动挂载校验：QDII (513500 / 159941) & 卫星池 (562500 / 513120)
+        for qcode in ("513500", "513100", "159941"):
+            _, k_qdii, ver, _ = build_spec_v11_specs(f"etf:{qcode}")
+            self.assertEqual("1.1", ver)
+            self.assertTrue(validate_spec_json(k_qdii).valid)
+            self.assertEqual("qdii_premium", k_qdii["rules"][0]["metric"])
+            self.assertEqual(f"qdii:{qcode}", k_qdii["rules"][0]["series"])
+            self.assertEqual(5.0, k_qdii["rules"][0]["threshold"])
+
+        for scode in ("562500", "560860", "513180", "513120"):
+            _, k_ma, ver, _ = build_spec_v11_specs(f"etf:{scode}")
+            self.assertEqual("1.1", ver)
+            self.assertTrue(validate_spec_json(k_ma).valid)
+            self.assertEqual("ma_ratio", k_ma["rules"][0]["metric"])
+            self.assertEqual(f"etf:{scode}", k_ma["rules"][0]["symbol"])
+            self.assertEqual("<", k_ma["rules"][0]["op"])
+            self.assertEqual(1.0, k_ma["rules"][0]["threshold"])
+            self.assertEqual(10, k_ma["rules"][0]["window_months"])
+
+    # ── 8. Stage 3 飞书表 2 create_only 防火墙、幂等去重与 SQLite 落库 ────────
+
+    def test_stage3_table2_create_only_firewall_and_dedup(self) -> None:
+        decisions_tid = self.sync_config["tables"]["decisions"]["table_id"]
+        bitable = FakeBitableAdapter({decisions_tid: []})
+        svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=bitable,
+            series_provider=FakeSeriesProvider(),
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "audit_t2.db"),
+        )
+
+        # 先将文章写入本地 store 并带有表 1 feishu_record_id
+        art = _make_rich_dividend_article("art_t2_001")
+        self.store.upsert_article(art, feishu_record_id="recArtT1_001")
+
+        brief_qdii = {
+            "brief_id": "br_t2_001",
+            "article_id": "art_t2_001",
+            "thesis_id": "th_t2_001",
+            "as_of": "2026-12-27",
+            "title": "标普500 ETF 513500 低溢价建仓观察命题",
+            "source_key": "elm_wealth",
+            "direction": "BULLISH",
+            "horizon": "LONG",
+            "primary_asset": "etf:513500",
+            "verdict": "VERIFIED_PASS",
+            "guardrails": [],
+        }
+
+        # dry_run=True -> 0 次表 2 写入
+        out_dry = generate_action_proposals(
+            self.store,
+            [brief_qdii],
+            as_of="2026-12-27",
+            sync_service=svc,
+            dry_run=True,
+            no_table2=False,
+        )
+        self.assertEqual(1, out_dry["proposal_count"])
+        self.assertEqual(0, out_dry["table2_created_count"])
+        self.assertEqual(0, len(bitable.writes))
+
+        # no_table2=True -> 即使 dry_run=False 仍 0 次表 2 写入
+        out_no_t2 = generate_action_proposals(
+            self.store,
+            [brief_qdii],
+            as_of="2026-12-27",
+            sync_service=svc,
+            dry_run=False,
+            no_table2=True,
+        )
+        self.assertEqual(0, out_no_t2["table2_created_count"])
+        self.assertEqual(0, len(bitable.writes))
+
+        # 正式建行 -> 仅写 create_only_draft_fields，物理不碰 6 个人类核心列
+        out_real = generate_action_proposals(
+            self.store,
+            [brief_qdii],
+            as_of="2026-12-27",
+            sync_service=svc,
+            dry_run=False,
+            no_table2=False,
+        )
+        self.assertEqual(1, out_real["table2_created_count"])
+        self.assertEqual(1, len(bitable.writes))
+        written = bitable.writes[0]["fields"]
+        self.assertEqual("标普500 ETF 513500 低溢价建仓观察命题", written["预测命题"])
+        self.assertEqual(["recArtT1_001"], written["来源文章"])
+        self.assertEqual("R1纯预测", written["风险档位"])  # 观察期内降级 R1
+        self.assertIn("qdii_premium", written["失效监控Spec"])
+        for human_col in ("人类三行原件", "事前把握度", "抽检与异议", "一手源抽检笔记", "纪律执行状态", "推理质量"):
+            self.assertNotIn(human_col, written)
+
+        # 二次调用 -> 按 source_article record_id 去重，不重复建行
+        out_dup = generate_action_proposals(
+            self.store,
+            [brief_qdii],
+            as_of="2026-12-27",
+            sync_service=svc,
+            dry_run=False,
+            no_table2=False,
+        )
+        self.assertEqual(0, out_dup["table2_created_count"])
+        self.assertEqual(1, out_dup["table2_existing_count"])
+        self.assertEqual(1, len(bitable.records_by_table[decisions_tid]))
+
+        # 表 2 人类列写防火墙验证：企图写入人类列必抛 WriteFirewallViolation
+        for forbidden_col in ("human_3line_thesis", "prob_bucket", "spot_check_dissent", "discipline_status", "human_reasoning_grade"):
+            with self.assertRaises(WriteFirewallViolation):
+                svc.safe_upsert_table_record("decisions", {forbidden_col: "越权"}, record_id=None, strict=True)
+
+        # SQLite action_proposals 表落库检查
+        stored_props = self.store.list_action_proposals(article_id="art_t2_001")
+        self.assertEqual(1, len(stored_props))
+        self.assertEqual("OBSERVATION_WINDOW_BLOCKED", stored_props[0]["status"])
+
+    # ── 9. Stage 4 Narrative Drift + 旁路 signal_state + 72h 冷却 + 0 推送 ───
+
+    def test_stage4_drift_detection_72h_cooldown_and_zero_push_digest(self) -> None:
+        # 构造表 2 监测记录：2 条活跃 + 1 条闭环锁定 + 1 条已结算（后两条必须被排除）
+        watch_records = [
+            {
+                "record_id": "recWatchHK",
+                "fields": {
+                    "预测命题": "恒生科技 513180 站上 10M 均线看多持有",
+                    "风险档位": "R2实盘决策",
+                    "纪律执行状态": "正常监测",
+                    "自动结算状态": "PENDING",
+                    "判定规则Spec": json.dumps(
+                        {"version": "1.0", "logic": "ALL", "rules": [{"metric": "return_pct", "symbol": "etf:513180", "op": ">=", "threshold": 0.05}]}
+                    ),
+                },
+            },
+            {
+                "record_id": "recWatchQDII",
+                "fields": {
+                    "预测命题": "标普500 513500 低溢价长期定投看多",
+                    "风险档位": "R1纯预测",
+                    "纪律执行状态": "",
+                    "自动结算状态": "PENDING",
+                    "判定规则Spec": json.dumps(
+                        {"version": "1.0", "logic": "ALL", "rules": [{"metric": "return_pct", "symbol": "etf:513500", "op": ">=", "threshold": 0.05}]}
+                    ),
+                },
+            },
+            {
+                "record_id": "recLockedSkip",
+                "fields": {
+                    "预测命题": "513180 已锁定复盘",
+                    "风险档位": "R2实盘决策",
+                    "纪律执行状态": "闭环锁定",
+                    "自动结算状态": "PENDING",
+                },
+            },
+            {
+                "record_id": "recSettledSkip",
+                "fields": {
+                    "预测命题": "513500 已到期结算",
+                    "风险档位": "R1纯预测",
+                    "纪律执行状态": "",
+                    "自动结算状态": "SETTLED",
+                },
+            },
+        ]
+
+        active_watches = extract_active_watch_items(watch_records, entity_dict=self.entity_dict)
+        self.assertEqual(["recWatchHK", "recWatchQDII"], [w["record_id"] for w in active_watches])
+
+        # 旁路 signal_state 探测：缺失文件时优雅标记 SIGNAL_UNAVAILABLE
+        sig_missing = probe_signal_state("2026-12-27", snapshot_path=self.tmp_dir / "nonexistent_signal.json")
+        self.assertEqual("SIGNAL_UNAVAILABLE", sig_missing["status"])
+        self.assertFalse(sig_missing["available"])
+
+        # 构造近期 PASS_DEEP 方向反转 + L0 暂停申购公告 + R-002 护栏告警
+        theses = [
+            {
+                "thesis_id": "th_rev_hk",
+                "article_id": "art_rev_hk",
+                "source_key": "bond_vigilantes",
+                "source_tier": "A",
+                "title": "恒生科技 513180 盈利下修看空减仓",
+                "core_summary": "恒生科技 513180 下行风险扩大，看空建议减仓。",
+                "direction": "BEARISH",
+                "assets": ["etf:513180"],
+                "gate_verdict": "PASS_DEEP",
+                "conflicts": [],
+            },
+            {
+                "thesis_id": "th_l0_qdii",
+                "article_id": "art_l0_qdii",
+                "source_key": "core_etf_filings",
+                "source_tier": "S",
+                "channel_type": "official_filing",
+                "title": "博时标普500ETF(513500)关于暂停申购业务的公告",
+                "core_summary": "因外汇额度紧张，513500 自即日起暂停申购业务。",
+                "direction": "NEUTRAL",
+                "assets": ["etf:513500"],
+                "gate_verdict": "PASS_DEEP",
+                "conflicts": [
+                    {
+                        "type": "GUARDRAIL_CONFLICT",
+                        "rule_id": "R-002",
+                        "severity": "HIGH",
+                        "detail": "513500 溢价率 6.8% 触发 R-002 溢价红线",
+                    }
+                ],
+            },
+        ]
+
+        t0 = "2026-12-27T10:00:00Z"
+        dr1 = detect_narrative_drift(
+            self.store,
+            watch_records=watch_records,
+            recent_theses=theses,
+            entity_dict=self.entity_dict,
+            signal_snapshot_path=self.tmp_dir / "nonexistent_signal.json",
+            as_of="2026-12-27",
+            now_iso=t0,
+            dry_run=True,
+        )
+        self.assertEqual(2, dr1["watch_count"])
+        self.assertEqual(0, dr1["suppressed_count"])
+        drift_types = {a["drift_type"] for a in dr1["active_alerts"]}
+        self.assertEqual({"STANCE_REVERSAL", "L0_FILING_EVENT", "GUARDRAIL_BREACH"}, drift_types)
+        # 重仓 513180 立场反转 & 513500 L0 暂停申购均为 P0_IMMEDIATE
+        self.assertGreaterEqual(dr1["p0_count"], 2)
+        self.assertEqual("SIGNAL_UNAVAILABLE", dr1["signal_state"]["status"])
+
+        # 24 小时后（72h 冷却期内）再次运行 -> 全部非升级告警必须被静默抑制
+        t_within = "2026-12-28T10:00:00Z"
+        dr2 = detect_narrative_drift(
+            self.store,
+            watch_records=watch_records,
+            recent_theses=theses,
+            entity_dict=self.entity_dict,
+            signal_snapshot_path=self.tmp_dir / "nonexistent_signal.json",
+            as_of="2026-12-28",
+            now_iso=t_within,
+            dry_run=True,
+        )
+        self.assertEqual(0, dr2["active_count"])
+        self.assertEqual(dr1["active_count"], dr2["suppressed_count"])
+        self.assertTrue(all(a["suppression_reason"] == "COOLDOWN_72H" for a in dr2["suppressed_alerts"]))
+
+        # 80 小时后（超过 72h 冷却期）再次运行 -> 冷却解除，重新活跃
+        t_after = "2026-12-30T18:00:00Z"
+        dr3 = detect_narrative_drift(
+            self.store,
+            watch_records=watch_records,
+            recent_theses=theses,
+            entity_dict=self.entity_dict,
+            signal_snapshot_path=self.tmp_dir / "nonexistent_signal.json",
+            as_of="2026-12-30",
+            now_iso=t_after,
+            dry_run=True,
+        )
+        self.assertEqual(dr1["active_count"], dr3["active_count"])
+        self.assertEqual(0, dr3["suppressed_count"])
+
+        # 防刷屏 20:45 日终卡：无新 PASS_DEEP、无新提案、无新活跃 Drift -> 严格返回 None & 0 推送
+        empty_summary = {
+            "as_of": "2026-12-28",
+            "gate": {"verdict_counts": {"PASS_DEEP": 0, "PASS_DIGEST": 0, "REJECT": 2}, "items": []},
+            "action": {"proposals": []},
+            "drift": dr2,  # 全部被 72h 冷却抑制，active_alerts 为空
+        }
+        self.assertIsNone(build_research_digest_card(empty_summary))
+        with mock.patch("decision_ops.alert_card.requests.post") as mock_post:
+            push_empty = send_research_digest_card(empty_summary, webhook_url="https://example.invalid/hook", dry_run=False)
+            self.assertFalse(push_empty["sent"])
+            self.assertTrue(push_empty["skipped"])
+            self.assertEqual("NO_NEW_ITEMS_ZERO_PUSH", push_empty["reason"])
+            mock_post.assert_not_called()
+
+            # 有活跃 Drift 时生成单张卡片；dry_run=True 下严格 0 网络请求
+            non_empty_summary = {
+                "as_of": "2026-12-27",
+                "gate": {"verdict_counts": {"PASS_DEEP": 1}, "items": [{"verdict": "PASS_DEEP", "source_key": "core_etf_filings", "title": "513500 暂停申购", "topic": "海外投资", "score": 4.2}]},
+                "action": {"proposals": [{"action_type": "MONITOR_ONLY_R1", "risk_tier": "R1纯预测", "primary_asset": "etf:513500", "direction": "BULLISH", "title": "513500 观察", "status": "OBSERVATION_WINDOW_BLOCKED", "spec_version": "1.1"}]},
+                "drift": dr1,
+            }
+            card = build_research_digest_card(non_empty_summary)
+            self.assertIsNotNone(card)
+            assert card is not None
+            self.assertEqual("interactive", card["msg_type"])
+            push_dry = send_research_digest_card(non_empty_summary, webhook_url="https://example.invalid/hook", dry_run=True)
+            self.assertFalse(push_dry["sent"])
+            self.assertTrue(push_dry["dry_run"])
+            mock_post.assert_not_called()
+
+    # ── 10. Stage 4 回归：跨标的护栏域隔离 + 72h P1->P0 升级穿透时间窗 ────────
+
+    def test_stage4_guardrail_domain_isolation_and_p1_to_p0_windowed_escalation(self) -> None:
+        # 回归 1：多标的文章（含 512890 + 511010）触发 R-003，不得对仅含 510300/511360 的表 2 记录误报 R-003
+        watch_unrelated = [
+            {
+                "record_id": "recWatch300Cash",
+                "fields": {
+                    "预测命题": "沪深300(510300) vs 短融现金(511360) 估值再平衡",
+                    "风险档位": "R2实盘决策",
+                    "纪律执行状态": "正常监测",
+                    "自动结算状态": "PENDING",
+                    "判定规则Spec": json.dumps(
+                        {
+                            "version": "1.0",
+                            "logic": "ALL",
+                            "rules": [{"metric": "excess_return_pct", "symbol": "etf:510300", "benchmark": "etf:511360", "op": ">=", "threshold": 0.05}],
+                        }
+                    ),
+                },
+            },
+            {
+                "record_id": "recWatchDiv512890",
+                "fields": {
+                    "预测命题": "红利低波(512890) 估值与股息率配置观察",
+                    "风险档位": "R2实盘决策",
+                    "纪律执行状态": "正常监测",
+                    "自动结算状态": "PENDING",
+                    "判定规则Spec": json.dumps(
+                        {
+                            "version": "1.0",
+                            "logic": "ALL",
+                            "rules": [{"metric": "return_pct", "symbol": "etf:512890", "op": ">=", "threshold": 0.05}],
+                        }
+                    ),
+                },
+            },
+        ]
+        hulu_r003_thesis = [
+            {
+                "thesis_id": "th_hulu_r003",
+                "article_id": "art_hulu_r003",
+                "source_key": "weread_hulu",
+                "source_tier": "A",
+                "title": "红利基金估值口径",
+                "core_summary": "讨论红利低波 512890 历史分位与国债 511010 对比。",
+                "direction": "NEUTRAL",
+                "assets": ["etf:512890", "etf:510880", "etf:511010"],
+                "gate_verdict": "PASS_DEEP",
+                "conflicts": [
+                    {
+                        "type": "GUARDRAIL_CONFLICT",
+                        "rule_id": "R-003",
+                        "severity": "WARN",
+                        "detail": "红利低波/恒生科技曾发生编制修订，历史分位须折价参考",
+                    }
+                ],
+            }
+        ]
+        dr_dom = detect_narrative_drift(
+            self.store,
+            watch_records=watch_unrelated,
+            recent_theses=hulu_r003_thesis,
+            entity_dict=self.entity_dict,
+            signal_snapshot_path=self.tmp_dir / "missing_sig.json",
+            as_of="2026-12-27",
+            now_iso="2026-12-27T12:00:00Z",
+            dry_run=True,
+        )
+        # 仅 recWatchDiv512890 命中 R-003，recWatch300Cash (510300/511360) 绝不可被误报
+        self.assertEqual(1, dr_dom["active_count"])
+        self.assertEqual("recWatchDiv512890", dr_dom["active_alerts"][0]["watch_record_id"])
+        self.assertEqual("etf:512890", dr_dom["active_alerts"][0]["asset_id"])
+        self.assertEqual("GUARDRAIL_BREACH", dr_dom["active_alerts"][0]["drift_type"])
+
+        # 回归 2：72h 冷却 P1->P0 升级穿透仅看窗口内记录，10 天前过期 P0 不得阻断窗口内 P1->P0 升级
+        from research_loop.stage4_drift import _has_cooldown_with_escalation
+
+        fp_esc = "fp_p1_to_p0_test"
+        # 10 天前的过期 P0
+        self.store.record_drift_alert(
+            {
+                "alert_id": "dr_old_p0_10d",
+                "watch_record_id": "recEscWatch",
+                "fingerprint": fp_esc,
+                "drift_type": "GUARDRAIL_BREACH",
+                "severity": "P0_IMMEDIATE",
+                "asset_id": "etf:513500",
+                "article_id": "art_old_p0",
+                "summary": "10天前旧P0",
+                "suppressed": False,
+                "created_at": "2026-12-17T10:00:00Z",
+            }
+        )
+        # 1 小时前的 P1
+        self.store.record_drift_alert(
+            {
+                "alert_id": "dr_recent_p1_1h",
+                "watch_record_id": "recEscWatch",
+                "fingerprint": fp_esc,
+                "drift_type": "GUARDRAIL_BREACH",
+                "severity": "P1_DIGEST",
+                "asset_id": "etf:513500",
+                "article_id": "art_recent_p1",
+                "summary": "1小时前P1",
+                "suppressed": False,
+                "created_at": "2026-12-27T11:00:00Z",
+            }
+        )
+        now_esc = "2026-12-27T12:00:00Z"
+        # 同样 P1 -> 仍在冷却期内，必须抑制 (True)
+        self.assertTrue(_has_cooldown_with_escalation(self.store, "recEscWatch", fp_esc, "P1_DIGEST", now_esc, 72))
+        # 升级为 P0 -> 窗口内仅 P1，10天前旧 P0 已过期，必须允许穿透 (False)
+        self.assertFalse(_has_cooldown_with_escalation(self.store, "recEscWatch", fp_esc, "P0_IMMEDIATE", now_esc, 72))
+
+        # 若窗口内已有 P0，则新 P0 必须被抑制 (True)
+        self.store.record_drift_alert(
+            {
+                "alert_id": "dr_recent_p0_30m",
+                "watch_record_id": "recEscWatch",
+                "fingerprint": fp_esc,
+                "drift_type": "GUARDRAIL_BREACH",
+                "severity": "P0_IMMEDIATE",
+                "asset_id": "etf:513500",
+                "article_id": "art_recent_p0",
+                "summary": "30分钟前P0",
+                "suppressed": False,
+                "created_at": "2026-12-27T11:30:00Z",
+            }
+        )
+        self.assertTrue(_has_cooldown_with_escalation(self.store, "recEscWatch", fp_esc, "P0_IMMEDIATE", now_esc, 72))
+
+    # ── 11. V2 Stage 5: 25 样本三轴归因 + 模拟 trade_journal.db + 表 3 草案防火墙 ──
+
+    def _build_v2_trade_journal_db(self, db_path: Path) -> None:
+        with closing(sqlite3.connect(str(db_path))) as conn:
+            conn.execute(
+                """
+                CREATE TABLE trades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    trade_date TEXT NOT NULL,
+                    trade_time TEXT DEFAULT '',
+                    etf_code TEXT NOT NULL,
+                    etf_name TEXT DEFAULT '',
+                    action TEXT NOT NULL,
+                    shares REAL DEFAULT 0,
+                    price REAL DEFAULT 0,
+                    amount REAL DEFAULT 0,
+                    fee REAL DEFAULT 0,
+                    strategy_tag TEXT DEFAULT '',
+                    reason TEXT DEFAULT '',
+                    source TEXT DEFAULT 'mock'
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE broker_position_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    snapshot_date TEXT NOT NULL,
+                    etf_code TEXT NOT NULL,
+                    etf_name TEXT DEFAULT '',
+                    current_price REAL,
+                    avg_buy_price REAL,
+                    return_pct REAL,
+                    weight_pct REAL,
+                    shares REAL,
+                    note TEXT DEFAULT ''
+                )
+                """
+            )
+            conn.executemany(
+                """
+                INSERT INTO trades (
+                    trade_date, trade_time, etf_code, etf_name, action,
+                    shares, price, amount, fee, strategy_tag, reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    # 513180 在 2026-10 窗口内短周期频繁反手 + 实盘亏损（触发 trade_journal 纪律偏差）
+                    ("2026-10-05", "10:00", "513180", "恒生科技ETF", "BUY", 1000, 1.00, 1000, 1, "计划建仓", "按计划"),
+                    ("2026-10-08", "14:00", "513180", "恒生科技ETF", "SELL", 1000, 0.94, 940, 1, "恐慌止损", "情绪反手"),
+                    # 562500 在 2026-10 窗口内连续追高加仓（触发 chase_buy_detected）
+                    ("2026-10-10", "10:30", "562500", "机器人ETF", "BUY", 1000, 1.00, 1000, 1, "试仓", "初始买入"),
+                    ("2026-10-12", "13:30", "562500", "机器人ETF", "BUY", 1000, 1.05, 1050, 1, "追高", "盘中情绪追涨"),
+                ],
+            )
+            conn.commit()
+
+    def _build_v2_25_decisions(self) -> List[Dict[str, Any]]:
+        """构造 25 条已结算决策（5 类归因全覆盖）+ 2 条未结算记录（应被自动过滤）。"""
+        records: List[Dict[str, Any]] = []
+
+        # 1) EXECUTION_DISCIPLINE_ERROR x 4（2 条由 trade_journal.db 联结检出，2 条由表 2 纪律列检出）
+        records.append(
+            {
+                "record_id": "recV2Exec01",
+                "fields": {
+                    "预测命题": "恒生科技 513180 估值修复看多（实盘频繁反手）",
+                    "风险档位": "R2实盘决策",
+                    "观察起点": "2026-10-04",
+                    "复盘日期": "2026-10-20",
+                    "自动结算状态": "SETTLED",
+                    "客观结算结果": "HIT",
+                    "含息实际收益(%)": 8.5,
+                    "相对基准超额(%)": 5.0,
+                    "事前把握度": "70%",
+                    "推理质量": "合理",
+                    "纪律执行状态": "正常监测",
+                },
+            }
+        )
+        records.append(
+            {
+                "record_id": "recV2Exec02",
+                "fields": {
+                    "预测命题": "机器人 562500 动量突破观察（实盘追高加仓）",
+                    "风险档位": "R2实盘决策",
+                    "观察起点": "2026-10-09",
+                    "复盘日期": "2026-10-25",
+                    "自动结算状态": "SETTLED",
+                    "客观结算结果": "HIT",
+                    "含息实际收益(%)": 6.2,
+                    "相对基准超额(%)": 3.5,
+                    "事前把握度": "70%",
+                    "推理质量": "合理",
+                    "纪律执行状态": "正常监测",
+                },
+            }
+        )
+        for i in (3, 4):
+            records.append(
+                {
+                    "record_id": f"recV2Exec0{i}",
+                    "fields": {
+                        "预测命题": f"红利低波 512890 纪律偏离样本 {i}",
+                        "风险档位": "R2实盘决策",
+                        "观察起点": f"2026-09-0{i}",
+                        "复盘日期": f"2026-09-2{i}",
+                        "自动结算状态": "SETTLED",
+                        "客观结算结果": "MISS",
+                        "含息实际收益(%)": -4.2,
+                        "事前把握度": "60%",
+                        "推理质量": "合理",
+                        "纪律执行状态": "情绪追高偏离计划",
+                    },
+                }
+            )
+
+        # 2) DATA_OR_FACT_ERROR x 4（2 条由表 2 抽检异议检出，2 条由 Store Stage 2 VETO 简报回溯检出）
+        for i in (1, 2):
+            records.append(
+                {
+                    "record_id": f"recV2Fact0{i}",
+                    "fields": {
+                        "预测命题": f"标普500 513500 溢价口径失实样本 {i}",
+                        "风险档位": "R1纯预测",
+                        "观察起点": f"2026-09-1{i}",
+                        "复盘日期": f"2026-10-1{i}",
+                        "自动结算状态": "SETTLED",
+                        "客观结算结果": "MISS",
+                        "含息实际收益(%)": -5.1,
+                        "事前把握度": "70%",
+                        "抽检与异议": "反驳：原引数据口径有误",
+                        "一手源抽检笔记": "实测溢价率与原文数据不一致",
+                    },
+                }
+            )
+        for i, frid in ((3, "recArtFactVeto3"), (4, "recArtFactVeto4")):
+            records.append(
+                {
+                    "record_id": f"recV2Fact0{i}",
+                    "fields": {
+                        "预测命题": f"黄金 518880 Stage2核验VETO样本 {i}",
+                        "来源文章": [frid],
+                        "风险档位": "R1纯预测",
+                        "观察起点": f"2026-09-1{i}",
+                        "复盘日期": f"2026-10-1{i}",
+                        "自动结算状态": "SETTLED",
+                        "客观结算结果": "MISS",
+                        "含息实际收益(%)": -3.0,
+                        "事前把握度": "60%",
+                        "抽检与异议": "无异议",
+                    },
+                }
+            )
+
+        # 3) SOURCE_LOGIC_ERROR x 4（2 条 Q4 盲区 + 2 条 Q3 狗屎运）
+        for i in (1, 2):
+            records.append(
+                {
+                    "record_id": f"recV2LogicQ4_{i}",
+                    "fields": {
+                        "预测命题": f"沪深300 510300 Q4逻辑盲区样本 {i}",
+                        "风险档位": "R1纯预测",
+                        "观察起点": f"2026-08-1{i}",
+                        "复盘日期": f"2026-09-1{i}",
+                        "自动结算状态": "SETTLED",
+                        "客观结算结果": "MISS",
+                        "含息实际收益(%)": -6.0,
+                        "事前把握度": "60%",
+                        "推理质量": "推理有误，关键前提缺失",
+                    },
+                }
+            )
+        for i in (3, 4):
+            records.append(
+                {
+                    "record_id": f"recV2LogicQ3_{i}",
+                    "fields": {
+                        "预测命题": f"国债 511010 Q3狗屎运样本 {i}",
+                        "风险档位": "R1纯预测",
+                        "观察起点": f"2026-08-2{i}",
+                        "复盘日期": f"2026-09-2{i}",
+                        "自动结算状态": "SETTLED",
+                        "客观结算结果": "HIT",
+                        "含息实际收益(%)": 2.4,
+                        "事前把握度": "60%",
+                        "推理质量": "证据不足，逻辑存在漏洞",
+                    },
+                }
+            )
+
+        # 4) MARKET_TIMING_ERROR x 4（2 条高把握度>=80% MISS + 2 条 Q2 节奏错配）
+        for i in (1, 2):
+            records.append(
+                {
+                    "record_id": f"recV2TimingHi_{i}",
+                    "fields": {
+                        "预测命题": f"恒生科技 513180 过度自信80%落空样本 {i}",
+                        "风险档位": "R1纯预测",
+                        "观察起点": f"2026-07-1{i}",
+                        "复盘日期": f"2026-08-1{i}",
+                        "自动结算状态": "SETTLED",
+                        "客观结算结果": "MISS",
+                        "含息实际收益(%)": -8.0,
+                        "事前把握度": "90%",
+                        "推理质量": "合理",
+                    },
+                }
+            )
+        for i in (3, 4):
+            records.append(
+                {
+                    "record_id": f"recV2TimingQ2_{i}",
+                    "fields": {
+                        "预测命题": f"红利低波 512890 节奏窗口错配样本 {i}",
+                        "风险档位": "R1纯预测",
+                        "观察起点": f"2026-07-2{i}",
+                        "复盘日期": f"2026-08-2{i}",
+                        "自动结算状态": "SETTLED",
+                        "客观结算结果": "MISS",
+                        "含息实际收益(%)": -2.8,
+                        "事前把握度": "70%",
+                        "推理质量": "合理",
+                        "失效监控状态": "TRIGGERED",
+                    },
+                }
+            )
+
+        # 5) 正向 GOOD_PROCESS_HIT x 6 + GOOD_PROCESS_BAD_LUCK x 3（合计 9 条，不触发错题补丁）
+        for i in range(1, 7):
+            records.append(
+                {
+                    "record_id": f"recV2GoodHit0{i}",
+                    "fields": {
+                        "预测命题": f"红利低波 512890 正向命中样本 {i}",
+                        "风险档位": "R1纯预测",
+                        "观察起点": f"2026-06-0{i}",
+                        "复盘日期": f"2026-07-0{i}",
+                        "自动结算状态": "SETTLED",
+                        "客观结算结果": "HIT",
+                        "含息实际收益(%)": 6.5,
+                        "相对基准超额(%)": 4.2,
+                        "事前把握度": "80%",
+                        "推理质量": "有充分支持",
+                        "纪律执行状态": "按约执行",
+                    },
+                }
+            )
+        for i in range(1, 4):
+            records.append(
+                {
+                    "record_id": f"recV2BadLuck0{i}",
+                    "fields": {
+                        "预测命题": f"沪深300 510300 小样本正常失手样本 {i}",
+                        "风险档位": "R1纯预测",
+                        "观察起点": f"2026-06-1{i}",
+                        "复盘日期": f"2026-07-1{i}",
+                        "自动结算状态": "SETTLED",
+                        "客观结算结果": "MISS",
+                        "含息实际收益(%)": -1.5,
+                        "事前把握度": "50%",
+                        "推理质量": "有充分支持",
+                        "纪律执行状态": "按约执行",
+                    },
+                }
+            )
+
+        # 6) 2 条未结算记录（PENDING / DATA_UNAVAILABLE），必须被 load_settled_decisions 过滤
+        records.append(
+            {
+                "record_id": "recV2PendingSkip",
+                "fields": {
+                    "预测命题": "未到期预测",
+                    "自动结算状态": "PENDING",
+                    "客观结算结果": "PENDING",
+                },
+            }
+        )
+        records.append(
+            {
+                "record_id": "recV2DataUnavailSkip",
+                "fields": {
+                    "预测命题": "缺数据预测",
+                    "自动结算状态": "DATA_UNAVAILABLE",
+                    "客观结算结果": "DATA_UNAVAILABLE",
+                },
+            }
+        )
+        return records
+
+    def test_v2_stage5_25_sample_attribution_and_table3_firewall(self) -> None:
+        tj_db = self.tmp_dir / "v2_trade_journal.db"
+        self._build_v2_trade_journal_db(tj_db)
+
+        # 在 store 中预置 2 篇与 VETO 简报关联的文章，验证 Stage 5 可沿 source_article 回溯 Stage 2 简报
+        for idx, frid in ((3, "recArtFactVeto3"), (4, "recArtFactVeto4")):
+            art = CanonicalArticle(
+                article_id=f"art_fact_veto_{idx}",
+                source_key="blog_fact",
+                channel_type="rss",
+                source_tier="B",
+                title=f"黄金 518880 口径争议原文 {idx}",
+                canonical_url=f"https://example.com/fact_veto_{idx}",
+                published_at=f"2026-09-1{idx}",
+                plain_text=f"专题样本 {idx}：黄金 518880 实际利率因子与伦敦金折溢价数据核对记录，样本编号 {idx * 97}。",
+            )
+            self.store.upsert_article(art, feishu_record_id=frid, write_markdown=False)
+            self.store.upsert_thesis(
+                {
+                    "thesis_id": f"th_fact_veto_{idx}",
+                    "article_id": art.article_id,
+                    "claim_text": f"黄金 518880 口径争议论点 {idx}",
+                    "asset_scope": "etf:518880",
+                    "direction": "BULLISH",
+                }
+            )
+            self.store.upsert_research_brief(
+                {
+                    "brief_id": f"br_fact_veto_{idx}",
+                    "article_id": art.article_id,
+                    "thesis_id": f"th_fact_veto_{idx}",
+                    "verdict": "VETO",
+                    "summary_md": "口径冲突：原文引用收益率与官方序列矛盾",
+                    "metrics": {"fact_conflict": True},
+                }
+            )
+
+        decisions_all = self._build_v2_25_decisions()
+        decisions_tid = self.sync_config["tables"]["decisions"]["table_id"]
+        rules_tid = self.sync_config["tables"]["rules"]["table_id"]
+        bitable = FakeBitableAdapter({decisions_tid: decisions_all, rules_tid: []})
+        svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=bitable,
+            series_provider=FakeSeriesProvider(),
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "audit_v2_stage5.db"),
+        )
+
+        # 1) 验证过滤掉 2 条未结算记录后精确为 25 条
+        settled = load_settled_decisions(svc)
+        self.assertEqual(25, len(settled))
+
+        # 2) 小样本红线校验（N=15 < 20）：严格 OBSERVATION_ONLY_SMALL_SAMPLE 且不给调参建议
+        fb_small = run_stage5_feedback(
+            store=self.store,
+            sync_service=svc,
+            trade_db_path=tj_db,
+            decisions_override=decisions_all[:15],
+            sync_guardrails=False,
+            dry_run=True,
+            as_of="2026-12-27",
+        )
+        self.assertEqual(15, fb_small["settled_count"])
+        self.assertEqual("OBSERVATION_ONLY_SMALL_SAMPLE", fb_small["parameter_tuning_gate"])
+        self.assertEqual([], fb_small["parameter_tuning_advice"])
+        self.assertEqual(0, len(bitable.writes))  # dry_run 零写入
+
+        # 3) 全量 25 样本正式运行：三轴精确归因 + trade_journal.db 联结 + 4 条表 3 草案待审
+        pipeline = ResearchLoopPipeline(
+            db_path=self.db_path,
+            content_cache_dir=self.cache_dir,
+            briefs_output_dir=self.briefs_dir,
+            trade_journal_db_path=tj_db,
+            guardrails_output_path=self.tmp_dir / "active_guardrails.json",
+            no_feishu=False,
+            bitable_adapter=bitable,
+            series_provider=FakeSeriesProvider(),
+        )
+        fb_full = pipeline.run_feedback(dry_run=False, sync_guardrails=False, as_of="2026-12-27")
+        self.assertEqual("OK", fb_full["status"])
+        self.assertEqual(25, fb_full["settled_count"])
+        self.assertTrue(fb_full["trade_journal_available"])
+        self.assertEqual(4, fb_full["trade_journal_total_trades"])
+        self.assertEqual(
+            {
+                "EXECUTION_DISCIPLINE_ERROR": 4,
+                "DATA_OR_FACT_ERROR": 4,
+                "SOURCE_LOGIC_ERROR": 4,
+                "MARKET_TIMING_ERROR": 4,
+                "GOOD_PROCESS_HIT": 6,
+                "GOOD_PROCESS_BAD_LUCK": 3,
+            },
+            fb_full["cause_counts"],
+        )
+        self.assertEqual("OFFLINE_BACKTEST_ADVISORY_ONLY", fb_full["parameter_tuning_gate"])
+        self.assertTrue(all(a.get("auto_apply") is False for a in fb_full["parameter_tuning_advice"]))
+        self.assertEqual(25, fb_full["post_mortems_persisted"])
+        self.assertEqual(25, len(self.store.list_post_mortems(limit=100)))
+
+        # 验证所有归因权重之和精确 = 1.0，且 trade_journal 样本确实关联到了实盘交割单
+        pm_by_id = {p["decision_record_id"]: p for p in fb_full["post_mortems"]}
+        for pm in fb_full["post_mortems"]:
+            self.assertAlmostEqual(1.0, sum(pm["breakdown_weights"].values()), places=4)
+        self.assertGreater(pm_by_id["recV2Exec01"]["trade_summary"]["matched_trades"], 0)
+        self.assertTrue(pm_by_id["recV2Exec01"]["trade_summary"]["rapid_roundtrip"])
+        self.assertTrue(pm_by_id["recV2Exec02"]["trade_summary"]["chase_buy_detected"])
+        self.assertEqual("blog_fact", pm_by_id["recV2Fact03"]["source_key"])
+
+        # 验证表 3 新建 4 条 "草案待审" 补丁，且未触碰人类不可写列（生效版本）
+        self.assertEqual(4, fb_full["rules_created_count"])
+        self.assertEqual(4, len(bitable.writes))
+        for w in bitable.writes:
+            self.assertEqual(rules_tid, w["table_id"])
+            self.assertEqual(RULE_LIFECYCLE_DRAFT, w["fields"]["审批与生命周期"])
+            self.assertNotIn("生效版本", w["fields"])
+
+        # 4) 二次重跑 -> 100% 幂等去重，0 新增行
+        fb_rerun = pipeline.run_feedback(dry_run=False, sync_guardrails=False, as_of="2026-12-27")
+        self.assertEqual(0, fb_rerun["rules_created_count"])
+        self.assertEqual(4, fb_rerun["rules_skipped_duplicate_count"])
+        self.assertEqual(4, len(bitable.records_by_table[rules_tid]))
+
+        # 5) 写权限防火墙：试图写入 "已注入生效" / "升维为代码校验" / 人类不可写列 100% 触发 WriteFirewallViolation
+        for illegal_status in ("已注入生效", "升维为代码校验"):
+            illegal_patch = {
+                "rule_id_name": "AUTO-RULE-HACK-000001",
+                "root_cause": "行为纪律偏差",
+                "linked_cases": ["recV2Exec01"],
+                "feedback_target": ["个人红线卡"],
+                "patch_text": "试图绕过审批直接生效",
+                "lifecycle_status": illegal_status,
+                "feishu_fields": {
+                    "rule_id_name": "AUTO-RULE-HACK-000001",
+                    "root_cause": "行为纪律偏差",
+                    "linked_cases": ["recV2Exec01"],
+                    "feedback_target": ["个人红线卡"],
+                    "patch_text": "试图绕过审批直接生效",
+                    "lifecycle_status": illegal_status,
+                },
+            }
+            with self.assertRaises(WriteFirewallViolation):
+                submit_rule_patch_to_feishu(illegal_patch, svc, existing_rules=[], dry_run=False, strict=True)
+            with self.assertRaises(WriteFirewallViolation):
+                svc.safe_upsert_table_record(
+                    "rules",
+                    {"rule_id_name": "DIRECT-HACK", "lifecycle_status": illegal_status},
+                    record_id=None,
+                    strict=True,
+                )
+        with self.assertRaises(WriteFirewallViolation):
+            svc.safe_upsert_table_record(
+                "rules",
+                {"rule_id_name": "VER-HACK", "effective_version": "v9.9", "lifecycle_status": RULE_LIFECYCLE_DRAFT},
+                record_id=None,
+                strict=True,
+            )
+
+    # ── 12. V2 SRS 三档冷启动压测（N=0/5/25）+ L0/框架源 + Canary 幂等 + 零改 config ──
+
+    def test_v2_srs_cold_start_n0_n5_n25_canary_and_zero_config_mutation(self) -> None:
+        cfg_sources_path = PROJECT_ROOT / "config" / "content_sources.json"
+        cfg_weights_path = PROJECT_ROOT / "config" / "signal_weights.json"
+        before_sources_sha = hashlib.sha256(cfg_sources_path.read_bytes()).hexdigest()
+        before_weights_sha = hashlib.sha256(cfg_weights_path.read_bytes()).hexdigest()
+
+        srs_db = self.tmp_dir / "srs_stress.db"
+        srs_store = ResearchLoopStore(db_path=srs_db, content_cache_dir=self.tmp_dir / "srs_cache")
+        as_of = "2026-12-27"
+
+        sources_cfg = [
+            {"source_key": "hq_alpha", "name": "高质阿尔法源", "channel_type": "rss", "source_tier": "A", "enabled": True},
+            {"source_key": "l0_official", "name": "官方披露源", "channel_type": "official_filing", "source_tier": "S", "enabled": True},
+            {"source_key": "fw_edu", "name": "框架科普源", "channel_type": "wechat", "source_style": "framework", "source_tier": "A", "enabled": True},
+            {"source_key": "noisy_spam", "name": "高软文噪音源", "channel_type": "rss", "source_tier": "B", "enabled": True},
+        ]
+
+        # 构造 hq_alpha：20 篇彼此独立的高分 PASS_DEEP + 20 条 VERIFIED_PASS + 连续 3 次采集 ERROR（绝不扣内容分）
+        distinct_topics = [
+            "半导体晶圆厂资本开支周期", "电力公用事业自由现金流", "十年期国债期限利差结构",
+            "标普500回购收益率拆解", "银行净息差与拨备覆盖率", "煤炭长协煤价与股息安全垫",
+            "黄金央行购金与实际利率", "消费龙头库存周期拐点", "运营商资本开支见顶回落",
+            "医药创新药出海授权现金流", "港股互联网股东回报率", "汽车出海单车毛利测算",
+            "铜矿供给资本开支约束", "原油裂解价差与库存分位", "航运集装箱运价周期",
+            "保险利差损与新业务价值", "白酒批价与渠道去库节奏", "机械设备海外订单增速",
+            "光伏硅料产能出清曲线", "航空客座率与汇率弹性",
+        ]
+        for i, topic_txt in enumerate(distinct_topics, start=1):
+            aid = f"hq_art_{i:02d}"
+            uniq_seed = hashlib.sha256(f"hq-unique-{i}-{topic_txt}".encode("utf-8")).hexdigest()
+            art = CanonicalArticle(
+                article_id=aid,
+                source_key="hq_alpha",
+                channel_type="rss",
+                source_tier="A",
+                title=f"专题研究：{topic_txt}（实证 #{i}）",
+                canonical_url=f"https://example.com/hq/{i}",
+                published_at="2026-12-10",
+                plain_text=f"{topic_txt}。样本编号 {uniq_seed}，历史滚动窗口实证数据与回撤检验完备，估值分位 {i * 3}%。",
+            )
+            srs_store.upsert_article(art, write_markdown=False)
+            srs_store.update_article_gate(aid, gate_verdict="PASS_DEEP", gate_score=4.7, gate_reason="HIGH_EVIDENCE", status="GATED")
+            srs_store.upsert_thesis(
+                {
+                    "thesis_id": f"th_hq_{i:02d}",
+                    "article_id": aid,
+                    "claim_text": f"{topic_txt} 深度实证论点",
+                    "asset_scope": "etf:512890",
+                    "direction": "BULLISH",
+                }
+            )
+            srs_store.upsert_research_brief(
+                {"brief_id": f"br_hq_{i:02d}", "article_id": aid, "thesis_id": f"th_hq_{i:02d}", "verdict": "VERIFIED_PASS"}
+            )
+        for k in range(3):
+            srs_store.record_source_run(
+                source_key="hq_alpha",
+                channel_type="rss",
+                status="ERROR",
+                started_at=f"2026-12-2{k + 1}T08:00:00Z",
+                error_summary="HTTP 503 upstream timeout",
+            )
+
+        # 构造 l0_official（L0 官方源）与 fw_edu（框架源）
+        for sk, ch, tier in (("l0_official", "official_filing", "S"), ("fw_edu", "wechat", "A")):
+            for i in range(1, 7):
+                aid = f"{sk}_art_{i:02d}"
+                topic_txt = distinct_topics[(i * 3) % len(distinct_topics)]
+                uniq_seed = hashlib.sha256(f"{sk}-{i}-{topic_txt}".encode("utf-8")).hexdigest()
+                art = CanonicalArticle(
+                    article_id=aid,
+                    source_key=sk,
+                    channel_type=ch,
+                    source_tier=tier,
+                    title=f"{sk} {topic_txt} 报告 #{i}",
+                    canonical_url=f"https://example.com/{sk}/{i}",
+                    published_at="2026-12-15",
+                    plain_text=f"{sk} 正式披露/方法论：{topic_txt}，校验摘要 {uniq_seed}，指标值 {i * 7.5}。",
+                )
+                srs_store.upsert_article(art, write_markdown=False)
+                srs_store.update_article_gate(aid, gate_verdict="PASS_DEEP", gate_score=4.5, gate_reason="OK", status="GATED")
+                srs_store.upsert_thesis(
+                    {
+                        "thesis_id": f"th_{sk}_{i:02d}",
+                        "article_id": aid,
+                        "claim_text": f"{sk} 论点 #{i}",
+                        "asset_scope": "etf:510300",
+                        "direction": "FRAMEWORK",
+                    }
+                )
+                srs_store.upsert_research_brief(
+                    {"brief_id": f"br_{sk}_{i:02d}", "article_id": aid, "thesis_id": f"th_{sk}_{i:02d}", "verdict": "VERIFIED_PASS"}
+                )
+
+        # 构造 noisy_spam：20 篇近 30 天 REJECT/软文（触发 >40% 归档提案 + 进入 Canary 5% 盲抽池）
+        for i, topic_txt in enumerate(distinct_topics, start=1):
+            aid = f"spam_art_{i:02d}"
+            uniq_seed = hashlib.sha256(f"spam-{i}-{topic_txt}".encode("utf-8")).hexdigest()
+            art = CanonicalArticle(
+                article_id=aid,
+                source_key="noisy_spam",
+                channel_type="rss",
+                source_tier="B",
+                title=f"震惊！{topic_txt} 限时领牛股 #{i}",
+                canonical_url=f"https://example.com/spam/{i}",
+                published_at="2026-12-20",
+                plain_text=f"扫码领牛股 {topic_txt} 私域群 {uniq_seed}",
+            )
+            srs_store.upsert_article(art, write_markdown=False)
+            srs_store.update_article_gate(
+                aid,
+                gate_verdict="REJECT",
+                gate_score=0.8,
+                gate_reason="SPAM_BLACKLIST: 营销软文",
+                status="GATED",
+            )
+
+        def _make_hq_pms(count: int) -> List[Dict[str, Any]]:
+            return [
+                {
+                    "postmortem_id": f"pm_hq_{i:02d}",
+                    "decision_record_id": f"rec_hq_{i:02d}",
+                    "source_key": "hq_alpha",
+                    "settled_at": "2026-12-18",
+                    "outcome": "HIT",
+                    "brier_score": 0.08,
+                    "excess_pct": 6.0,
+                    "primary_cause": "GOOD_PROCESS_HIT",
+                }
+                for i in range(1, count + 1)
+            ]
+
+        # 档位 1: N = 0（纯冷启动：无锚定失真，hq_alpha 仍 > 80，严格 OBSERVATION_ONLY_SMALL_SAMPLE）
+        res_n0 = compute_all_source_srs(srs_store, sources=sources_cfg, post_mortems=[], as_of_date=as_of, dry_run=True)
+        by_sk0 = {r["source_key"]: r for r in res_n0["sources"]}
+        self.assertEqual("OBSERVATION_ONLY_SMALL_SAMPLE", res_n0["governance_gate"])
+        self.assertFalse(res_n0["config_mutated"])
+        hq0 = by_sk0["hq_alpha"]
+        self.assertEqual("PROCESS_ONLY", hq0["weighting_mode"])
+        self.assertIsNone(hq0["srs_outcome"])
+        self.assertFalse(hq0["outcome_certified"])
+        self.assertEqual(hq0["srs_process"], hq0["srs_composite"])
+        self.assertGreater(hq0["srs_composite"], 80.0)
+        self.assertEqual(0.0, hq0["effective_weights"]["M4_calib"])
+        self.assertEqual(0.0, hq0["effective_weights"]["M5_alpha"])
+        # 采集故障告警存在但绝不扣内容 SRS
+        self.assertTrue(hq0["collector_health"]["alert"])
+        self.assertEqual("FAILING", hq0["collector_health"]["status"])
+        self.assertEqual(1.0, hq0["pen_promo"])
+
+        # 档位 2: N = 5（小样本过渡：平滑动态配权，outcome 未认证，仍 OBSERVATION_ONLY_SMALL_SAMPLE）
+        res_n5 = compute_all_source_srs(
+            srs_store, sources=sources_cfg, post_mortems=_make_hq_pms(5), as_of_date=as_of, dry_run=True
+        )
+        by_sk5 = {r["source_key"]: r for r in res_n5["sources"]}
+        self.assertEqual("OBSERVATION_ONLY_SMALL_SAMPLE", res_n5["governance_gate"])
+        hq5 = by_sk5["hq_alpha"]
+        self.assertEqual("DYNAMIC_CONFIDENCE", hq5["weighting_mode"])
+        self.assertIsNone(hq5["srs_outcome"])
+        self.assertFalse(hq5["outcome_certified"])
+        self.assertGreater(hq5["srs_composite"], 80.0)
+        self.assertGreater(hq5["effective_weights"]["M4_calib"], 0.0)
+        self.assertLess(hq5["effective_weights"]["M4_calib"], 0.25)
+
+        # 档位 3: N = 25（达标解锁：PROPOSAL_READY + outcome_certified + 提案 A->S）
+        res_n25 = compute_all_source_srs(
+            srs_store, sources=sources_cfg, post_mortems=_make_hq_pms(25), as_of_date=as_of, dry_run=False
+        )
+        by_sk25 = {r["source_key"]: r for r in res_n25["sources"]}
+        self.assertEqual("PROPOSAL_READY", res_n25["governance_gate"])
+        hq25 = by_sk25["hq_alpha"]
+        self.assertTrue(hq25["outcome_certified"])
+        self.assertIsNotNone(hq25["srs_outcome"])
+        self.assertEqual("S", hq25["proposed_tier"])
+        self.assertEqual("PROPOSE_UPGRADE", hq25["proposal_action"])
+
+        # L0 官方源受保护定级 S；框架源自适应 PROCESS_ONLY；高软文源提议归档
+        self.assertEqual("PROCESS_ONLY", by_sk25["l0_official"]["weighting_mode"])
+        self.assertEqual("S", by_sk25["l0_official"]["proposed_tier"])
+        self.assertEqual("PROCESS_ONLY", by_sk25["fw_edu"]["weighting_mode"])
+        self.assertEqual(0.0, by_sk25["fw_edu"]["effective_weights"]["M4_calib"])
+        self.assertEqual("Archived", by_sk25["noisy_spam"]["proposed_tier"])
+        self.assertEqual("PROPOSE_ARCHIVE", by_sk25["noisy_spam"]["proposal_action"])
+
+        # 5% Canary 误杀盲抽（20 篇 REJECT -> ceil(20*0.05)=1 篇）且二次重跑确定性幂等
+        self.assertEqual(1, len(res_n25["canary_audits"]))
+        first_canary_aid = res_n25["canary_audits"][0]["article_id"]
+        canary_rerun = sample_canary_mis_kills(srs_store, period_month="2026-12", as_of_date=as_of, dry_run=False)
+        self.assertEqual(1, len(canary_rerun))
+        self.assertEqual(first_canary_aid, canary_rerun[0]["article_id"])
+        self.assertTrue(canary_rerun[0]["already_recorded"])
+        self.assertEqual(1, len(srs_store.list_canary_audits(period_month="2026-12")))
+
+        # 月报渲染落盘 + 交互卡片 + dry_run 零落盘零推送验证
+        srs_out_dir = self.tmp_dir / "srs_reports"
+        md_text = render_srs_monthly_report(res_n25, output_dir=srs_out_dir, write_file=True)
+        self.assertIn("信源信誉进化月报（SRS）| 2026-12", md_text)
+        self.assertTrue((srs_out_dir / "srs_monthly_report_2026-12.md").is_file())
+        card = build_srs_monthly_card(res_n25)
+        self.assertIsNotNone(card)
+        assert card is not None
+        self.assertEqual("interactive", card["msg_type"])
+
+        dry_srs_dir = self.tmp_dir / "srs_dry_dir"
+        pipe_srs = ResearchLoopPipeline(
+            db_path=srs_db,
+            srs_output_dir=dry_srs_dir,
+            no_feishu=True,
+            series_provider=FakeSeriesProvider(),
+        )
+        with mock.patch("decision_ops.alert_card.requests.post") as mock_post:
+            dry_out = pipe_srs.run_srs(dry_run=True, send_card=True, as_of=as_of, sources=sources_cfg)
+            self.assertFalse(dry_out["report_written"])
+            self.assertIsNone(dry_out["report_path"])
+            self.assertFalse(dry_srs_dir.exists())
+            self.assertFalse(dry_out["card_push"]["sent"])
+            self.assertTrue(dry_out["card_push"]["dry_run"])
+            mock_post.assert_not_called()
+
+        # 字节级断言 config/content_sources.json 与 config/signal_weights.json 零修改
+        self.assertEqual(before_sources_sha, hashlib.sha256(cfg_sources_path.read_bytes()).hexdigest())
+        self.assertEqual(before_weights_sha, hashlib.sha256(cfg_weights_path.read_bytes()).hexdigest())
+
+    # ── 13. V2 --sync-guardrails 仅同步已批准规则且物理禁写 config/ ───────────
+
+    def test_v2_sync_guardrails_approved_only_and_forbid_config_dir(self) -> None:
+        rules_tid = self.sync_config["tables"]["rules"]["table_id"]
+        mock_rules = [
+            {
+                "record_id": "recRuleDraft",
+                "fields": {
+                    "规则ID与名称": "AUTO-RULE-EXEC-000001",
+                    "根因分类": "行为纪律偏差",
+                    "审批与生命周期": "草案待审",
+                    "可执行补丁文本": "未审批草案不应导出",
+                },
+            },
+            {
+                "record_id": "recRuleDeprecated",
+                "fields": {
+                    "规则ID与名称": "AUTO-RULE-OLD-000002",
+                    "根因分类": "概率过度自信",
+                    "审批与生命周期": "已废弃",
+                    "可执行补丁文本": "已废弃规则不应导出",
+                },
+            },
+            {
+                "record_id": "recRuleActive",
+                "fields": {
+                    "规则ID与名称": "R-PROMPT-001",
+                    "根因分类": "推理逻辑盲区",
+                    "回流落点": ["Prompt1-快审", "Prompt3-红队"],
+                    "审批与生命周期": "已注入生效",
+                    "生效版本": "v1.2",
+                    "可执行补丁文本": "强制核查指数编制修订口径",
+                },
+            },
+            {
+                "record_id": "recRuleCode",
+                "fields": {
+                    "规则ID与名称": "R-CODE-002",
+                    "根因分类": "AI口径或事实错",
+                    "回流落点": ["stock-signal代码校验"],
+                    "审批与生命周期": "升维为代码校验",
+                    "生效版本": "v2.0",
+                    "可执行补丁文本": "QDII 溢价超 5% 硬拦截",
+                },
+            },
+        ]
+        bitable = FakeBitableAdapter({rules_tid: mock_rules})
+        guardrails_out = self.tmp_dir / "active_guardrails.json"
+        pipeline = ResearchLoopPipeline(
+            db_path=self.db_path,
+            guardrails_output_path=guardrails_out,
+            no_feishu=False,
+            bitable_adapter=bitable,
+            series_provider=FakeSeriesProvider(),
+        )
+        res = pipeline.run_sync_guardrails(dry_run=False, as_of="2026-12-27")
+        self.assertTrue(res["ok"])
+        self.assertEqual("OK", res["status"])
+        self.assertEqual(4, res["total_rules_scanned"])
+        self.assertEqual(2, res["active_count"])
+        self.assertTrue(guardrails_out.is_file())
+        self.assertEqual(0, len(bitable.writes))  # 严格只读，0 次飞书写入
+
+        loaded = load_active_guardrails(guardrails_out)
+        self.assertEqual(2, loaded["active_count"])
+        exported_names = {r["rule_id_name"] for r in loaded["rules"]}
+        self.assertEqual({"R-PROMPT-001", "R-CODE-002"}, exported_names)
+
+        # 物理禁止写入 config/ 目录
+        with self.assertRaises(PermissionError):
+            sync_approved_guardrails(
+                rules_override=mock_rules,
+                output_path=PROJECT_ROOT / "config" / "active_guardrails.json",
+                dry_run=True,
+                as_of="2026-12-27",
+            )
+
+        # CLI 单独执行 --sync-guardrails --dry-run --no-feishu --json 不崩溃且返回 FEISHU_SKIPPED
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = run_research_loop.main(
+                [
+                    "--sync-guardrails",
+                    "--dry-run",
+                    "--no-feishu",
+                    "--db-path",
+                    str(self.tmp_dir / "sync_only.db"),
+                    "--as-of",
+                    "2026-12-27",
+                    "--json",
+                ]
+            )
+        self.assertEqual(0, rc)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual("sync_guardrails", payload["stage"])
+        self.assertEqual("FEISHU_SKIPPED", payload["guardrails_sync"]["status"])
+
+    # ── 14. V2 CLI --stage monthly --dry-run --no-feishu 冒烟与零副作用验证 ────
+
+    def test_v2_cli_monthly_dry_run_no_feishu_smoke(self) -> None:
+        monthly_db = self.tmp_dir / "cli_monthly.db"
+        dry_out_dir = self.tmp_dir / "cli_monthly_outputs"
+
+        with (
+            mock.patch("research_loop.pipeline.OUTPUTS_DIR", dry_out_dir),
+            mock.patch("decision_ops.alert_card.requests.post") as mock_post,
+        ):
+            # 1) 文本摘要输出冒烟
+            buf_txt = io.StringIO()
+            with redirect_stdout(buf_txt):
+                rc_txt = run_research_loop.main(
+                    [
+                        "--stage",
+                        "monthly",
+                        "--dry-run",
+                        "--no-feishu",
+                        "--send-srs-card",
+                        "--db-path",
+                        str(monthly_db),
+                        "--as-of",
+                        "2026-12-27",
+                    ]
+                )
+            self.assertEqual(0, rc_txt)
+            txt = buf_txt.getvalue()
+            self.assertIn("stage=monthly", txt)
+            self.assertIn("feedback: status=FEISHU_SKIPPED", txt)
+            self.assertIn("OBSERVATION_ONLY_SMALL_SAMPLE", txt)
+            self.assertIn("srs: period=2026-12", txt)
+            self.assertIn("canary=", txt)
+
+            # 2) JSON 输出冒烟
+            buf_json = io.StringIO()
+            with redirect_stdout(buf_json):
+                rc_json = run_research_loop.main(
+                    [
+                        "--stage",
+                        "monthly",
+                        "--dry-run",
+                        "--no-feishu",
+                        "--send-srs-card",
+                        "--db-path",
+                        str(monthly_db),
+                        "--as-of",
+                        "2026-12-27",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(0, rc_json)
+            data = json.loads(buf_json.getvalue())
+            self.assertTrue(data["ok"])
+            self.assertEqual("monthly", data["stage"])
+            self.assertEqual("FEISHU_SKIPPED", data["feedback"]["status"])
+            self.assertEqual("OBSERVATION_ONLY_SMALL_SAMPLE", data["feedback"]["parameter_tuning_gate"])
+            self.assertFalse(data["srs"]["report_written"])
+            self.assertFalse(data["srs"]["card_push"]["sent"])
+            self.assertTrue(data["srs"]["card_push"]["dry_run"])
+            self.assertFalse(dry_out_dir.exists())
+            mock_post.assert_not_called()
+
+    # ── 15. GitHub Actions 无头 CI：--adapter openapi 显式适配器透传 ────────────
+
+    def test_cli_adapter_flag_openapi_for_headless_ci(self) -> None:
+        import os
+
+        from decision_ops.feishu_bitable import BitableError, OpenApiAdapter
+
+        parser = run_research_loop.build_parser()
+        self.assertEqual("auto", parser.parse_args([]).adapter)
+        self.assertEqual("openapi", parser.parse_args(["--adapter", "openapi"]).adapter)
+
+        captured: Dict[str, Any] = {}
+        real_cls = run_research_loop.ResearchLoopPipeline
+
+        def _spy(**kwargs: Any) -> Any:
+            captured.update(kwargs)
+            return real_cls(**kwargs)
+
+        with mock.patch.object(run_research_loop, "ResearchLoopPipeline", side_effect=_spy):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = run_research_loop.main(
+                    [
+                        "--check",
+                        "--no-feishu",
+                        "--adapter",
+                        "openapi",
+                        "--db-path",
+                        str(self.tmp_dir / "ci_adapter.db"),
+                        "--json",
+                    ]
+                )
+        self.assertEqual(0, rc)
+        self.assertEqual("openapi", captured["feishu_adapter_mode"])
+
+        # 有 APP_ID/SECRET 且无 lark-cli：显式 openapi 必须创建 OpenApiAdapter（零网络）
+        with mock.patch.dict(os.environ, {"FEISHU_APP_ID": "cli_x", "FEISHU_APP_SECRET": "sec_x"}):
+            pipe = real_cls(db_path=self.tmp_dir / "ci_adapter2.db", feishu_adapter_mode="openapi")
+            svc = pipe.get_sync_service()
+            self.assertIsNotNone(svc)
+            self.assertIsInstance(svc.bitable, OpenApiAdapter)
+
+        # 缺凭证时显式 openapi 快速失败（而非静默回退到不存在的 lark-cli）
+        with mock.patch.dict(os.environ, {"FEISHU_APP_ID": "", "FEISHU_APP_SECRET": ""}):
+            pipe = real_cls(db_path=self.tmp_dir / "ci_adapter3.db", feishu_adapter_mode="openapi")
+            with self.assertRaises(BitableError):
+                pipe.get_sync_service()
+
+    def test_ingest_weread_missing_cookie_and_cache_is_graceful(self) -> None:
+        """CI 无本地 downloads/ 与微信读书 Cookie：weread_hulu 单源返回 UNAVAILABLE，不使整体失败。"""
+        missing_json = self.tmp_dir / "no_such_weread.json"
+        src = {
+            "source_key": "weread_hulu",
+            "channel_type": "wechat",
+            "enabled": True,
+            "source_tier": "A",
+            "mp_name": "ci_missing_mp",
+            "weread_articles_path": str(missing_json),
+            "content_cache_dir": str(self.tmp_dir / "no_cache_dir"),
+        }
+        pipe = ResearchLoopPipeline(db_path=self.tmp_dir / "ci_weread.db", no_feishu=True)
+        with mock.patch.object(pipe, "_select_sources", return_value=[src]):
+            ing = pipe.run_ingest(limit=3)
+        self.assertEqual(1, ing["sources_run"])
+        self.assertEqual(0, ing["fetched_total"])
+        self.assertIn(ing["source_reports"][0]["status"], {"UNAVAILABLE", "ERROR", "SKIPPED"})
+        self.assertEqual([], ing["articles"])
+
+
+if __name__ == "__main__":
+    unittest.main()

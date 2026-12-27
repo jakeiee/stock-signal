@@ -15,11 +15,18 @@ import json
 import math
 import os
 import re
+import sys
 import time
 
 import akshare as ak
 
-OUT_DIR = "/Users/liuyi/WorkBuddy/2026-06-28-16-44-39/outputs"
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from data_access.paths import OUTPUTS_DIR
+
+OUT_DIR = str(OUTPUTS_DIR)
 TODAY = time.strftime("%Y-%m-%d")
 
 

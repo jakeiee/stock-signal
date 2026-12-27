@@ -1,0 +1,336 @@
+name: 投研闭环每日自动运行
+
+on:
+  schedule:
+    # 每天 20:30 CST (UTC+8) -> 12:30 UTC：RSS/L0 官方公告/飞书表 1 收件箱 -> 门控 -> 入表 1 -> 定量核验 -> 行动体检 -> 逻辑漂移 -> 日终摘要卡
+    - cron: '30 12 * * *'
+    # 每月 28 日 19:30 CST (UTC+8) -> 11:30 UTC：Stage 5 三轴归因 + 表 3 草案 + SRS 月报（接在 decision-sync 19:00 kpi-rollup 之后）
+    - cron: '30 11 28 * *'
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: '执行阶段（首次建议先跑 check 与 dry_run=true）'
+        required: true
+        default: 'check'
+        type: choice
+        options:
+          - check
+          - all
+          - monthly
+          - feedback
+          - srs
+      dry_run:
+        description: '干跑模式（0 写飞书、0 发 Webhook、不覆盖月报、不更新云端缓存状态）'
+        required: false
+        default: true
+        type: boolean
+      limit:
+        description: '单源抓取上限'
+        required: false
+        default: '5'
+        type: string
+      no_table2:
+        description: '禁用飞书表 2 草案创建（仅写本地 SQLite 与表 1）'
+        required: false
+        default: true
+        type: boolean
+      send_digest:
+        description: 'all 阶段：仅当有新内容时推送 1 张飞书日终摘要卡'
+        required: false
+        default: false
+        type: boolean
+      source:
+        description: '可选：仅运行指定信源 source_key（可逗号分隔，留空为全部启用信源）'
+        required: false
+        default: ''
+        type: string
+      sync_guardrails:
+        description: '附带只读同步飞书表 3 已批准规则至 cache_data/active_guardrails.json'
+        required: false
+        default: false
+        type: boolean
+      send_srs_card:
+        description: 'monthly/srs 阶段：推送月度 SRS 信源进化飞书卡片'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: research-loop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: LARK_APP
+
+    env:
+      TZ: Asia/Shanghai
+      PYTHONPATH: .
+      FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+      FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+      FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置Python环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+          cache-dependency-path: requirements/runtime.txt
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/runtime.txt
+
+      - name: 恢复投研闭环本地账本（文章三级去重 / 简报 / 归因 / SRS 状态）
+        uses: actions/cache/restore@v4
+        with:
+          path: var/research_loop.db
+          key: research-loop-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            research-loop-${{ runner.os }}-${{ github.ref_name }}-
+
+      - name: 恢复决策同步审计账本（只读复用 decision-sync.yml 缓存）
+        uses: actions/cache/restore@v4
+        with:
+          path: var/decision_sync.db
+          key: decision-sync-${{ runner.os }}-${{ github.ref_name }}-readonly-lookup
+          restore-keys: |
+            decision-sync-${{ runner.os }}-${{ github.ref_name }}-
+
+      - name: 解析执行阶段与参数
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          IN_STAGE: ${{ inputs.stage }}
+          IN_DRY_RUN: ${{ inputs.dry_run }}
+          IN_LIMIT: ${{ inputs.limit }}
+          IN_NO_TABLE2: ${{ inputs.no_table2 }}
+          IN_SEND_DIGEST: ${{ inputs.send_digest }}
+          IN_SOURCE: ${{ inputs.source }}
+          IN_SYNC_GUARDRAILS: ${{ inputs.sync_guardrails }}
+          IN_SEND_SRS_CARD: ${{ inputs.send_srs_card }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            STAGE="$IN_STAGE"
+            DRY_RUN="$IN_DRY_RUN"
+            LIMIT="$IN_LIMIT"
+            NO_TABLE2="$IN_NO_TABLE2"
+            SEND_DIGEST="$IN_SEND_DIGEST"
+            SOURCE="$IN_SOURCE"
+            SYNC_GUARDRAILS="$IN_SYNC_GUARDRAILS"
+            SEND_SRS_CARD="$IN_SEND_SRS_CARD"
+          else
+            DRY_RUN="false"
+            LIMIT="5"
+            NO_TABLE2="false"
+            SEND_DIGEST="false"
+            SOURCE=""
+            SYNC_GUARDRAILS="false"
+            SEND_SRS_CARD="false"
+            case "$EVENT_SCHEDULE" in
+              "30 11 28 * *")
+                STAGE="monthly"
+                SYNC_GUARDRAILS="true"
+                SEND_SRS_CARD="true"
+                ;;
+              *)
+                STAGE="all"
+                NO_TABLE2="true"
+                SEND_DIGEST="true"
+                ;;
+            esac
+          fi
+          case "$LIMIT" in
+            ''|*[!0-9]*) LIMIT="5" ;;
+          esac
+          {
+            echo "stage=${STAGE}"
+            echo "dry_run=${DRY_RUN}"
+            echo "limit=${LIMIT}"
+            echo "no_table2=${NO_TABLE2}"
+            echo "send_digest=${SEND_DIGEST}"
+            echo "source=${SOURCE}"
+            echo "sync_guardrails=${SYNC_GUARDRAILS}"
+            echo "send_srs_card=${SEND_SRS_CARD}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 校验云端飞书应用凭证
+        run: |
+          test -n "$FEISHU_APP_ID" || { echo "FEISHU_APP_ID is not configured in environment LARK_APP"; exit 1; }
+          test -n "$FEISHU_APP_SECRET" || { echo "FEISHU_APP_SECRET is not configured in environment LARK_APP"; exit 1; }
+          test -n "$FEISHU_WEBHOOK" || echo "::warning::FEISHU_WEBHOOK is not configured; Feishu cards will be skipped."
+
+      - name: 执行投研闭环
+        id: run_loop
+        continue-on-error: true
+        env:
+          STAGE: ${{ steps.resolve.outputs.stage }}
+          DRY_RUN: ${{ steps.resolve.outputs.dry_run }}
+          LIMIT: ${{ steps.resolve.outputs.limit }}
+          NO_TABLE2: ${{ steps.resolve.outputs.no_table2 }}
+          SEND_DIGEST: ${{ steps.resolve.outputs.send_digest }}
+          SOURCE: ${{ steps.resolve.outputs.source }}
+          SYNC_GUARDRAILS: ${{ steps.resolve.outputs.sync_guardrails }}
+          SEND_SRS_CARD: ${{ steps.resolve.outputs.send_srs_card }}
+        run: |
+          set -o pipefail
+          mkdir -p var outputs
+          ARGS=(--adapter openapi --json)
+          if [ "$STAGE" = "check" ]; then
+            ARGS+=(--check)
+          else
+            ARGS+=(--stage "$STAGE" --limit "$LIMIT" --as-of "$(date +%F)")
+            if [ "$DRY_RUN" = "true" ]; then
+              ARGS+=(--dry-run)
+            fi
+            if [ "$NO_TABLE2" = "true" ]; then
+              ARGS+=(--no-table2)
+            fi
+            if [ "$SEND_DIGEST" = "true" ]; then
+              ARGS+=(--send-digest)
+            fi
+            if [ "$SYNC_GUARDRAILS" = "true" ]; then
+              ARGS+=(--sync-guardrails)
+            fi
+            if [ "$SEND_SRS_CARD" = "true" ]; then
+              ARGS+=(--send-srs-card)
+            fi
+            if [ -n "$SOURCE" ]; then
+              ARGS+=(--source "$SOURCE")
+            fi
+          fi
+          echo "Running: python scripts/run_research_loop.py ${ARGS[*]}"
+          python scripts/run_research_loop.py "${ARGS[@]}" | tee var/research_loop_output.json
+
+      - name: 保存投研闭环本地账本缓存（仅正式写模式）
+        if: >-
+          steps.run_loop.outcome == 'success' &&
+          steps.resolve.outputs.dry_run != 'true' &&
+          steps.resolve.outputs.stage != 'check' &&
+          hashFiles('var/research_loop.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: var/research_loop.db
+          key: research-loop-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
+
+      - name: 写入运行摘要
+        if: always() && hashFiles('var/research_loop_output.json') != ''
+        env:
+          STAGE: ${{ steps.resolve.outputs.stage }}
+          DRY_RUN: ${{ steps.resolve.outputs.dry_run }}
+          OUTCOME: ${{ steps.run_loop.outcome }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+          from pathlib import Path
+
+          raw = Path("var/research_loop_output.json").read_text(encoding="utf-8", errors="replace")
+          data = None
+          start = raw.find("{")
+          if start >= 0:
+              try:
+                  data, _ = json.JSONDecoder().raw_decode(raw[start:])
+              except ValueError:
+                  data = None
+
+          stage = os.environ.get("STAGE", "-")
+          print(f"### 投研闭环执行结果 (`{stage}`, dry_run=`{os.environ.get('DRY_RUN')}`, outcome=`{os.environ.get('OUTCOME')}`)")
+          print()
+          if not isinstance(data, dict):
+              print("```")
+              print(raw[:8000])
+              print("```")
+              raise SystemExit(0)
+
+          def g(d, *keys, default="-"):
+              for k in keys:
+                  if not isinstance(d, dict):
+                      return default
+                  d = d.get(k)
+              return default if d is None else d
+
+          rows = []
+          if stage == "check":
+              rows.append(("健康检查", f"ok={data.get('ok')}", f"信源 {data.get('sources_enabled')}/{data.get('sources_total')}"))
+              rows.append(("飞书", f"ok={g(data, 'feishu', 'ok')}", f"adapter={g(data, 'feishu', 'adapter')}"))
+              for w in data.get("warnings") or []:
+                  rows.append(("WARN", "-", str(w)[:200]))
+              for e in data.get("errors") or []:
+                  rows.append(("ERROR", "-", str(e)[:200]))
+          else:
+              rows.append(("总体", f"ok={data.get('ok')}", f"as_of={data.get('as_of')} dry_run={data.get('dry_run')}"))
+              if "ingest" in data:
+                  i = data["ingest"]
+                  rows.append(("采集 ingest", f"fetched={i.get('fetched_total')}", f"inserted={i.get('inserted_total')} dedup={i.get('dedup_total')} sources={i.get('sources_run')}"))
+              if "gate" in data:
+                  rows.append(("门控 gate", f"total={g(data, 'gate', 'gated_count')}", f"verdicts={g(data, 'gate', 'verdict_counts')}"))
+              if "triage" in data:
+                  t = data["triage"]
+                  rows.append(("分诊 triage", f"theses={t.get('triaged_count')}", f"feishu_planned={t.get('feishu_planned_count')} written={t.get('feishu_synced_count')}"))
+              if "verify" in data:
+                  v = data["verify"]
+                  rows.append(("核验 verify", f"briefs={v.get('verified_count')}", f"verdicts={v.get('verdict_counts')}"))
+              if "action" in data:
+                  a = data["action"]
+                  rows.append(("行动 action", f"proposals={a.get('proposal_count')}", f"actions={a.get('action_counts')} table2={a.get('table2_created_count')}"))
+              if "drift" in data:
+                  d = data["drift"]
+                  rows.append(("漂移 drift", f"active={d.get('active_count')}", f"P0={d.get('p0_count')} P1={d.get('p1_count')}"))
+              if "digest" in data:
+                  dg = data["digest"]
+                  rows.append(("日终摘要卡", f"sent={dg.get('sent')}", f"reason={dg.get('reason', '-')}"))
+              if "feedback" in data:
+                  fb = data["feedback"]
+                  rows.append(("归因 feedback", f"settled={fb.get('settled_count')}", f"gate={fb.get('parameter_tuning_gate')} rules_created={fb.get('rules_created_count', 0)}"))
+              if "srs" in data:
+                  s = data["srs"]
+                  rows.append(("信源 SRS", f"period={s.get('period_month')}", f"report={s.get('report_path') or s.get('report_planned_path')} card_sent={g(s, 'card_push', 'sent')}"))
+              gs = data.get("guardrails_sync") or g(data, "feedback", "guardrails_sync", default=None)
+              if isinstance(gs, dict):
+                  rows.append(("护栏同步", f"active={gs.get('active_count', 0)}", f"scanned={gs.get('total_rules_scanned', 0)} status={gs.get('status', '-')}"))
+
+          print("| 环节 | 指标 | 详情 |")
+          print("| --- | --- | --- |")
+          for name, metric, detail in rows:
+              print(f"| {name} | {metric} | {str(detail).replace('|', '/')} |")
+
+          reports = g(data, "ingest", "source_reports", default=[])
+          if isinstance(reports, list) and reports:
+              print()
+              print("#### 信源明细")
+              print()
+              print("| source_key | channel | status | fetched | inserted | error |")
+              print("| --- | --- | --- | --- | --- | --- |")
+              for r in reports:
+                  err = str(r.get("error") or "").replace("|", "/")[:120]
+                  print(f"| {r.get('source_key')} | {r.get('channel_type')} | {r.get('status')} | {r.get('fetched')} | {r.get('inserted')} | {err} |")
+          PY
+
+      - name: 上传简报、月报与运行日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: research-loop-${{ steps.resolve.outputs.stage }}-${{ github.run_id }}
+          path: |
+            var/research_loop_output.json
+            outputs/research_briefs/
+            outputs/srs_monthly_report_*.md
+            cache_data/active_guardrails.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: 传播运行失败
+        if: steps.run_loop.outcome == 'failure'
+        run: exit 1

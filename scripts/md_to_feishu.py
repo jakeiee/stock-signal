@@ -14,8 +14,14 @@ import os
 import re
 import sys
 
-CWD = "/Users/liuyi/WorkBuddy/2026-06-28-16-44-39"
-OUT_DIR = os.path.join(CWD, "outputs")
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from data_access.paths import OUTPUTS_DIR, PROJECT_ROOT
+
+CWD = str(PROJECT_ROOT)
+OUT_DIR = str(OUTPUTS_DIR)
 UNCOND = ["\\", "`", "*", "_", "[", "]", "$", "~", "<"]
 
 

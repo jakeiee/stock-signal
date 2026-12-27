@@ -27,7 +27,80 @@ import requests
 
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 FEISHU_DATETIME_FIELD_TYPE = 5
+FEISHU_SINGLE_LINK_FIELD_TYPE = 18
+FEISHU_DUPLEX_LINK_FIELD_TYPE = 21
+FEISHU_LINK_FIELD_TYPES = frozenset({FEISHU_SINGLE_LINK_FIELD_TYPE, FEISHU_DUPLEX_LINK_FIELD_TYPE})
+DEFAULT_LINK_FIELD_KEYS = frozenset(
+    {
+        "来源文章",
+        "fldWCqT5yR",
+        "关联复盘案例",
+        "fldA6eH4qO",
+        "关联规则补丁",
+        "fldW9NyhO7",
+        "相关预测",
+        "fldMFVX7rv",
+    }
+)
 FEISHU_PERMISSION_ERROR_CODES = frozenset({91403, 99991672, 99991668, 99991663, 1254302})
+
+
+def extract_link_record_ids(value: Any) -> List[str]:
+    """从单字符串、['recXXX']、[{\"id\": \"recXXX\"}] 或飞书读回对象中提取去重保序的 record_id 列表。"""
+    if value is None:
+        return []
+    raw_items: List[Any]
+    if isinstance(value, str):
+        raw_items = [value]
+    elif isinstance(value, Mapping):
+        if isinstance(value.get("link_record_ids"), (list, tuple)):
+            raw_items = list(value["link_record_ids"])
+        elif isinstance(value.get("record_ids"), (list, tuple)):
+            raw_items = list(value["record_ids"])
+        else:
+            raw_items = [value]
+    elif isinstance(value, (list, tuple)):
+        raw_items = list(value)
+    else:
+        raw_items = [value]
+
+    ids: List[str] = []
+    seen = set()
+    for item in raw_items:
+        rid: Optional[str] = None
+        if isinstance(item, str):
+            rid = item.strip()
+        elif isinstance(item, Mapping):
+            if isinstance(item.get("link_record_ids"), (list, tuple)):
+                for sub_id in extract_link_record_ids(item["link_record_ids"]):
+                    if sub_id not in seen:
+                        seen.add(sub_id)
+                        ids.append(sub_id)
+                continue
+            cand = item.get("id") or item.get("record_id")
+            if cand is not None:
+                rid = str(cand).strip()
+        elif item is not None:
+            rid = str(item).strip()
+        if rid and rid not in seen:
+            seen.add(rid)
+            ids.append(rid)
+    return ids
+
+
+def normalize_link_field_value(value: Any, *, mode: str) -> List[Any]:
+    """将双向/单向关联列值归一化为对应适配器要求的写入格式。
+
+    - mode='lark-cli': [{\"id\": \"recXXX\"}, ...]
+    - mode='openapi':  [\"recXXX\", ...]
+    """
+    ids = extract_link_record_ids(value)
+    normalized_mode = (mode or "").lower().strip()
+    if normalized_mode in {"lark-cli", "lark_cli", "cli"}:
+        return [{"id": rid} for rid in ids]
+    if normalized_mode in {"openapi", "open_api", "api"}:
+        return list(ids)
+    raise ValueError(f"不支持的关联列转换模式: {mode!r}")
 
 
 class BitableError(RuntimeError):
@@ -145,12 +218,15 @@ class LarkCliAdapter:
         identity: str = "user",
         timeout: int = 120,
         runner=subprocess.run,
+        link_fields: Optional[Sequence[str]] = None,
     ):
         self._explicit_bin = lark_cli_bin
         self._cmd_prefix: Optional[List[str]] = None
         self.identity = identity
         self.timeout = timeout
         self._runner = runner
+        self._extra_link_fields = set(link_fields or ())
+        self._link_fields_cache: Dict[Tuple[str, str], set[str]] = {}
 
     def _prefix(self) -> List[str]:
         if self._cmd_prefix is None:
@@ -237,6 +313,17 @@ class LarkCliAdapter:
             if not has_more or not items:
                 break
             offset += len(items)
+        link_keys: set[str] = set()
+        for f in fields:
+            raw_type = f.get("type")
+            raw_obj = f.get("raw") or {}
+            ui_type = raw_obj.get("ui_type")
+            if raw_type == "link" or raw_type in FEISHU_LINK_FIELD_TYPES or ui_type in {"SingleLink", "DuplexLink"}:
+                if f.get("field_name"):
+                    link_keys.add(str(f["field_name"]))
+                if f.get("field_id"):
+                    link_keys.add(str(f["field_id"]))
+        self._link_fields_cache[(base_token, table_id)] = link_keys
         return fields
 
     def list_records(
@@ -274,6 +361,23 @@ class LarkCliAdapter:
             offset += len(raw_items)
         return records
 
+    def _convert_fields_for_write(
+        self, base_token: str, table_id: str, fields: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        """自动归一化 lark-cli 关联列格式（转为 [{\"id\": \"recXXX\"}]）。"""
+        known_link_keys = (
+            DEFAULT_LINK_FIELD_KEYS
+            | self._extra_link_fields
+            | self._link_fields_cache.get((base_token, table_id), set())
+        )
+        converted: Dict[str, Any] = {}
+        for k, v in fields.items():
+            if v is not None and k in known_link_keys:
+                converted[k] = normalize_link_field_value(v, mode="lark-cli")
+            else:
+                converted[k] = v
+        return converted
+
     def upsert_record(
         self,
         base_token: str,
@@ -282,13 +386,14 @@ class LarkCliAdapter:
         *,
         record_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        payload_fields = self._convert_fields_for_write(base_token, table_id, fields)
         args = [
             "--base-token",
             base_token,
             "--table-id",
             table_id,
             "--json",
-            json.dumps(dict(fields), ensure_ascii=False),
+            json.dumps(payload_fields, ensure_ascii=False),
         ]
         if record_id:
             args.extend(["--record-id", record_id])
@@ -432,8 +537,13 @@ class OpenApiAdapter:
                 norm = _normalize_field_item(item)
                 out.append(norm)
                 raw_type = item.get("type")
-                if raw_type == FEISHU_DATETIME_FIELD_TYPE or item.get("ui_type") == "DateTime":
+                ui_type = item.get("ui_type")
+                if raw_type == FEISHU_DATETIME_FIELD_TYPE or ui_type == "DateTime":
                     ftype = FEISHU_DATETIME_FIELD_TYPE
+                elif raw_type == FEISHU_SINGLE_LINK_FIELD_TYPE or ui_type == "SingleLink":
+                    ftype = FEISHU_SINGLE_LINK_FIELD_TYPE
+                elif raw_type == FEISHU_DUPLEX_LINK_FIELD_TYPE or ui_type == "DuplexLink" or raw_type == "link":
+                    ftype = FEISHU_DUPLEX_LINK_FIELD_TYPE
                 elif isinstance(raw_type, int):
                     ftype = raw_type
                 else:
@@ -489,12 +599,17 @@ class OpenApiAdapter:
     def _convert_fields_for_write(
         self, base_token: str, table_id: str, fields: Mapping[str, Any]
     ) -> Dict[str, Any]:
-        """按表 Schema 自动转换 OpenAPI v1 字段类型（如 datetime 字符串 -> Unix 毫秒整型）。"""
+        """按表 Schema 自动转换 OpenAPI v1 字段类型（datetime -> 毫秒整型；关联列 -> [\"recXXX\"]）。"""
         type_map = self._get_field_type_map(base_token, table_id)
         converted: Dict[str, Any] = {}
         for k, v in fields.items():
-            if type_map.get(k) == FEISHU_DATETIME_FIELD_TYPE and v is not None:
+            ftype = type_map.get(k)
+            if v is not None and ftype == FEISHU_DATETIME_FIELD_TYPE:
                 converted[k] = _parse_datetime_to_ms(v)
+            elif v is not None and (
+                ftype in FEISHU_LINK_FIELD_TYPES or (k not in type_map and k in DEFAULT_LINK_FIELD_KEYS)
+            ):
+                converted[k] = normalize_link_field_value(v, mode="openapi")
             else:
                 converted[k] = v
         return converted

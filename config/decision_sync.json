@@ -51,6 +51,103 @@
   "script_fill_if_empty_fields": [
     "canary_audit_status"
   ],
+  "table_write_policies": {
+    "articles": {
+      "allow_update": true,
+      "create_only_draft_fields": [],
+      "script_fill_if_empty_fields": [
+        "title",
+        "author",
+        "published_at",
+        "external_url",
+        "feishu_url",
+        "topic"
+      ],
+      "script_exclusive_fields": [
+        "article_id",
+        "source_tier_label",
+        "related_etf_sectors",
+        "ai_gate_status",
+        "ai_gate_score",
+        "ai_thesis_conflict_summary"
+      ],
+      "human_immutable_fields": [
+        "r0_triage_action",
+        "triage_done",
+        "eval_progress",
+        "eval_date",
+        "my_initial_view",
+        "my_conclusion",
+        "ai_reference"
+      ]
+    },
+    "decisions": {
+      "allow_update": true,
+      "lock_guard": {
+        "field": "discipline_status",
+        "locked_value": "闭环锁定"
+      },
+      "create_only_draft_fields": [
+        "title",
+        "source_article",
+        "entry_date",
+        "due_date",
+        "kill_condition_text",
+        "risk_tier",
+        "paper_benchmark_key",
+        "eval_spec_json",
+        "kill_spec_json",
+        "ai_redteam_summary"
+      ],
+      "script_fill_if_empty_fields": [
+        "canary_audit_status"
+      ],
+      "script_exclusive_fields": [
+        "auto_spec_status",
+        "auto_entry_snapshot",
+        "auto_latest_snapshot",
+        "auto_kill_status",
+        "auto_settlement_status",
+        "auto_actual_outcome",
+        "auto_return_pct",
+        "auto_excess_vs_benchmark",
+        "auto_alpha_vs_paper",
+        "auto_brier_score",
+        "auto_settled_at"
+      ],
+      "human_immutable_fields": [
+        "human_3line_thesis",
+        "prob_bucket",
+        "spot_check_dissent",
+        "spot_check_note",
+        "discipline_status",
+        "human_reasoning_grade",
+        "legacy_outcome",
+        "rule_patches"
+      ]
+    },
+    "rules": {
+      "allow_update": false,
+      "create_only_draft_fields": [
+        "rule_id_name",
+        "root_cause",
+        "linked_cases",
+        "feedback_target",
+        "patch_text",
+        "lifecycle_status"
+      ],
+      "script_fill_if_empty_fields": [],
+      "script_exclusive_fields": [],
+      "human_immutable_fields": [
+        "effective_version"
+      ],
+      "allowed_field_values": {
+        "lifecycle_status": [
+          "草案待审"
+        ]
+      }
+    }
+  },
   "field_values": {
     "auto_actual_outcome": {
       "HIT": "HIT(1)",
@@ -75,9 +172,25 @@
   },
   "field_map": {
     "articles": {
+      "title": { "name": "文章标题", "field_id": "fld0ikps2T" },
+      "author": { "name": "作者", "field_id": "flduHPb9iW" },
+      "published_at": { "name": "发布日期", "field_id": "fldgyTNYuD" },
+      "external_url": { "name": "外部原文", "field_id": "fld0jOdiIy" },
+      "feishu_url": { "name": "飞书原文", "field_id": "fldguZAdbW" },
+      "topic": { "name": "主题", "field_id": "fldCKlP4vi" },
+      "eval_progress": { "name": "评估进度", "field_id": "fldYGPqFbo" },
+      "eval_date": { "name": "评估日期", "field_id": "fldunYlBaM" },
+      "my_initial_view": { "name": "我的初判", "field_id": "fldVJpKSP6" },
+      "my_conclusion": { "name": "我的结论", "field_id": "fldRFHoO8Y" },
+      "ai_reference": { "name": "AI 参考评读", "field_id": "fldYtfe78t" },
       "ai_gate_status": { "name": "AI门禁状态", "field_id": "fldt2UCkf7" },
       "r0_triage_action": { "name": "R0分诊动作", "field_id": "fldcxEUPjI" },
-      "triage_done": { "name": "分诊完成", "field_id": "fldaOGyFh3" }
+      "triage_done": { "name": "分诊完成", "field_id": "fldaOGyFh3" },
+      "article_id": { "name": "article_id", "field_id": "fldJQJrfZ7" },
+      "source_tier_label": { "name": "信源与等级", "field_id": "fld45Ctqq7" },
+      "related_etf_sectors": { "name": "关联ETF/板块", "field_id": "fldESIoNbu" },
+      "ai_gate_score": { "name": "AI门控评分", "field_id": "fldAHRX7jH" },
+      "ai_thesis_conflict_summary": { "name": "AI论点与冲突摘要", "field_id": "fldi5fmGY7" }
     },
     "decisions": {
       "title": { "name": "预测命题", "field_id": "fldwn5TQbB" },

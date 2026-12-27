@@ -26,6 +26,7 @@ import argparse
 import io
 import json
 import os
+import sys
 import time
 import urllib3
 
@@ -34,7 +35,13 @@ import requests
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-OUT_DIR = "/Users/liuyi/WorkBuddy/2026-06-28-16-44-39/outputs"
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from data_access.paths import OUTPUTS_DIR
+
+OUT_DIR = str(OUTPUTS_DIR)
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 HDR = {"User-Agent": UA, "Referer": "https://www.csindex.com.cn/"}

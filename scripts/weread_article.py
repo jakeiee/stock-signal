@@ -21,9 +21,15 @@ from html import unescape
 
 import requests
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT_DIR = "/Users/liuyi/WorkBuddy/2026-06-28-16-44-39/outputs"
-ARTICLES = os.path.join(ROOT, "data", "weread_articles.json")
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from data_access.paths import DATA_DIR, OUTPUTS_DIR, PROJECT_ROOT
+
+ROOT = str(PROJECT_ROOT)
+OUT_DIR = str(OUTPUTS_DIR)
+ARTICLES = str(DATA_DIR / "weread_articles.json")
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 

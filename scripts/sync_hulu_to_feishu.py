@@ -24,18 +24,31 @@ import subprocess
 import sys
 import time
 
-LARK = "/Users/liuyi/.nvm/versions/node/v24.14.0/bin/lark-cli"
-CWD = "/Users/liuyi/WorkBuddy/2026-06-28-16-44-39"
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from data_access.paths import PROJECT_ROOT, discover_lark_cli_bin
+
+LARK = discover_lark_cli_bin()
+CWD = str(PROJECT_ROOT)
 SPACE_ID = "7658587799179857095"
 ROOT_TITLE = "葫芦军师"
 CATEGORIES = ["基金与量化", "估值与策略", "其他"]
 
 
 def run(args, timeout=180, as_user=True):
+    lark_bin = LARK or discover_lark_cli_bin()
+    if not lark_bin:
+        return {"ok": False, "error": {"message": "未找到 lark-cli，请安装或设置 LARK_CLI_BIN"}}
     # auth status 不接受 --as，故可关闭
-    cmd = [LARK] + args + (["--as", "user"] if as_user else [])
+    cmd = [lark_bin] + args + (["--as", "user"] if as_user else [])
+    env = os.environ.copy()
+    bin_dir = os.path.dirname(lark_bin)
+    if bin_dir:
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
     try:
-        r = subprocess.run(cmd, cwd=CWD, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, cwd=CWD, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": {"message": "timeout"}}
     out = r.stdout.strip()

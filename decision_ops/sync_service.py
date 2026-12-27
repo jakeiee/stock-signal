@@ -1,11 +1,12 @@
 """飞书多维表格 ↔ 本地 stock-signal 双向同步编排器。
 
 核心安全防线：
-  1. 两级写权限防火墙（Write-Ownership Firewall）：
+  1. 三表三级写权限防火墙（Write-Ownership Firewall）：
+     - create_only_draft_fields：仅建新行（is_create=True）时允许初始化；
+     - script_fill_if_empty_fields：仅当飞书原值为空时允许补填（如 Canary 抽检状态、表 1 空白元数据）；
      - script_exclusive_fields：脚本独占覆写列；
-     - script_fill_if_empty_fields：仅当飞书原值为空时允许写一次（专管 Canary 抽检状态，绝不覆写人类结论）；
-     - 其余全部人类列与 AI Spec 列在代码层物理不可写。
-  2. 人工锁定保护：纪律状态为「闭环锁定」的记录默认跳过（除非显式 --force-record）。
+     - human_immutable_fields：无论建行还是更新均物理禁止写入（含表 1 人工分诊/初判/结论列、表 2 6 个人类核心列及闭环锁定、表 3 仅允许建行且 lifecycle_status 强制限定为「草案待审」）。
+  2. 人工锁定保护：纪律状态为「闭环锁定」的记录默认跳过且由防火墙拦截（除非显式 --force-record / allow_locked=True）。
   3. 字段级 diff 幂等：与飞书现值完全一致时 0 次写入。
   4. 本地审计账本（var/decision_sync.db）+ 状态跃迁告警去重（仅跃迁推卡片，不刷屏）。
   5. --dry-run 严格零写飞书、零发告警、零改状态机。
@@ -138,8 +139,13 @@ def _extract_iso_datetime_minute(value: Any) -> Optional[str]:
 
 
 def _values_equal(existing: Any, proposed: Any) -> bool:
-    if isinstance(proposed, float) and isinstance(existing, (int, float)):
-        return abs(float(existing) - proposed) < 1e-6
+    if (
+        isinstance(proposed, (int, float))
+        and not isinstance(proposed, bool)
+        and isinstance(existing, (int, float))
+        and not isinstance(existing, bool)
+    ):
+        return abs(float(existing) - float(proposed)) < 1e-6
     if isinstance(proposed, str):
         proposed_clean = proposed.strip()
         # 兼容飞书 datetime 写 "YYYY-MM-DD HH:MM:SS"、读回 "YYYY-MM-DDTHH:MM:SS.000+08:00" 或时间戳
@@ -153,7 +159,29 @@ def _values_equal(existing: Any, proposed: Any) -> bool:
 
 
 class WriteFirewallViolation(PermissionError):
-    """企图写入非白名单人类/AI 字段时抛出。"""
+    """企图写入非白名单人类/AI 字段、受锁记录或非法枚举值时抛出。"""
+
+
+def _resolve_table_write_policy(config: Mapping[str, Any], table_key: str) -> Optional[Mapping[str, Any]]:
+    policies = config.get("table_write_policies")
+    if isinstance(policies, Mapping) and table_key in policies:
+        policy = policies[table_key]
+        if isinstance(policy, Mapping):
+            return policy
+    # 向后兼容仅含顶层两级配置的旧版 config（仅限 decisions 表）
+    if table_key == "decisions":
+        return {
+            "allow_update": True,
+            "lock_guard": {
+                "field": "discipline_status",
+                "locked_value": str(config.get("lock_discipline_value", "闭环锁定")),
+            },
+            "create_only_draft_fields": [],
+            "script_fill_if_empty_fields": list(config.get("script_fill_if_empty_fields", [])),
+            "script_exclusive_fields": list(config.get("script_exclusive_fields", [])),
+            "human_immutable_fields": [],
+        }
+    return None
 
 
 def filter_writable_patch(
@@ -161,41 +189,130 @@ def filter_writable_patch(
     existing_fields: Mapping[str, Any],
     config: Mapping[str, Any],
     *,
+    table_key: str = "decisions",
+    is_create: bool = False,
     strict: bool = True,
+    allow_locked: bool = False,
 ) -> Tuple[Dict[str, Any], List[str]]:
-    """两级写权限防火墙 + 字段级 diff 过滤。
+    """三表三级写权限防火墙 + 字段级 diff 过滤。
+
+    支持按 table_key（articles / decisions / rules）和 is_create 执行强制写白名单拦截：
+      - human_immutable_fields：无论建行还是更新均物理禁止写入；
+      - create_only_draft_fields：仅 is_create=True 时允许初始化；
+      - script_fill_if_empty_fields：建行或现有格为空时允许补填；
+      - script_exclusive_fields：脚本可随时更新；
+      - allow_update=False（如表 3 rules）：禁止更新已有行；
+      - lock_guard（如表 2 闭环锁定）：受锁行禁止更新（除非 allow_locked=True）；
+      - allowed_field_values（如表 3 lifecycle_status 强制仅「草案待审」）：枚举白名单拦截。
 
     返回 (feishu_patch_by_chinese_name, skipped_reasons)。
     """
-    field_map = config["field_map"]["decisions"]
-    exclusive_keys = set(config.get("script_exclusive_fields", []))
-    fill_if_empty_keys = set(config.get("script_fill_if_empty_fields", []))
+    field_maps = config.get("field_map", {})
+    field_map = field_maps.get(table_key) if isinstance(field_maps, Mapping) else None
+    policy = _resolve_table_write_policy(config, table_key)
+    if not isinstance(field_map, Mapping) or policy is None:
+        msg = f"写防火墙拦截未知或未配置策略的数据表: {table_key}"
+        if strict:
+            raise WriteFirewallViolation(msg)
+        return {}, [msg]
+
+    non_null_items = [(k, v) for k, v in proposed_logical_patch.items() if v is not None]
+    if not non_null_items:
+        return {}, []
+
+    # 1. 表级禁止更新校验（如表 3 rules 仅允许建草稿行）
+    if not is_create and policy.get("allow_update", True) is False:
+        msg = f"写防火墙拦截表 {table_key} 的更新操作（仅允许建行 is_create=True）"
+        if strict:
+            raise WriteFirewallViolation(msg)
+        return {}, [msg]
+
+    # 2. 记录级锁定保护（如表 2 闭环锁定）
+    lock_guard = policy.get("lock_guard")
+    if not is_create and not allow_locked and isinstance(lock_guard, Mapping):
+        lock_field_key = str(lock_guard.get("field") or "")
+        locked_val = str(lock_guard.get("locked_value") or config.get("lock_discipline_value", "闭环锁定"))
+        lock_col_meta = field_map.get(lock_field_key)
+        if isinstance(lock_col_meta, Mapping) and lock_col_meta.get("name"):
+            lock_col_name = str(lock_col_meta["name"])
+            if _extract_cell_text(existing_fields.get(lock_col_name)) == locked_val:
+                msg = f"写防火墙拦截已锁定记录（{table_key}.{lock_col_name}={locked_val}）"
+                if strict:
+                    raise WriteFirewallViolation(msg)
+                return {}, [msg]
+
+    human_immutable_keys = set(policy.get("human_immutable_fields", []))
+    create_only_keys = set(policy.get("create_only_draft_fields", []))
+    fill_if_empty_keys = set(policy.get("script_fill_if_empty_fields", []))
+    exclusive_keys = set(policy.get("script_exclusive_fields", []))
+    allowed_values_map = policy.get("allowed_field_values", {}) or {}
+    forbidden_values_map = policy.get("forbidden_field_values", {}) or {}
 
     patch: Dict[str, Any] = {}
     notes: List[str] = []
 
-    for logical_key, new_value in proposed_logical_patch.items():
-        if new_value is None:
-            continue
-        if logical_key not in exclusive_keys and logical_key not in fill_if_empty_keys:
-            msg = f"写防火墙拦截非白名单字段: {logical_key}"
+    for logical_key, new_value in non_null_items:
+        # 3. 人类不可写列硬拦截（最高优先级，建行与更新均禁止）
+        if logical_key in human_immutable_keys:
+            msg = f"写防火墙拦截人类不可写列: {table_key}.{logical_key}"
             if strict:
                 raise WriteFirewallViolation(msg)
             notes.append(msg)
             continue
 
+        # 4. 三级白名单校验
+        is_allowed = (
+            logical_key in exclusive_keys
+            or logical_key in fill_if_empty_keys
+            or (is_create and logical_key in create_only_keys)
+        )
+        if not is_allowed:
+            if logical_key in create_only_keys and not is_create:
+                msg = f"写防火墙拦截仅建行可写列: {table_key}.{logical_key}（需 is_create=True）"
+            else:
+                msg = f"写防火墙拦截非白名单字段: {table_key}.{logical_key}"
+            if strict:
+                raise WriteFirewallViolation(msg)
+            notes.append(msg)
+            continue
+
+        # 5. 字段值白名单/黑名单拦截（如表 3 lifecycle_status 强制限定「草案待审」）
+        if logical_key in allowed_values_map:
+            allowed_vals = [str(v) for v in allowed_values_map[logical_key]]
+            actual_text = _extract_cell_text(new_value)
+            if actual_text not in allowed_vals:
+                msg = (
+                    f"写防火墙拦截非法字段值: {table_key}.{logical_key}={new_value!r} "
+                    f"（仅允许 {allowed_vals}）"
+                )
+                if strict:
+                    raise WriteFirewallViolation(msg)
+                notes.append(msg)
+                continue
+
+        if logical_key in forbidden_values_map:
+            forbidden_vals = {str(v) for v in forbidden_values_map[logical_key]}
+            actual_text = _extract_cell_text(new_value)
+            if actual_text in forbidden_vals:
+                msg = f"写防火墙拦截禁止字段值: {table_key}.{logical_key}={new_value!r}"
+                if strict:
+                    raise WriteFirewallViolation(msg)
+                notes.append(msg)
+                continue
+
         col_meta = field_map.get(logical_key)
         if not col_meta:
-            notes.append(f"跳过未映射字段: {logical_key}")
+            notes.append(f"跳过未映射字段: {table_key}.{logical_key}")
             continue
         col_name = col_meta["name"]
-        existing_val = existing_fields.get(col_name)
+        existing_val = None if is_create else existing_fields.get(col_name)
 
-        if logical_key in fill_if_empty_keys and not _is_empty_cell(existing_val):
-            notes.append(f"保护非空协管列 {col_name}（现有值={_extract_cell_text(existing_val)!r}）")
-            continue
+        if not is_create and logical_key in fill_if_empty_keys and logical_key not in exclusive_keys:
+            if not _is_empty_cell(existing_val):
+                notes.append(f"保护非空协管列 {col_name}（现有值={_extract_cell_text(existing_val)!r}）")
+                continue
 
-        if _values_equal(existing_val, new_value):
+        if not is_create and _values_equal(existing_val, new_value):
             continue
 
         patch[col_name] = new_value
@@ -412,8 +529,94 @@ class DecisionSyncService:
         return str(self.config["base_token"])
 
     @property
+    def articles_table_id(self) -> str:
+        return str(self.config["tables"]["articles"]["table_id"])
+
+    @property
     def decisions_table_id(self) -> str:
         return str(self.config["tables"]["decisions"]["table_id"])
+
+    @property
+    def rules_table_id(self) -> str:
+        return str(self.config["tables"]["rules"]["table_id"])
+
+    def _table_id(self, table_key: str) -> str:
+        return str(self.config["tables"][table_key]["table_id"])
+
+    def safe_upsert_table_record(
+        self,
+        table_key: str,
+        proposed_logical_fields: Mapping[str, Any],
+        *,
+        record_id: Optional[str] = None,
+        existing_fields: Optional[Mapping[str, Any]] = None,
+        dry_run: bool = False,
+        strict: bool = True,
+        allow_locked: bool = False,
+    ) -> Dict[str, Any]:
+        """经由写防火墙安全新建或更新任意表（articles / decisions / rules）记录。"""
+        is_create = record_id is None
+        tid = self._table_id(table_key)
+        current_fields: Mapping[str, Any] = existing_fields if existing_fields is not None else {}
+        if not is_create and existing_fields is None:
+            for rec in self.bitable.list_records(self.base_token, tid):
+                if rec.get("record_id") == record_id:
+                    current_fields = rec.get("fields") or {}
+                    break
+
+        patch, notes = filter_writable_patch(
+            proposed_logical_fields,
+            current_fields,
+            self.config,
+            table_key=table_key,
+            is_create=is_create,
+            strict=strict,
+            allow_locked=allow_locked,
+        )
+        response: Optional[Dict[str, Any]] = None
+        written = False
+        resolved_record_id = record_id
+        if patch and not dry_run:
+            response = self.bitable.upsert_record(self.base_token, tid, patch, record_id=record_id)
+            written = True
+            if resolved_record_id is None and isinstance(response, Mapping):
+                data_obj = response.get("data") if isinstance(response.get("data"), Mapping) else response
+                rec_obj = data_obj.get("record") if isinstance(data_obj.get("record"), Mapping) else data_obj
+                cand = rec_obj.get("record_id") or rec_obj.get("id")
+                if cand:
+                    resolved_record_id = str(cand)
+
+        return {
+            "ok": True,
+            "table_key": table_key,
+            "table_id": tid,
+            "is_create": is_create,
+            "record_id": resolved_record_id,
+            "written": written,
+            "dry_run": dry_run,
+            "patch": patch,
+            "notes": notes,
+            "response": response,
+        }
+
+    def upsert_article_record(
+        self,
+        proposed_logical_fields: Mapping[str, Any],
+        *,
+        record_id: Optional[str] = None,
+        existing_fields: Optional[Mapping[str, Any]] = None,
+        dry_run: bool = False,
+        strict: bool = True,
+    ) -> Dict[str, Any]:
+        """表 1（articles）便捷安全写入接口：全程受写防火墙保护，绝不触碰人类分诊与结论列。"""
+        return self.safe_upsert_table_record(
+            "articles",
+            proposed_logical_fields,
+            record_id=record_id,
+            existing_fields=existing_fields,
+            dry_run=dry_run,
+            strict=strict,
+        )
 
     def _col(self, logical_key: str) -> str:
         return str(self.config["field_map"]["decisions"][logical_key]["name"])
@@ -635,7 +838,15 @@ class DecisionSyncService:
             if kill_status_internal == "EXPIRED":
                 proposed["auto_kill_status"] = self._map_kill_option("EXPIRED")
 
-            patch, fw_notes = filter_writable_patch(proposed, f, self.config, strict=True)
+            patch, fw_notes = filter_writable_patch(
+                proposed,
+                f,
+                self.config,
+                table_key="decisions",
+                is_create=False,
+                strict=True,
+                allow_locked=(force_record == rid),
+            )
             if patch:
                 diffs.append({"record_id": rid, "title": title, "patch": patch, "notes": fw_notes})
                 if not dry_run:
@@ -838,7 +1049,15 @@ class DecisionSyncService:
                     "data_source": outcome.data_source,
                 }
 
-            patch, fw_notes = filter_writable_patch(proposed, f, self.config, strict=True)
+            patch, fw_notes = filter_writable_patch(
+                proposed,
+                f,
+                self.config,
+                table_key="decisions",
+                is_create=False,
+                strict=True,
+                allow_locked=(force_record == rid),
+            )
             if patch:
                 diffs.append({"record_id": rid, "title": title, "patch": patch, "notes": fw_notes})
                 if not dry_run:

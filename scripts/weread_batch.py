@@ -21,7 +21,7 @@
   python3 scripts/weread_batch.py --file outputs/hulu_links.txt --force
 
 产物：
-  原文 md   /Users/liuyi/WorkBuddy/2026-06-28-16-44-39/outputs/<号>_<标题>_原文.md
+  原文 md   outputs/<号>_<标题>_原文.md
   截图      outputs/assets/<号>_<标题>/img_NN.png
   飞书版 md outputs/feishu_batch_<序号>.md（仅 --feishu 时生成）
   汇总      outputs/weread_batch_report.json
@@ -35,10 +35,16 @@ import subprocess
 import sys
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from data_access.paths import OUTPUTS_DIR, PROJECT_ROOT
+
+ROOT = str(PROJECT_ROOT)
 SCRIPTS = os.path.join(ROOT, "scripts")
-CWD = "/Users/liuyi/WorkBuddy/2026-06-28-16-44-39"
-OUT_DIR = os.path.join(CWD, "outputs")
+CWD = ROOT
+OUT_DIR = str(OUTPUTS_DIR)
 CATEGORIES = ("基金与量化", "估值与策略", "其他")
 
 

@@ -44,8 +44,10 @@ from decision_ops.feishu_bitable import (
     LarkCliAdapter,
     OpenApiAdapter,
     create_bitable_adapter,
+    extract_link_record_ids,
+    normalize_link_field_value,
 )
-from decision_ops.spec_schema import validate_spec_json
+from decision_ops.spec_schema import SUPPORTED_VERSIONS, validate_spec_json
 from decision_ops.sync_service import (
     DEFAULT_CONFIG_PATH,
     DecisionSyncService,
@@ -419,6 +421,215 @@ class FirewallIdempotencyAndSyncServiceTest(unittest.TestCase):
         )
         self.assertEqual({"Canary抽检状态": "本月待盲抽"}, patch2)
 
+    def test_three_table_write_firewall_articles_decisions_rules(self):
+        # ── 表 1 (articles)：AI 独占列可更新、空白元数据可补填、7 个人类列硬拦截 ──
+        art_create_patch, _ = filter_writable_patch(
+            {
+                "article_id": "art_20261227_001",
+                "title": "债市久期策略复盘",
+                "author": "葫芦军师",
+                "published_at": "2026-12-27",
+                "external_url": "https://example.com/a1",
+                "topic": "债券",
+                "source_tier_label": "Tier A · 葫芦军师",
+                "related_etf_sectors": "511010,511020",
+                "ai_gate_status": "PASS",
+                "ai_gate_score": 86.5,
+                "ai_thesis_conflict_summary": "主论点：中短债占优；冲突：久期暴露需控风险",
+            },
+            {},
+            self.config,
+            table_key="articles",
+            is_create=True,
+            strict=True,
+        )
+        self.assertEqual("art_20261227_001", art_create_patch["article_id"])
+        self.assertEqual("债市久期策略复盘", art_create_patch["文章标题"])
+        self.assertEqual(86.5, art_create_patch["AI门控评分"])
+        self.assertEqual("Tier A · 葫芦军师", art_create_patch["信源与等级"])
+
+        # 更新已有收件箱行：已有标题/链接不被覆写，空白作者可补填，AI 独占列允许更新
+        art_existing = {
+            "文章标题": "人类手写标题",
+            "外部原文": "https://example.com/inbox",
+            "AI门控评分": 70.0,
+        }
+        art_update_patch, art_notes = filter_writable_patch(
+            {
+                "title": "AI改写标题",
+                "author": "Vanguard",
+                "ai_gate_score": 88.0,
+                "ai_gate_status": "PASS",
+            },
+            art_existing,
+            self.config,
+            table_key="articles",
+            is_create=False,
+            strict=True,
+        )
+        self.assertNotIn("文章标题", art_update_patch)
+        self.assertEqual("Vanguard", art_update_patch["作者"])
+        self.assertEqual(88.0, art_update_patch["AI门控评分"])
+        self.assertEqual("PASS", art_update_patch["AI门禁状态"])
+        self.assertTrue(any("保护非空协管列 文章标题" in n for n in art_notes))
+
+        # 表 1 全部 7 个人类不可写列无论建行还是更新均必须物理拦截
+        for immutable_key in (
+            "r0_triage_action",
+            "triage_done",
+            "eval_progress",
+            "eval_date",
+            "my_initial_view",
+            "my_conclusion",
+            "ai_reference",
+        ):
+            for flag_create in (True, False):
+                with self.assertRaises(WriteFirewallViolation, msg=f"articles.{immutable_key} is_create={flag_create}"):
+                    filter_writable_patch(
+                        {immutable_key: "非法写入"},
+                        {},
+                        self.config,
+                        table_key="articles",
+                        is_create=flag_create,
+                        strict=True,
+                    )
+
+        # DecisionSyncService.upsert_article_record 便捷写入接口与 dry_run
+        bitable = FakeBitableAdapter(self.fields_by_table, {self.config["tables"]["articles"]["table_id"]: []})
+        svc = DecisionSyncService(
+            config=self.config,
+            bitable=bitable,
+            series_provider=self.provider,
+            audit_ledger=self.ledger,
+        )
+        dry_res = svc.upsert_article_record(
+            {"article_id": "art_01", "title": "测试文章", "ai_gate_score": 82.0},
+            dry_run=True,
+        )
+        self.assertFalse(dry_res["written"])
+        self.assertEqual(0, len(bitable.writes))
+        real_res = svc.upsert_article_record(
+            {"article_id": "art_01", "title": "测试文章", "ai_gate_score": 82.0},
+            dry_run=False,
+        )
+        self.assertTrue(real_res["written"])
+        self.assertEqual(1, len(bitable.writes))
+        self.assertEqual("art_01", bitable.writes[0]["fields"]["article_id"])
+
+        # ── 表 2 (decisions)：建草稿行允许 Spec/来源文章，但 6 个人类核心列与闭环锁定硬拦截 ──
+        dec_create_patch, _ = filter_writable_patch(
+            {
+                "title": "红利低波相对沪深300超额",
+                "source_article": ["recArt001"],
+                "entry_date": "2026-12-27",
+                "due_date": "2027-06-27",
+                "risk_tier": "R1纯预测",
+                "eval_spec_json": "{\"version\":\"1.0\"}",
+                "kill_spec_json": "{\"version\":\"1.0\"}",
+                "ai_redteam_summary": "反例1 + 抽检靶点1",
+                "auto_spec_status": "VALID",
+            },
+            {},
+            self.config,
+            table_key="decisions",
+            is_create=True,
+            strict=True,
+        )
+        self.assertEqual(["recArt001"], dec_create_patch["来源文章"])
+        self.assertEqual("VALID", dec_create_patch["Spec校验状态"])
+
+        # 即使 is_create=True，表 2 的 6 个人类核心列也绝不允许写入
+        for human_key in (
+            "human_3line_thesis",
+            "prob_bucket",
+            "spot_check_dissent",
+            "spot_check_note",
+            "discipline_status",
+            "human_reasoning_grade",
+        ):
+            with self.assertRaises(WriteFirewallViolation, msg=f"decisions.{human_key} is_create=True"):
+                filter_writable_patch(
+                    {human_key: "禁止代写"},
+                    {},
+                    self.config,
+                    table_key="decisions",
+                    is_create=True,
+                    strict=True,
+                )
+
+        # 闭环锁定记录在防火墙层直接硬拦截（除非 allow_locked=True）
+        locked_existing = {"纪律执行状态": "闭环锁定", "失效监控状态": "WATCHING"}
+        with self.assertRaises(WriteFirewallViolation):
+            filter_writable_patch(
+                {"auto_kill_status": "TRIGGERED"},
+                locked_existing,
+                self.config,
+                table_key="decisions",
+                is_create=False,
+                strict=True,
+            )
+        forced_patch, _ = filter_writable_patch(
+            {"auto_kill_status": "TRIGGERED"},
+            locked_existing,
+            self.config,
+            table_key="decisions",
+            is_create=False,
+            strict=True,
+            allow_locked=True,
+        )
+        self.assertEqual({"失效监控状态": "TRIGGERED"}, forced_patch)
+
+        # ── 表 3 (rules)：仅允许建行且 lifecycle_status 强制限定「草案待审」 ──
+        rule_patch, _ = filter_writable_patch(
+            {
+                "rule_id_name": "R-010 债基久期口径校验",
+                "root_cause": "AI口径或事实错",
+                "linked_cases": ["recDec001"],
+                "feedback_target": ["Prompt2-事实"],
+                "patch_text": "引用债基久期必须核对最新季报组合久期",
+                "lifecycle_status": "草案待审",
+            },
+            {},
+            self.config,
+            table_key="rules",
+            is_create=True,
+            strict=True,
+        )
+        self.assertEqual("草案待审", rule_patch["审批与生命周期"])
+        self.assertEqual(["recDec001"], rule_patch["关联复盘案例"])
+
+        # 表 3 严禁写「已注入生效」或「升维为代码校验」或「已淘汰归档」
+        for forbidden_status in ("已注入生效", "升维为代码校验", "已淘汰归档", ""):
+            with self.assertRaises(WriteFirewallViolation, msg=f"rules.lifecycle_status={forbidden_status!r}"):
+                filter_writable_patch(
+                    {"rule_id_name": "R-011", "lifecycle_status": forbidden_status},
+                    {},
+                    self.config,
+                    table_key="rules",
+                    is_create=True,
+                    strict=True,
+                )
+
+        # 表 3 严禁写生效版本，且严禁任何 is_create=False 更新操作
+        with self.assertRaises(WriteFirewallViolation):
+            filter_writable_patch(
+                {"effective_version": "Prompt v2.0"},
+                {},
+                self.config,
+                table_key="rules",
+                is_create=True,
+                strict=True,
+            )
+        with self.assertRaises(WriteFirewallViolation):
+            filter_writable_patch(
+                {"lifecycle_status": "草案待审"},
+                {"审批与生命周期": "草案待审"},
+                self.config,
+                table_key="rules",
+                is_create=False,
+                strict=True,
+            )
+
     def test_daily_monitor_idempotent_dedup_dry_run_and_lock(self):
         kill_spec = json.dumps(
             {"version": "1.0", "logic": "ANY", "rules": [{"metric": "drawdown", "symbol": "etf:510880", "mode": "from_entry", "op": "<=", "threshold": -0.15}]}
@@ -706,6 +917,118 @@ class LarkCliAdapterComplianceTest(unittest.TestCase):
         self.assertEqual(1, kpi["R2"]["settled_count"])
         self.assertEqual(1, kpi["R2"]["quadrants"]["Q1"])
 
+    def test_dual_mode_bidirectional_link_field_conversion(self):
+        # 1. 纯辅助函数兼容多种输入格式并去重保序
+        self.assertEqual(["recA"], extract_link_record_ids("recA"))
+        self.assertEqual(["recA", "recB"], extract_link_record_ids(["recA", {"id": "recB"}, "recA"]))
+        self.assertEqual(["recX"], extract_link_record_ids({"link_record_ids": ["recX"]}))
+        self.assertEqual([{"id": "recA"}, {"id": "recB"}], normalize_link_field_value(["recA", "recB"], mode="lark-cli"))
+        self.assertEqual(["recA", "recB"], normalize_link_field_value([{"id": "recA"}, {"id": "recB"}], mode="openapi"))
+
+        # 2. LarkCliAdapter 自动将双向关联列转为 [{"id": "recXXX"}]（含已知列与 Schema 动态发现列）
+        captured_cmds: List[List[str]] = []
+
+        def fake_run(cmd, cwd=None, capture_output=True, text=True, timeout=120, env=None):
+            captured_cmds.append(list(cmd))
+            if "+field-list" in cmd:
+                out = json.dumps(
+                    {
+                        "ok": True,
+                        "data": {
+                            "fields": [
+                                {"id": "fldCustomLink", "name": "自定义关联", "type": "link", "bidirectional": True},
+                            ],
+                            "has_more": False,
+                        },
+                    }
+                )
+            else:
+                out = json.dumps({"ok": True, "data": {"record": {"id": "recNew"}}})
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+        with tempfile.TemporaryDirectory() as fake_bin_dir:
+            fake_cli = Path(fake_bin_dir) / "lark-cli"
+            fake_cli.write_text("#!/bin/sh\n", encoding="utf-8")
+            cli_adapter = LarkCliAdapter(lark_cli_bin=str(fake_cli), runner=fake_run)
+            cli_adapter.list_fields("app_x", "tbl_custom")
+            cli_adapter.upsert_record(
+                "app_x",
+                "tbl_custom",
+                {
+                    "来源文章": ["recArt1", "recArt2"],
+                    "关联复盘案例": "recDec1",
+                    "fldWCqT5yR": [{"id": "recArt3"}],
+                    "fldA6eH4qO": ["recDec2"],
+                    "自定义关联": ["recDyn1"],
+                    "预测命题": "保留普通文本",
+                },
+            )
+
+        upsert_cmd = captured_cmds[-1]
+        payload = json.loads(upsert_cmd[upsert_cmd.index("--json") + 1])
+        self.assertEqual([{"id": "recArt1"}, {"id": "recArt2"}], payload["来源文章"])
+        self.assertEqual([{"id": "recDec1"}], payload["关联复盘案例"])
+        self.assertEqual([{"id": "recArt3"}], payload["fldWCqT5yR"])
+        self.assertEqual([{"id": "recDec2"}], payload["fldA6eH4qO"])
+        self.assertEqual([{"id": "recDyn1"}], payload["自定义关联"])
+        self.assertEqual("保留普通文本", payload["预测命题"])
+
+        # 3. OpenApiAdapter 自动将双向关联列转为 ["recXXX"]（含 type=21 DuplexLink / type=18 SingleLink / 默认列）
+        openapi_bodies: List[Dict[str, Any]] = []
+
+        def fake_openapi_req(method, url, headers=None, params=None, json=None, timeout=30):
+            class _Resp:
+                def __init__(self, code: int, body: Dict[str, Any]):
+                    self.status_code = code
+                    self._body = body
+                    self.text = str(body)
+
+                def json(self):
+                    return self._body
+
+            if url.endswith("/tenant_access_token/internal"):
+                return _Resp(200, {"code": 0, "tenant_access_token": "t-link"})
+            if "/fields" in url:
+                return _Resp(
+                    200,
+                    {
+                        "code": 0,
+                        "data": {
+                            "items": [
+                                {"field_id": "fldWCqT5yR", "field_name": "来源文章", "type": 21, "ui_type": "DuplexLink"},
+                                {"field_id": "fldA6eH4qO", "field_name": "关联复盘案例", "type": 21, "ui_type": "DuplexLink"},
+                                {"field_id": "fldSingle", "field_name": "单向关联列", "type": 18, "ui_type": "SingleLink"},
+                                {"field_id": "fldTitle", "field_name": "预测命题", "type": 1, "ui_type": "Text"},
+                            ],
+                            "has_more": False,
+                        },
+                    },
+                )
+            if "/records" in url and method == "POST":
+                openapi_bodies.append(dict(json or {}))
+                return _Resp(200, {"code": 0, "data": {"record": {"record_id": "recCreated"}}})
+            raise AssertionError(f"Unexpected OpenAPI request: {method} {url}")
+
+        api_adapter = OpenApiAdapter(app_id="cli_demo", app_secret="sec_demo")
+        with patch("decision_ops.feishu_bitable.requests.request", side_effect=fake_openapi_req):
+            api_adapter.upsert_record(
+                "app_x",
+                "tbl_dec",
+                {
+                    "来源文章": [{"id": "recArt1"}, {"id": "recArt2"}],
+                    "fldA6eH4qO": [{"id": "recDec9"}],
+                    "单向关联列": "recSingle1",
+                    "预测命题": "普通字符串",
+                },
+            )
+
+        self.assertEqual(1, len(openapi_bodies))
+        sent = openapi_bodies[0]["fields"]
+        self.assertEqual(["recArt1", "recArt2"], sent["来源文章"])
+        self.assertEqual(["recDec9"], sent["fldA6eH4qO"])
+        self.assertEqual(["recSingle1"], sent["单向关联列"])
+        self.assertEqual("普通字符串", sent["预测命题"])
+
 
 class OpenApiAdapterAndWorkflowTest(unittest.TestCase):
     def test_openapi_auth_pagination_datetime_ms_and_roundtrip_idempotency(self):
@@ -902,6 +1225,425 @@ class OpenApiAdapterAndWorkflowTest(unittest.TestCase):
             )
         except ImportError:
             pass
+
+
+class SpecV11OperatorsTest(unittest.TestCase):
+    """Spec v1.1 升级、qdii_premium 与 ma_ratio 算子的全离线单元测试。"""
+
+    def test_spec_v11_schema_validation_and_v10_coexistence(self):
+        self.assertEqual(frozenset({"1.0", "1.1"}), SUPPORTED_VERSIONS)
+
+        # 1. v1.0 与 v1.1 共存：v1.0 经典规则零回归，v1.1 可同时混用 v1.0 与 v1.1 算子
+        v10_res = validate_spec_json(
+            {
+                "version": "1.0",
+                "logic": "ALL",
+                "rules": [
+                    {"metric": "price_level", "symbol": "etf:510880", "op": ">=", "threshold": 1.0},
+                ],
+            }
+        )
+        self.assertTrue(v10_res.valid)
+        self.assertEqual("1.0", v10_res.spec.version)
+        self.assertNotIn("window_months", v10_res.spec.rules[0].to_dict())
+        self.assertNotIn("premium_type", v10_res.spec.rules[0].to_dict())
+
+        v11_res = validate_spec_json(
+            {
+                "version": "1.1",
+                "logic": "ANY",
+                "rules": [
+                    {"metric": "qdii_premium", "series": "qdii:513500", "op": ">=", "threshold": 5.0},
+                    {"metric": "ma_ratio", "symbol": "etf:562500", "op": "<", "threshold": 1.0},
+                    {"metric": "drawdown", "symbol": "etf:562500", "mode": "from_entry", "op": "<=", "threshold": -0.15},
+                ],
+            }
+        )
+        self.assertTrue(v11_res.valid)
+        self.assertEqual("1.1", v11_res.spec.version)
+        self.assertEqual(3, len(v11_res.spec.rules))
+        # ma_ratio 未显式指定 window 时默认 window_months=10
+        self.assertEqual(10, v11_res.spec.rules[1].window_months)
+        self.assertIsNone(v11_res.spec.rules[1].window_days)
+
+        # 2. ma_ratio 支持显式 window_days 与 series 别名；qdii_premium 支持 premium_type 与 symbol
+        v11_custom = validate_spec_json(
+            {
+                "version": "1.1",
+                "logic": "ALL",
+                "rules": [
+                    {
+                        "metric": "qdii_premium",
+                        "symbol": "etf:513500",
+                        "op": "<=",
+                        "threshold": 2.0,
+                        "premium_type": "static",
+                        "max_staleness_days": 5,
+                    },
+                    {
+                        "metric": "ma_ratio",
+                        "series": "etf:560860",
+                        "op": ">=",
+                        "threshold": 1.0,
+                        "window_days": 20,
+                        "adjust": "none",
+                    },
+                ],
+            }
+        )
+        self.assertTrue(v11_custom.valid)
+        self.assertEqual("static", v11_custom.spec.rules[0].premium_type)
+        self.assertEqual(20, v11_custom.spec.rules[1].window_days)
+        self.assertIsNone(v11_custom.spec.rules[1].window_months)
+        self.assertEqual("none", v11_custom.spec.rules[1].adjust)
+
+        # 3. 在 version=1.0 中使用 v1.1 算子 -> 明确提示升级 version='1.1'
+        for v11_rule in (
+            {"metric": "qdii_premium", "series": "qdii:513500", "op": ">=", "threshold": 5.0},
+            {"metric": "ma_ratio", "symbol": "etf:562500", "op": "<", "threshold": 1.0},
+        ):
+            err_res = validate_spec_json({"version": "1.0", "logic": "ALL", "rules": [v11_rule]})
+            self.assertEqual("SPEC_ERROR", err_res.status)
+            self.assertTrue(any("1.1" in e for e in err_res.errors), err_res.errors)
+
+        # 4. 非法版本号、缺标识、非法窗口/阈值/premium_type 全部拦截
+        invalid_cases = [
+            {"version": "2.0", "logic": "ALL", "rules": [{"metric": "price_level", "symbol": "etf:510300", "op": ">", "threshold": 3.0}]},
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "qdii_premium", "op": ">=", "threshold": 5.0}]},
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "qdii_premium", "series": "qdii:513500", "op": ">=", "threshold": 5.0, "premium_type": "invalid"}]},
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "op": "<", "threshold": 1.0}]},
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "symbol": "etf:562500", "op": "<", "threshold": 0.0}]},
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "symbol": "etf:562500", "op": "<", "threshold": -0.05}]},
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "symbol": "etf:562500", "op": "<", "threshold": 1.0, "window_months": 1}]},
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "symbol": "etf:562500", "op": "<", "threshold": 1.0, "window_months": 10, "window_days": 200}]},
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "price_level", "symbol": "etf:562500", "op": "<", "threshold": 1.0, "window_months": 10}]},
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "price_level", "symbol": "etf:562500", "op": "<", "threshold": 1.0, "premium_type": "static"}]},
+        ]
+        for payload in invalid_cases:
+            res = validate_spec_json(payload)
+            self.assertEqual("SPEC_ERROR", res.status, f"Expected SPEC_ERROR for {payload}")
+
+    def test_qdii_premium_provider_hit_miss_stale_and_no_lookahead(self):
+        provider = FakeSeriesProvider(
+            {
+                # 故意同时放 etf:513500（价格=2.50）与 qdii:513500（溢价），验证绝不串用 ETF 价格
+                "etf:513500": {
+                    "df": _df([("2026-12-15", 2.50), ("2026-12-26", 2.55)]),
+                    "currency": "CNY",
+                },
+                "qdii:513500": {
+                    "df": _df([("2026-12-15", 3.10), ("2026-12-25", 6.20), ("2026-12-30", 1.10)]),
+                    "currency": "PCT",
+                },
+                "qdii:513100": {
+                    "df": _df([("2026-12-15", 1.50), ("2026-12-25", 1.80), ("2026-12-30", 9.90)]),
+                    "currency": "PCT",
+                },
+            }
+        )
+
+        # 1. 命中 R-002 溢价红线（6.20% >= 5.0% -> TRIGGERED；2026-12-30 的 1.10% 未来数据不可见）
+        spec_hit = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "qdii_premium", "series": "qdii:513500", "op": ">=", "threshold": 5.0}]}
+        ).spec
+        out_hit = evaluate_spec(spec_hit, entry_date="2026-12-15", as_of="2026-12-26", provider=provider, mode="kill")
+        self.assertEqual("TRIGGERED", out_hit.status)
+        self.assertTrue(out_hit.triggered)
+        self.assertAlmostEqual(6.20, out_hit.rule_details[0].actual_value, places=4)
+        self.assertEqual("513500", out_hit.rule_details[0].metadata["code"])
+        self.assertEqual("2026-12-25", out_hit.rule_details[0].metadata["as_of_date"])
+
+        # 2. 即使写 symbol="etf:513500" 也自动归一化到 qdii:513500，绝不误读 2.55 股价
+        spec_etf_alias = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "qdii_premium", "symbol": "etf:513500", "op": ">=", "threshold": 5.0}]}
+        ).spec
+        out_alias = evaluate_spec(spec_etf_alias, entry_date="2026-12-15", as_of="2026-12-26", provider=provider, mode="kill")
+        self.assertEqual("TRIGGERED", out_alias.status)
+        self.assertAlmostEqual(6.20, out_alias.rule_details[0].actual_value, places=4)
+
+        # 3. 未命中（1.80% >= 5.0% 为 False -> WATCHING；2026-12-30 的 9.90% 未来数据不可见）
+        spec_miss = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "qdii_premium", "series": "qdii:513100", "op": ">=", "threshold": 5.0}]}
+        ).spec
+        out_miss = evaluate_spec(spec_miss, entry_date="2026-12-15", as_of="2026-12-26", provider=provider, mode="kill")
+        self.assertEqual("WATCHING", out_miss.status)
+        self.assertFalse(out_miss.triggered)
+        self.assertAlmostEqual(1.80, out_miss.rule_details[0].actual_value, places=4)
+
+        # 4. 陈旧数据 -> fail-closed 返回 DATA_UNAVAILABLE
+        out_stale = evaluate_spec(spec_hit, entry_date="2026-12-15", as_of="2027-01-20", provider=provider, mode="kill")
+        self.assertEqual("DATA_UNAVAILABLE", out_stale.status)
+        self.assertIsNone(out_stale.triggered)
+        self.assertIn("过期", out_stale.reason)
+
+        # 5. 缺数 -> 严格返回 DATA_UNAVAILABLE（绝不填 0，也不泄漏仓库磁盘 CSV）
+        empty_provider = FakeSeriesProvider({})
+        out_missing = evaluate_spec(spec_hit, entry_date="2026-12-15", as_of="2026-12-26", provider=empty_provider, mode="kill")
+        self.assertEqual("DATA_UNAVAILABLE", out_missing.status)
+        self.assertIsNone(out_missing.triggered)
+
+    def test_qdii_premium_local_shadow_csv_cache_json_and_fetcher_injection(self):
+        spec_auto = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "qdii_premium", "series": "qdii:513500", "op": ">=", "threshold": 5.0, "max_staleness_days": 5}]}
+        ).spec
+        spec_static = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "qdii_premium", "series": "qdii:513500", "op": ">=", "threshold": 5.0, "premium_type": "static", "max_staleness_days": 5}]}
+        ).spec
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            real_provider = SettlementSeriesProvider(cache_dir=tmp_dir / "cache", paper_db_path=tmp_dir / "missing.db")
+
+            # 1. 本地影子日志 CSV：iopv=4.60, static=5.40；且放一条 2026-12-28 未来记录验证防前视
+            shadow_csv = tmp_dir / "qdii_iopv_shadow.csv"
+            shadow_csv.write_text(
+                "\n".join(
+                    [
+                        "run_date,code,index,price,nav_ref_date,nav_ref,fut_ret,fx_ret,iopv_est,static_premium,iopv_premium,actual_nav_date,actual_nav,iopv_error_pct,static_error_pct",
+                        "2026-12-22,513500,SPX,2.50,2026-12-21,2.3719,0.005,0.0,2.390,5.40,4.60,,,,",
+                        "2026-12-28,513500,SPX,2.90,2026-12-25,2.4000,0.001,0.0,2.402,20.83,20.73,,,,",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            # auto 优先取 iopv_premium=4.60 (< 5.0 -> WATCHING)
+            out_auto = evaluate_spec(
+                spec_auto,
+                entry_date="2026-12-15",
+                as_of="2026-12-26",
+                provider=real_provider,
+                mode="kill",
+                qdii_shadow_path=shadow_csv,
+                qdii_cache_dirs=(),
+            )
+            self.assertEqual("WATCHING", out_auto.status)
+            self.assertAlmostEqual(4.60, out_auto.rule_details[0].actual_value, places=4)
+            self.assertEqual("iopv", out_auto.rule_details[0].metadata["premium_type"])
+
+            # static 口径取 static_premium=5.40 (>= 5.0 -> TRIGGERED)
+            out_static = evaluate_spec(
+                spec_static,
+                entry_date="2026-12-15",
+                as_of="2026-12-26",
+                provider=real_provider,
+                mode="kill",
+                qdii_shadow_path=shadow_csv,
+                qdii_cache_dirs=(),
+            )
+            self.assertEqual("TRIGGERED", out_static.status)
+            self.assertAlmostEqual(5.40, out_static.rule_details[0].actual_value, places=4)
+            self.assertEqual("static", out_static.rule_details[0].metadata["premium_type"])
+
+            # 超过 max_staleness_days=5 -> DATA_UNAVAILABLE
+            out_stale = evaluate_spec(
+                spec_auto,
+                entry_date="2026-12-15",
+                as_of="2026-12-29",
+                provider=real_provider,
+                mode="kill",
+                qdii_shadow_path=shadow_csv,
+                qdii_cache_dirs=(),
+            )
+            # 2026-12-28 在 as_of=2026-12-29 才可见 -> 此时命中 20.73%
+            self.assertEqual("TRIGGERED", out_stale.status)
+            self.assertAlmostEqual(20.73, out_stale.rule_details[0].actual_value, places=4)
+
+            out_expired = evaluate_spec(
+                spec_auto,
+                entry_date="2026-12-15",
+                as_of="2027-01-10",
+                provider=real_provider,
+                mode="kill",
+                qdii_shadow_path=shadow_csv,
+                qdii_cache_dirs=(),
+            )
+            self.assertEqual("DATA_UNAVAILABLE", out_expired.status)
+            self.assertIn("过期", out_expired.reason)
+
+            # 2. 本地 *qdii*.json 缓存回退
+            cache_dir = tmp_dir / "qdii_json"
+            cache_dir.mkdir()
+            (cache_dir / "qdii_snapshot.json").write_text(
+                json.dumps(
+                    {
+                        "as_of": "2026-12-25",
+                        "onshore": [{"code": "513500", "static_premium_pct": 7.25, "iopv_premium_pct": 6.80}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_json = evaluate_spec(
+                spec_auto,
+                entry_date="2026-12-15",
+                as_of="2026-12-26",
+                provider=real_provider,
+                mode="kill",
+                qdii_shadow_path=tmp_dir / "nonexistent.csv",
+                qdii_cache_dirs=(cache_dir,),
+            )
+            self.assertEqual("TRIGGERED", out_json.status)
+            self.assertAlmostEqual(6.80, out_json.rule_details[0].actual_value, places=4)
+            self.assertIn("qdii_snapshot.json", out_json.rule_details[0].source)
+
+            # 3. 注入 qdii_fetcher mock（正常命中 + 未来日期拦截 + 缺数返回 None）
+            out_inj = evaluate_spec(
+                spec_auto,
+                entry_date="2026-12-15",
+                as_of="2026-12-26",
+                provider=real_provider,
+                mode="kill",
+                qdii_fetcher=lambda code, dt: {"value": 8.5, "data_date": "2026-12-25", "source": "mock_qdii"},
+            )
+            self.assertEqual("TRIGGERED", out_inj.status)
+            self.assertAlmostEqual(8.5, out_inj.rule_details[0].actual_value, places=4)
+
+            out_future = evaluate_spec(
+                spec_auto,
+                entry_date="2026-12-15",
+                as_of="2026-12-26",
+                provider=real_provider,
+                mode="kill",
+                qdii_fetcher=lambda code, dt: {"value": 8.5, "data_date": "2026-12-27", "source": "mock_qdii"},
+            )
+            self.assertEqual("DATA_UNAVAILABLE", out_future.status)
+            self.assertIn("未来", out_future.reason)
+
+            out_none = evaluate_spec(
+                spec_auto,
+                entry_date="2026-12-15",
+                as_of="2026-12-26",
+                provider=real_provider,
+                mode="kill",
+                qdii_fetcher=lambda code, dt: None,
+            )
+            self.assertEqual("DATA_UNAVAILABLE", out_none.status)
+
+    def test_ma_ratio_10m_kill_safe_insufficient_and_no_lookahead(self):
+        # 构造 10 个月（2026-03 ~ 2026-12）月末收盘序列 + 1 条未来高价（2027-01-15）
+        # 562500: 前 9 月均为 1.00，第 10 月 (2026-12-25) 跌至 0.90 -> 10M MA = 0.99, ratio = 0.90 / 0.99 = 0.90909 < 1.0
+        below_pairs = [
+            ("2026-03-31", 1.00),
+            ("2026-04-30", 1.00),
+            ("2026-05-29", 1.00),
+            ("2026-06-30", 1.00),
+            ("2026-07-31", 1.00),
+            ("2026-08-31", 1.00),
+            ("2026-09-30", 1.00),
+            ("2026-10-30", 1.00),
+            ("2026-11-30", 1.00),
+            ("2026-12-10", 1.05),  # 月中波动，应以月末最新 0.90 为 12 月代表
+            ("2026-12-25", 0.90),
+            ("2027-01-15", 2.50),  # 未来数据，as_of=2026-12-26 绝对不可见
+        ]
+        # 560860: 前 9 月均为 1.00，第 10 月涨至 1.20 -> 10M MA = 1.02, ratio = 1.20 / 1.02 = 1.17647 >= 1.0
+        above_pairs = [
+            ("2026-03-31", 1.00),
+            ("2026-04-30", 1.00),
+            ("2026-05-29", 1.00),
+            ("2026-06-30", 1.00),
+            ("2026-07-31", 1.00),
+            ("2026-08-31", 1.00),
+            ("2026-09-30", 1.00),
+            ("2026-10-30", 1.00),
+            ("2026-11-30", 1.00),
+            ("2026-12-25", 1.20),
+            ("2027-01-15", 0.30),  # 未来暴跌，as_of=2026-12-26 绝对不可见
+        ]
+        # 159217: 仅 9 个月（不足 10M），即使后面还有 2027-01/02 未来数据也不得补足！
+        short_pairs = [
+            ("2026-04-30", 1.00),
+            ("2026-05-29", 1.00),
+            ("2026-06-30", 1.00),
+            ("2026-07-31", 1.00),
+            ("2026-08-31", 1.00),
+            ("2026-09-30", 1.00),
+            ("2026-10-30", 1.00),
+            ("2026-11-30", 1.00),
+            ("2026-12-25", 1.10),
+            ("2027-01-29", 1.15),
+            ("2027-02-26", 1.20),
+        ]
+        provider = FakeSeriesProvider(
+            {
+                "etf:562500": {"df": _df(below_pairs), "currency": "CNY", "source": "fake:562500"},
+                "etf:560860": {"df": _df(above_pairs), "currency": "CNY", "source": "fake:560860"},
+                "etf:159217": {"df": _df(short_pairs), "currency": "CNY", "source": "fake:159217"},
+            }
+        )
+
+        # 1. 跌破 10M 均线 -> 触发 KILL (TRIGGERED)
+        spec_kill = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "symbol": "etf:562500", "op": "<", "threshold": 1.0, "window_months": 10}]}
+        ).spec
+        out_kill = evaluate_spec(spec_kill, entry_date="2026-12-01", as_of="2026-12-26", provider=provider, mode="kill")
+        self.assertEqual("TRIGGERED", out_kill.status)
+        detail = out_kill.rule_details[0]
+        self.assertAlmostEqual(0.90 / 0.99, detail.actual_value, places=5)
+        self.assertAlmostEqual(0.90, detail.metadata["close"], places=4)
+        self.assertAlmostEqual(0.99, detail.metadata["ma"], places=4)
+        self.assertAlmostEqual(0.90 / 0.99, detail.metadata["ratio"], places=5)
+        self.assertEqual(10, detail.metadata["window_months"])
+        self.assertEqual("2026-12-25", detail.metadata["as_of_date"])
+        self.assertEqual("fake:562500", detail.metadata["source"])
+
+        # 2. 站上 10M 均线 -> 安全 (WATCHING)，且 settle 判定 >= 1.0 为 HIT
+        spec_safe_kill = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "symbol": "etf:560860", "op": "<", "threshold": 1.0}]}
+        ).spec
+        out_safe = evaluate_spec(spec_safe_kill, entry_date="2026-12-01", as_of="2026-12-26", provider=provider, mode="kill")
+        self.assertEqual("WATCHING", out_safe.status)
+        self.assertAlmostEqual(1.20 / 1.02, out_safe.rule_details[0].actual_value, places=5)
+
+        spec_settle_above = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "symbol": "etf:560860", "op": ">=", "threshold": 1.0}]}
+        ).spec
+        out_settle = evaluate_spec(spec_settle_above, entry_date="2026-12-01", as_of="2026-12-26", provider=provider, mode="settle")
+        self.assertEqual("HIT", out_settle.status)
+
+        # 3. 样本不足（仅 9 个月）-> 严格 fail-closed 返回 DATA_UNAVAILABLE
+        spec_short = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "symbol": "etf:159217", "op": "<", "threshold": 1.0, "window_months": 10}]}
+        ).spec
+        out_short = evaluate_spec(spec_short, entry_date="2026-12-01", as_of="2026-12-26", provider=provider, mode="kill")
+        self.assertEqual("DATA_UNAVAILABLE", out_short.status)
+        self.assertIsNone(out_short.triggered)
+        self.assertIn("样本不足", out_short.reason)
+
+        # 4. 滚动交易日均线 window_days（足够 vs 不足）
+        spec_days_ok = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "symbol": "etf:562500", "op": "<", "threshold": 1.0, "window_days": 5}]}
+        ).spec
+        out_days = evaluate_spec(spec_days_ok, entry_date="2026-12-01", as_of="2026-12-26", provider=provider, mode="kill")
+        # 最后 5 个交易日：1.00, 1.00, 1.00, 1.05, 0.90 -> ma=0.99, close=0.90, ratio=0.90/0.99 < 1.0
+        self.assertEqual("TRIGGERED", out_days.status)
+        self.assertEqual(5, out_days.rule_details[0].metadata["window_days"])
+        self.assertAlmostEqual(0.99, out_days.rule_details[0].metadata["ma"], places=4)
+
+        spec_days_short = validate_spec_json(
+            {"version": "1.1", "logic": "ALL", "rules": [{"metric": "ma_ratio", "symbol": "etf:562500", "op": "<", "threshold": 1.0, "window_days": 50}]}
+        ).spec
+        out_days_short = evaluate_spec(spec_days_short, entry_date="2026-12-01", as_of="2026-12-26", provider=provider, mode="kill")
+        self.assertEqual("DATA_UNAVAILABLE", out_days_short.status)
+
+        # 5. 仅实现 SeriesProviderProtocol（无 load_series / series_map）的纯协议 mock 也可正常求值
+        class _ProtocolOnlyProvider:
+            def __init__(self, inner: FakeSeriesProvider):
+                self._inner = inner
+
+            def get_point_as_of(self, series_id, as_of, adjust="hfq", max_staleness_days=None):
+                return self._inner.get_point_as_of(series_id, as_of, adjust=adjust, max_staleness_days=max_staleness_days)
+
+            def get_window_as_of(self, series_id, start_date, as_of, adjust="hfq", max_staleness_days=None):
+                return self._inner.get_window_as_of(series_id, start_date, as_of, adjust=adjust, max_staleness_days=max_staleness_days)
+
+        proto_provider = _ProtocolOnlyProvider(provider)
+        out_proto = evaluate_spec(spec_kill, entry_date="2026-12-01", as_of="2026-12-26", provider=proto_provider, mode="kill")
+        self.assertEqual("TRIGGERED", out_proto.status)
+        self.assertAlmostEqual(0.90 / 0.99, out_proto.rule_details[0].actual_value, places=5)
+
+        out_proto_short = evaluate_spec(spec_short, entry_date="2026-12-01", as_of="2026-12-26", provider=proto_provider, mode="kill")
+        self.assertEqual("DATA_UNAVAILABLE", out_proto_short.status)
 
 
 if __name__ == "__main__":

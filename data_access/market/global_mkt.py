@@ -121,7 +121,7 @@ _WIND_INDEX_IDS = {
 }
 
 # ── Wind 估值历史 CSV 路径 ────────────────────────────────────────────────────
-from data_access.paths import DATA_DIR
+from data_access.paths import DATA_DIR, discover_lark_cli_bin, discover_node_bin
 
 _DATA_DIR = str(DATA_DIR)
 _WIND_CSV = {
@@ -211,11 +211,21 @@ def _fetch_kline_westlock(code: str, n: int = 15, timeout: int = 15) -> list:
         列表，每项为 (date_str, close_price: float)，按日期升序。
         失败返回空列表。
     """
-    import subprocess, os
-    # 尝试定位 npx
-    npx_path = os.popen("which npx 2>/dev/null || echo /usr/bin/npx").read().strip()
-    if not npx_path or not os.path.exists(npx_path):
-        npx_path = "/Users/liuyi/.nvm/versions/node/v24.14.0/bin/npx"
+    import subprocess
+    # 尝试定位 npx（优先 NPX_BIN -> PATH -> ~/.nvm/versions/node/*/bin/npx -> lark-cli 同目录）
+    npx_path = discover_node_bin("npx", env_var="NPX_BIN")
+    if not npx_path:
+        lark_bin = discover_lark_cli_bin()
+        if lark_bin:
+            sibling_npx = os.path.join(os.path.dirname(lark_bin), "npx")
+            if os.path.isfile(sibling_npx):
+                npx_path = sibling_npx
+    if not npx_path:
+        return []
+    env = os.environ.copy()
+    bin_dir = os.path.dirname(npx_path)
+    if bin_dir:
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
     try:
         cmd = [npx_path, "--yes", "westock-data-skillhub@latest", "kline", code, "day", str(n)]
         result = subprocess.run(
@@ -223,6 +233,7 @@ def _fetch_kline_westlock(code: str, n: int = 15, timeout: int = 15) -> list:
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=env,
         )
         if result.returncode != 0:
             return []
@@ -548,12 +559,17 @@ def _fetch_kline_xalpha(symbol: str, n: int = 220) -> list:
     import contextlib
     import io
 
-    import xalpha as xa
+    try:
+        import xalpha as xa
 
-    output = io.StringIO()
-    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-        info = xa.indexinfo(code=xa_code)
-        frame = info.price
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            info = xa.indexinfo(code=xa_code)
+            frame = info.price
+    except Exception:
+        # xalpha 走雪球接口，token 失效/网络异常时优雅降级为空列表，
+        # 避免整个全球市场数据采集崩溃（由东财主源或其他维度兜底）。
+        return []
     if frame is None or frame.empty:
         return []
     data = []

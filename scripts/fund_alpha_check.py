@@ -56,12 +56,18 @@ except ImportError:
     print("[error] 需要 akshare：/Library/Frameworks/Python.framework/Versions/3.9/bin/python3")
     sys.exit(1)
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CACHE = os.path.join(ROOT, "data", "fund_nav_cache")
-SCALE_CACHE = os.path.join(ROOT, "data", "fund_scale_cache")
-CSI_CACHE = os.path.join(ROOT, "data", "csi_tr_cache")
-LIST_CACHE = os.path.join(ROOT, "data", "fund_list_cache.json")
-OUT_DIR = "/Users/liuyi/WorkBuddy/2026-06-28-16-44-39/outputs"
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from data_access.paths import DATA_DIR, OUTPUTS_DIR, PROJECT_ROOT
+
+ROOT = str(PROJECT_ROOT)
+CACHE = str(DATA_DIR / "fund_nav_cache")
+SCALE_CACHE = str(DATA_DIR / "fund_scale_cache")
+CSI_CACHE = str(DATA_DIR / "csi_tr_cache")
+LIST_CACHE = str(DATA_DIR / "fund_list_cache.json")
+OUT_DIR = str(OUTPUTS_DIR)
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 HDR = {"User-Agent": UA, "Referer": "https://fund.eastmoney.com/"}

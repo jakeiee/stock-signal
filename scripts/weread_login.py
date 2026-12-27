@@ -19,7 +19,7 @@
                                     手动导入浏览器 Cookie（扫码之外的备选）
 
 凭据文件：data/weread_cookie.json（含 wr_vid / wr_skey / wr_rt 等）
-二维码：  /Users/liuyi/WorkBuddy/2026-06-28-16-44-39/outputs/weread_login_qr.png
+二维码：  outputs/weread_login_qr.png
 """
 import json
 import os
@@ -29,11 +29,17 @@ import time
 import requests
 
 BASE = "https://weread.qq.com"
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(ROOT, "data")
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from data_access.paths import DATA_DIR as _DATA_DIR, OUTPUTS_DIR, PROJECT_ROOT
+
+ROOT = str(PROJECT_ROOT)
+DATA_DIR = str(_DATA_DIR)
 SESSION_FILE = os.path.join(DATA_DIR, "weread_session.json")
 COOKIE_FILE = os.path.join(DATA_DIR, "weread_cookie.json")
-QR_PNG = "/Users/liuyi/WorkBuddy/2026-06-28-16-44-39/outputs/weread_login_qr.png"
+QR_PNG = str(OUTPUTS_DIR / "weread_login_qr.png")
 BOOK_ID = "MP_WXS_3946513344"
 
 HEADERS = {
@@ -187,7 +193,7 @@ def gen():
         "uid": str(uid),
         "created_at": time.time(),
         "cookies": dict(s.cookies),
-        "qr_png": QR_PNG,
+        "qr_png": os.path.relpath(QR_PNG, ROOT),
     })
     print(f"✅ 二维码已生成: {QR_PNG}")
     print(f"   uid={uid}  有效期约 5 分钟，请用微信扫码并确认登录")

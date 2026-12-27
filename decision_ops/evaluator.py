@@ -6,16 +6,30 @@
 
 from __future__ import annotations
 
+import calendar
 import hashlib
+import json
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from data_access.market.settlement_series import SeriesProviderProtocol
+import pandas as pd
+
+from data_access.market import qdii_screen
+from data_access.market.settlement_series import (
+    PointObservation,
+    SeriesProviderProtocol,
+    SettlementSeriesProvider,
+)
+from data_access.paths import CACHE_DIR, DATA_DIR, OUTPUTS_DIR
 from decision_ops.spec_schema import RuleSpec, SpecV1, compare_value
 
 PERCENT_MULTIPLIER = 100.0
+DEFAULT_QDII_STALENESS_DAYS = 10
+DEFAULT_MA_WINDOW_MONTHS = 10
 
 
 @dataclass(frozen=True)
@@ -32,6 +46,7 @@ class RuleEvalDetail:
     source: str = ""
     currency: str = ""
     reason: Optional[str] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -51,6 +66,25 @@ class EvalOutcome:
 def _normalize_series_id(rule: RuleSpec) -> str:
     """根据算子将未带前缀的系列别名标准化为 settlement_series 命名空间。"""
     raw = (rule.series or rule.symbol or "").strip()
+    if rule.metric == "qdii_premium":
+        low = raw.lower()
+        if low.startswith("qdii:"):
+            code = raw.split(":", 1)[1].strip()
+        elif low.startswith("etf:"):
+            code = raw.split(":", 1)[1].strip()
+        elif ":" in raw:
+            return raw
+        else:
+            code = raw
+        if code.isdigit():
+            code = code.zfill(6)
+        return f"qdii:{code}"
+    if rule.metric == "ma_ratio":
+        if ":" in raw:
+            return raw
+        if raw.isdigit() and len(raw) == 6:
+            return f"etf:{raw}"
+        return raw
     if ":" in raw:
         return raw
     if rule.metric == "macro_rate":
@@ -78,6 +112,948 @@ def _normalize_series_id(rule: RuleSpec) -> str:
     return raw
 
 
+def _parse_iso_date_safe(value: Any) -> Optional[date]:
+    text = str(value or "").strip()
+    if len(text) < 10:
+        return None
+    try:
+        return datetime.strptime(text[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _shift_month_end(base_dt: date, months_back: int) -> Tuple[int, int, str]:
+    """返回相对 base_dt 向前平移 months_back 个自然月的 (year, month, month_end_iso)。"""
+    total_months = base_dt.year * 12 + (base_dt.month - 1) - months_back
+    year = total_months // 12
+    month = total_months % 12 + 1
+    last_day = calendar.monthrange(year, month)[1]
+    return year, month, date(year, month, last_day).isoformat()
+
+
+def _extract_qdii_row_premium(
+    row: Mapping[str, Any],
+    premium_type: Optional[str],
+    *,
+    json_keys: bool = False,
+) -> Tuple[Optional[float], str]:
+    """按口径（auto / iopv / static）提取 QDII 溢价率（百分点）。"""
+    mode = (premium_type or "auto").lower()
+    if json_keys:
+        iopv_candidates = ("iopv_premium_pct", "iopv_premium")
+        static_candidates = ("static_premium_pct", "static_premium", "premium_pct")
+    else:
+        iopv_candidates = ("iopv_premium",)
+        static_candidates = ("static_premium",)
+
+    def _pick(keys: Sequence[str]) -> Optional[float]:
+        for k in keys:
+            val = row.get(k)
+            if val is None or (isinstance(val, float) and not math.isfinite(val)):
+                continue
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num):
+                return num
+        return None
+
+    if mode == "iopv":
+        return _pick(iopv_candidates), "iopv"
+    if mode == "static":
+        return _pick(static_candidates), "static"
+
+    val_iopv = _pick(iopv_candidates)
+    if val_iopv is not None:
+        return val_iopv, "iopv"
+    val_static = _pick(static_candidates)
+    if val_static is not None:
+        return val_static, "static"
+    return None, "auto"
+
+
+def _read_qdii_from_shadow_csv(
+    code: str,
+    as_of: str,
+    *,
+    shadow_path: Path,
+    staleness_limit: int,
+    premium_type: Optional[str],
+) -> Tuple[Optional[PointObservation], str]:
+    """从本地 qdii_iopv_shadow.csv（经 data_access.market.qdii_screen._read_shadow）读取 as-of 溢价。"""
+    if not shadow_path.is_file():
+        return None, premium_type or "auto"
+    as_of_dt = _parse_iso_date_safe(as_of)
+    if as_of_dt is None:
+        return None, premium_type or "auto"
+
+    try:
+        frame = qdii_screen._read_shadow(shadow_path)
+    except Exception:  # noqa: BLE001 - fail-closed
+        return None, premium_type or "auto"
+
+    if frame is None or frame.empty:
+        return None, premium_type or "auto"
+
+    sub = frame[frame["code"].astype(str).str.zfill(6) == code]
+    if sub.empty:
+        return None, premium_type or "auto"
+
+    candidates: List[Tuple[date, float, str]] = []
+    for _, row in sub.iterrows():
+        row_dt = _parse_iso_date_safe(row.get("run_date"))
+        if row_dt is None or row_dt > as_of_dt:
+            continue
+        val, used_type = _extract_qdii_row_premium(row, premium_type, json_keys=False)
+        if val is not None:
+            candidates.append((row_dt, val, used_type))
+
+    if not candidates:
+        return None, premium_type or "auto"
+
+    candidates.sort(key=lambda item: item[0])
+    obs_date, obs_val, used_type = candidates[-1]
+    gap_days = (as_of_dt - obs_date).days
+    source = f"qdii_shadow:{shadow_path.name}"
+    if gap_days > staleness_limit:
+        return (
+            PointObservation(
+                available=False,
+                status="DATA_STALE",
+                value=obs_val,
+                data_date=obs_date.isoformat(),
+                currency="PCT",
+                source=source,
+                source_tier="auto",
+                reason=(
+                    f"数据过期: QDII溢价最新观测 {obs_date.isoformat()} "
+                    f"距 as_of={as_of} 已 {gap_days} 天 (上限 {staleness_limit} 天)"
+                ),
+            ),
+            used_type,
+        )
+    return (
+        PointObservation(
+            available=True,
+            status="OK",
+            value=obs_val,
+            data_date=obs_date.isoformat(),
+            currency="PCT",
+            source=source,
+            source_tier="auto",
+        ),
+        used_type,
+    )
+
+
+def _read_qdii_from_cache_json(
+    code: str,
+    as_of: str,
+    *,
+    cache_dirs: Sequence[Path],
+    staleness_limit: int,
+    premium_type: Optional[str],
+) -> Tuple[Optional[PointObservation], str]:
+    """从 cache_data / outputs 的 *qdii*.json 快照中按严格 as_of 门禁读取溢价率。"""
+    as_of_dt = _parse_iso_date_safe(as_of)
+    if as_of_dt is None:
+        return None, premium_type or "auto"
+
+    candidates: List[Tuple[date, float, str, str]] = []
+    for base in cache_dirs:
+        base_path = Path(base)
+        if not base_path.is_dir():
+            continue
+        files = sorted(
+            [p for p in base_path.rglob("*qdii*.json") if p.is_file()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for path in files[:5]:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(data, Mapping):
+                continue
+            rows = data.get("onshore") or data.get("etfs") or data.get("items") or []
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    continue
+                row_code = str(row.get("code") or "").strip()
+                if row_code.isdigit():
+                    row_code = row_code.zfill(6)
+                if row_code != code:
+                    continue
+                row_dt = _parse_iso_date_safe(
+                    row.get("run_date")
+                    or row.get("as_of")
+                    or row.get("data_date")
+                    or row.get("nav_date")
+                    or data.get("as_of")
+                    or data.get("run_date")
+                )
+                if row_dt is None or row_dt > as_of_dt:
+                    continue
+                val, used_type = _extract_qdii_row_premium(row, premium_type, json_keys=True)
+                if val is not None:
+                    candidates.append((row_dt, val, used_type, f"local_cache:{path.name}"))
+
+    if not candidates:
+        return None, premium_type or "auto"
+
+    candidates.sort(key=lambda item: item[0])
+    obs_date, obs_val, used_type, source = candidates[-1]
+    gap_days = (as_of_dt - obs_date).days
+    if gap_days > staleness_limit:
+        return (
+            PointObservation(
+                available=False,
+                status="DATA_STALE",
+                value=obs_val,
+                data_date=obs_date.isoformat(),
+                currency="PCT",
+                source=source,
+                source_tier="auto",
+                reason=(
+                    f"数据过期: QDII缓存快照 {obs_date.isoformat()} "
+                    f"距 as_of={as_of} 已 {gap_days} 天 (上限 {staleness_limit} 天)"
+                ),
+            ),
+            used_type,
+        )
+    return (
+        PointObservation(
+            available=True,
+            status="OK",
+            value=obs_val,
+            data_date=obs_date.isoformat(),
+            currency="PCT",
+            source=source,
+            source_tier="auto",
+        ),
+        used_type,
+    )
+
+
+def _resolve_qdii_premium_as_of(
+    *,
+    code: str,
+    series_id: str,
+    as_of: str,
+    provider: SeriesProviderProtocol,
+    max_staleness_days: Optional[int],
+    premium_type: Optional[str],
+    qdii_shadow_path: Optional[Path],
+    qdii_cache_dirs: Optional[Sequence[Path]],
+    qdii_fetcher: Optional[Callable[[str, str], Any]],
+    allow_live_qdii: bool,
+) -> Tuple[PointObservation, str]:
+    """按 fail-closed 顺序读取 QDII 溢价快照（零未来函数、默认全离线）。"""
+    limit = max_staleness_days if max_staleness_days is not None else DEFAULT_QDII_STALENESS_DAYS
+    as_of_dt = _parse_iso_date_safe(as_of)
+    if as_of_dt is None:
+        return (
+            PointObservation(
+                available=False,
+                status="DATA_UNAVAILABLE",
+                currency="PCT",
+                source="qdii_screen",
+                reason=f"DATA_UNAVAILABLE: 非法 as_of 日期 {as_of!r}",
+            ),
+            premium_type or "auto",
+        )
+
+    # 1. 显式注入的 qdii_fetcher（用于离线单测或外部快照供给）
+    if qdii_fetcher is not None:
+        try:
+            fetched = qdii_fetcher(code, as_of)
+        except Exception as exc:  # noqa: BLE001
+            return (
+                PointObservation(
+                    available=False,
+                    status="DATA_UNAVAILABLE",
+                    currency="PCT",
+                    source="qdii_fetcher",
+                    reason=f"DATA_UNAVAILABLE: qdii_fetcher 异常: {exc}",
+                ),
+                premium_type or "auto",
+            )
+        if isinstance(fetched, PointObservation):
+            if not fetched.available or fetched.value is None:
+                return fetched, premium_type or "injected"
+            obs_dt = _parse_iso_date_safe(fetched.data_date)
+            if obs_dt is None:
+                return (
+                    PointObservation(
+                        available=False,
+                        status="DATA_UNAVAILABLE",
+                        currency="PCT",
+                        source=fetched.source or "qdii_fetcher",
+                        reason="DATA_UNAVAILABLE: qdii_fetcher 缺少有效 data_date",
+                    ),
+                    premium_type or "injected",
+                )
+            if obs_dt > as_of_dt:
+                return (
+                    PointObservation(
+                        available=False,
+                        status="DATA_UNAVAILABLE",
+                        currency="PCT",
+                        source=fetched.source or "qdii_fetcher",
+                        reason=f"DATA_UNAVAILABLE: 拒绝未来数据 ({obs_dt.isoformat()} > {as_of})",
+                    ),
+                    premium_type or "injected",
+                )
+            gap = (as_of_dt - obs_dt).days
+            if gap > limit:
+                return (
+                    PointObservation(
+                        available=False,
+                        status="DATA_STALE",
+                        value=fetched.value,
+                        data_date=obs_dt.isoformat(),
+                        currency=fetched.currency or "PCT",
+                        source=fetched.source or "qdii_fetcher",
+                        reason=f"数据过期: QDII观测 {obs_dt.isoformat()} 距 as_of={as_of} 已 {gap} 天 (上限 {limit} 天)",
+                    ),
+                    premium_type or "injected",
+                )
+            return fetched, premium_type or "injected"
+
+        if isinstance(fetched, Mapping):
+            val_raw = fetched.get("value")
+            if val_raw is None:
+                val_raw, used_t = _extract_qdii_row_premium(fetched, premium_type, json_keys=True)
+            else:
+                used_t = str(fetched.get("premium_type") or premium_type or "injected")
+            obs_dt = _parse_iso_date_safe(fetched.get("data_date") or fetched.get("as_of_date") or fetched.get("run_date"))
+            src = str(fetched.get("source") or "qdii_fetcher")
+            if val_raw is None or obs_dt is None or not math.isfinite(float(val_raw)):
+                return (
+                    PointObservation(
+                        available=False,
+                        status="DATA_UNAVAILABLE",
+                        currency="PCT",
+                        source=src,
+                        reason=f"DATA_UNAVAILABLE: qdii_fetcher 返回无效数据 ({code})",
+                    ),
+                    used_t,
+                )
+            if obs_dt > as_of_dt:
+                return (
+                    PointObservation(
+                        available=False,
+                        status="DATA_UNAVAILABLE",
+                        currency="PCT",
+                        source=src,
+                        reason=f"DATA_UNAVAILABLE: 拒绝未来数据 ({obs_dt.isoformat()} > {as_of})",
+                    ),
+                    used_t,
+                )
+            gap = (as_of_dt - obs_dt).days
+            if gap > limit:
+                return (
+                    PointObservation(
+                        available=False,
+                        status="DATA_STALE",
+                        value=float(val_raw),
+                        data_date=obs_dt.isoformat(),
+                        currency="PCT",
+                        source=src,
+                        reason=f"数据过期: QDII观测 {obs_dt.isoformat()} 距 as_of={as_of} 已 {gap} 天 (上限 {limit} 天)",
+                    ),
+                    used_t,
+                )
+            return (
+                PointObservation(
+                    available=True,
+                    status="OK",
+                    value=float(val_raw),
+                    data_date=obs_dt.isoformat(),
+                    currency="PCT",
+                    source=src,
+                    source_tier="auto",
+                ),
+                used_t,
+            )
+
+        return (
+            PointObservation(
+                available=False,
+                status="DATA_UNAVAILABLE",
+                currency="PCT",
+                source="qdii_fetcher",
+                reason=f"DATA_UNAVAILABLE: qdii_fetcher 未返回 {series_id} 有效快照",
+            ),
+            premium_type or "auto",
+        )
+
+    # 2. 优先从 SeriesProviderProtocol（如注入的 FakeSeriesProvider 或支持 qdii: 的 provider）读取
+    pt = provider.get_point_as_of(
+        series_id,
+        as_of=as_of,
+        adjust="none",
+        max_staleness_days=max_staleness_days,
+    )
+    if pt.available and pt.value is not None:
+        return pt, premium_type or "provider"
+    if pt.status == "DATA_STALE":
+        return pt, premium_type or "provider"
+
+    allow_local_fallback = (
+        qdii_shadow_path is not None
+        or qdii_cache_dirs is not None
+        or allow_live_qdii
+        or isinstance(provider, SettlementSeriesProvider)
+        or "不支持的 series 命名空间" in (pt.reason or "")
+    )
+    if not allow_local_fallback:
+        return pt, premium_type or "provider"
+
+    # 3. 本地影子日志（data/qdii_iopv_shadow.csv，由 data_access.market.qdii_screen._read_shadow 读取）
+    stale_obs: Optional[PointObservation] = None
+    stale_type: str = premium_type or "auto"
+    shadow_file = Path(qdii_shadow_path) if qdii_shadow_path is not None else (DATA_DIR / "qdii_iopv_shadow.csv")
+    shadow_obs, shadow_type = _read_qdii_from_shadow_csv(
+        code,
+        as_of,
+        shadow_path=shadow_file,
+        staleness_limit=limit,
+        premium_type=premium_type,
+    )
+    if shadow_obs is not None:
+        if shadow_obs.available:
+            return shadow_obs, shadow_type
+        stale_obs, stale_type = shadow_obs, shadow_type
+
+    # 4. 本地 cache_data / outputs 中的 *qdii*.json 快照
+    cache_dirs = qdii_cache_dirs if qdii_cache_dirs is not None else (CACHE_DIR, OUTPUTS_DIR)
+    cache_obs, cache_type = _read_qdii_from_cache_json(
+        code,
+        as_of,
+        cache_dirs=cache_dirs,
+        staleness_limit=limit,
+        premium_type=premium_type,
+    )
+    if cache_obs is not None:
+        if cache_obs.available:
+            return cache_obs, cache_type
+        if stale_obs is None or (cache_obs.data_date or "") > (stale_obs.data_date or ""):
+            stale_obs, stale_type = cache_obs, cache_type
+
+    # 5. 可选实时拉取（仅在显式开启 allow_live_qdii=True 且 as_of==今日时允许，杜绝历史回测未来函数与单测联网）
+    if allow_live_qdii and as_of[:10] == date.today().isoformat():
+        try:
+            q_res = qdii_screen.fetch_onshore_quotes([code])
+            n_res = qdii_screen.fetch_nav([code], page_size=5)
+            if q_res.available and n_res.available:
+                quote = (q_res.get("quotes") or {}).get(code)
+                nav_item = (n_res.get("nav") or {}).get(code)
+                if quote and nav_item and float(nav_item["nav"]) > 0:
+                    nav_dt = _parse_iso_date_safe(nav_item.get("nav_date"))
+                    if nav_dt is not None and nav_dt <= as_of_dt:
+                        gap = (as_of_dt - nav_dt).days
+                        prem_val = round((float(quote["price"]) / float(nav_item["nav"]) - 1.0) * 100.0, 4)
+                        src = f"{q_res.source} / {n_res.source}"
+                        if gap <= limit:
+                            return (
+                                PointObservation(
+                                    available=True,
+                                    status="OK",
+                                    value=prem_val,
+                                    data_date=as_of[:10],
+                                    currency="PCT",
+                                    source=src,
+                                    source_tier="auto",
+                                ),
+                                "static",
+                            )
+                        stale_obs = PointObservation(
+                            available=False,
+                            status="DATA_STALE",
+                            value=prem_val,
+                            data_date=nav_dt.isoformat(),
+                            currency="PCT",
+                            source=src,
+                            source_tier="auto",
+                            reason=f"数据过期: QDII净值日期 {nav_dt.isoformat()} 距 as_of={as_of} 已 {gap} 天 (上限 {limit} 天)",
+                        )
+                        stale_type = "static"
+        except Exception:  # noqa: BLE001
+            pass
+
+    if stale_obs is not None:
+        return stale_obs, stale_type
+
+    return (
+        PointObservation(
+            available=False,
+            status="DATA_UNAVAILABLE",
+            currency="PCT",
+            source="qdii_screen",
+            reason=f"DATA_UNAVAILABLE: 未找到 {series_id} 在 as_of={as_of} 的有效QDII溢价快照",
+        ),
+        premium_type or "auto",
+    )
+
+
+def _eval_qdii_premium(
+    rule: RuleSpec,
+    *,
+    entry_dt: str,
+    as_of: str,
+    provider: SeriesProviderProtocol,
+    qdii_shadow_path: Optional[Path] = None,
+    qdii_cache_dirs: Optional[Sequence[Path]] = None,
+    qdii_fetcher: Optional[Callable[[str, str], Any]] = None,
+    allow_live_qdii: bool = False,
+) -> Tuple[RuleEvalDetail, Optional[float], Optional[float]]:
+    series_id = _normalize_series_id(rule)
+    code = series_id.split(":", 1)[1] if ":" in series_id else series_id
+    pt, resolved_type = _resolve_qdii_premium_as_of(
+        code=code,
+        series_id=series_id,
+        as_of=as_of,
+        provider=provider,
+        max_staleness_days=rule.max_staleness_days,
+        premium_type=rule.premium_type,
+        qdii_shadow_path=qdii_shadow_path,
+        qdii_cache_dirs=qdii_cache_dirs,
+        qdii_fetcher=qdii_fetcher,
+        allow_live_qdii=allow_live_qdii,
+    )
+    if not pt.available or pt.value is None:
+        return (
+            RuleEvalDetail(
+                metric=rule.metric,
+                status=pt.status,
+                passed=None,
+                threshold=rule.threshold,
+                op=rule.op,
+                data_date=pt.data_date,
+                source=pt.source,
+                currency=pt.currency or "PCT",
+                reason=pt.reason or "DATA_UNAVAILABLE",
+                metadata={
+                    "series_id": series_id,
+                    "code": code,
+                    "premium_type": resolved_type,
+                    "as_of_date": pt.data_date,
+                    "requested_as_of": as_of,
+                    "source": pt.source,
+                },
+            ),
+            None,
+            None,
+        )
+
+    prem_val = float(pt.value)
+    passed = compare_value(prem_val, rule.op, rule.threshold)
+
+    # 尝试顺手记录观察起点溢价快照（严格离线，缺失不阻断当前判断）
+    entry_pt, entry_type = _resolve_qdii_premium_as_of(
+        code=code,
+        series_id=series_id,
+        as_of=entry_dt,
+        provider=provider,
+        max_staleness_days=rule.max_staleness_days,
+        premium_type=rule.premium_type,
+        qdii_shadow_path=qdii_shadow_path,
+        qdii_cache_dirs=qdii_cache_dirs,
+        qdii_fetcher=qdii_fetcher,
+        allow_live_qdii=False,
+    )
+    entry_snap = (
+        f"{entry_pt.data_date} | {series_id}={entry_pt.value:+.2f}%({entry_type}) | {entry_pt.source}"
+        if entry_pt.available and entry_pt.value is not None
+        else f"{entry_dt} | {series_id}=DATA_UNAVAILABLE"
+    )
+    latest_snap = f"{pt.data_date} | {series_id}={prem_val:+.2f}%({resolved_type}) | {pt.source}"
+
+    return (
+        RuleEvalDetail(
+            metric=rule.metric,
+            status="OK",
+            passed=passed,
+            actual_value=prem_val,
+            threshold=rule.threshold,
+            op=rule.op,
+            entry_snapshot=entry_snap,
+            latest_snapshot=latest_snap,
+            data_date=pt.data_date,
+            source=pt.source,
+            currency=pt.currency or "PCT",
+            metadata={
+                "series_id": series_id,
+                "code": code,
+                "premium_pct": round(prem_val, 4),
+                "premium_type": resolved_type,
+                "as_of_date": pt.data_date,
+                "requested_as_of": as_of,
+                "source": pt.source,
+            },
+        ),
+        None,
+        None,
+    )
+
+
+def _extract_provider_frame(
+    provider: SeriesProviderProtocol,
+    series_id: str,
+    *,
+    adjust: str,
+) -> Optional[pd.DataFrame]:
+    """从 SettlementSeriesProvider（load_series）或测试供给器提取标准 (date, value) 序列。"""
+    load_fn = getattr(provider, "load_series", None)
+    if callable(load_fn):
+        res = load_fn(series_id, adjust=adjust)
+        if getattr(res, "available", False):
+            df = res.get("df")
+            if isinstance(df, pd.DataFrame):
+                return df
+        return None
+    series_map = getattr(provider, "series_map", None)
+    if isinstance(series_map, Mapping):
+        entry = series_map.get(series_id)
+        if isinstance(entry, Mapping) and isinstance(entry.get("df"), pd.DataFrame):
+            return entry["df"]
+    return None
+
+
+def _eval_ma_ratio(
+    rule: RuleSpec,
+    *,
+    as_of: str,
+    provider: SeriesProviderProtocol,
+) -> Tuple[RuleEvalDetail, Optional[float], Optional[float]]:
+    """计算 as_of 当日收盘价相对历史 N 月（或 N 交易日）均线比值 close / ma（零未来函数）。"""
+    series_id = _normalize_series_id(rule)
+    window_months = rule.window_months
+    window_days = rule.window_days
+    if window_months is None and window_days is None:
+        window_months = DEFAULT_MA_WINDOW_MONTHS
+
+    base_meta: Dict[str, Any] = {
+        "series_id": series_id,
+        "window_months": window_months,
+        "window_days": window_days,
+        "requested_as_of": as_of,
+        "adjust": rule.adjust,
+    }
+
+    # 1. 先经 provider.get_point_as_of 走统一可用性与陈旧度门禁（尊重 source_tier / max_staleness_days）
+    pt = provider.get_point_as_of(
+        series_id,
+        as_of=as_of,
+        adjust=rule.adjust,
+        max_staleness_days=rule.max_staleness_days,
+    )
+    if not pt.available or pt.value is None or not pt.data_date:
+        return (
+            RuleEvalDetail(
+                metric=rule.metric,
+                status=pt.status,
+                passed=None,
+                threshold=rule.threshold,
+                op=rule.op,
+                data_date=pt.data_date,
+                source=pt.source,
+                currency=pt.currency,
+                reason=pt.reason or "DATA_UNAVAILABLE",
+                metadata={**base_meta, "as_of_date": pt.data_date, "source": pt.source},
+            ),
+            None,
+            None,
+        )
+
+    as_of_dt = _parse_iso_date_safe(as_of)
+    if as_of_dt is None:
+        return (
+            RuleEvalDetail(
+                metric=rule.metric,
+                status="DATA_UNAVAILABLE",
+                passed=None,
+                threshold=rule.threshold,
+                op=rule.op,
+                source=pt.source,
+                currency=pt.currency,
+                reason=f"DATA_UNAVAILABLE: 非法 as_of 日期 {as_of!r}",
+                metadata={**base_meta, "as_of_date": pt.data_date, "source": pt.source},
+            ),
+            None,
+            None,
+        )
+
+    raw_df = _extract_provider_frame(provider, series_id, adjust=rule.adjust)
+    close_val: float
+    ma_val: float
+    latest_date: str
+    window_first_date: str
+    sample_count: int
+
+    if raw_df is not None:
+        if raw_df.empty or not {"date", "value"}.issubset(raw_df.columns):
+            return (
+                RuleEvalDetail(
+                    metric=rule.metric,
+                    status="DATA_UNAVAILABLE",
+                    passed=None,
+                    threshold=rule.threshold,
+                    op=rule.op,
+                    source=pt.source,
+                    currency=pt.currency,
+                    reason=f"DATA_UNAVAILABLE: {series_id} 历史序列为空或缺少 date/value 列",
+                    metadata={**base_meta, "as_of_date": pt.data_date, "source": pt.source},
+                ),
+                None,
+                None,
+            )
+        clean = raw_df[["date", "value"]].copy()
+        clean["date"] = pd.to_datetime(clean["date"], errors="coerce")
+        clean["value"] = pd.to_numeric(clean["value"], errors="coerce")
+        clean = clean.dropna(subset=["date", "value"])
+        clean = clean.sort_values("date").drop_duplicates("date", keep="last")
+        # 严格 as-of 切片，彻底杜绝未来数据渗透
+        clean = clean[clean["date"] <= pd.Timestamp(as_of_dt)].reset_index(drop=True)
+        if clean.empty:
+            return (
+                RuleEvalDetail(
+                    metric=rule.metric,
+                    status="DATA_UNAVAILABLE",
+                    passed=None,
+                    threshold=rule.threshold,
+                    op=rule.op,
+                    source=pt.source,
+                    currency=pt.currency,
+                    reason=f"DATA_UNAVAILABLE: {series_id} 截至 {as_of} 无有效收盘记录",
+                    metadata={**base_meta, "as_of_date": pt.data_date, "source": pt.source},
+                ),
+                None,
+                None,
+            )
+
+        close_val = float(clean["value"].iloc[-1])
+        latest_date = str(clean["date"].iloc[-1].date())
+
+        if window_days is not None:
+            if len(clean) < window_days:
+                return (
+                    RuleEvalDetail(
+                        metric=rule.metric,
+                        status="DATA_UNAVAILABLE",
+                        passed=None,
+                        threshold=rule.threshold,
+                        op=rule.op,
+                        data_date=latest_date,
+                        source=pt.source,
+                        currency=pt.currency,
+                        reason=(
+                            f"DATA_UNAVAILABLE: {series_id} 交易日样本不足"
+                            f"（需要 {window_days} 日，截至 {as_of} 仅 {len(clean)} 日）"
+                        ),
+                        metadata={
+                            **base_meta,
+                            "close": round(close_val, 6),
+                            "sample_count": int(len(clean)),
+                            "as_of_date": latest_date,
+                            "source": pt.source,
+                        },
+                    ),
+                    None,
+                    None,
+                )
+            tail = clean.tail(window_days)
+            ma_val = float(tail["value"].mean())
+            window_first_date = str(tail["date"].iloc[0].date())
+            sample_count = int(window_days)
+        else:
+            assert window_months is not None
+            series = clean.set_index("date")["value"].astype(float)
+            monthly = series.resample("ME").last().dropna()
+            if len(monthly) < window_months:
+                return (
+                    RuleEvalDetail(
+                        metric=rule.metric,
+                        status="DATA_UNAVAILABLE",
+                        passed=None,
+                        threshold=rule.threshold,
+                        op=rule.op,
+                        data_date=latest_date,
+                        source=pt.source,
+                        currency=pt.currency,
+                        reason=(
+                            f"DATA_UNAVAILABLE: {series_id} 月度样本不足"
+                            f"（需要 {window_months} 个月，截至 {as_of} 仅 {len(monthly)} 个月）"
+                        ),
+                        metadata={
+                            **base_meta,
+                            "close": round(close_val, 6),
+                            "sample_count": int(len(monthly)),
+                            "as_of_date": latest_date,
+                            "source": pt.source,
+                        },
+                    ),
+                    None,
+                    None,
+                )
+            tail_m = monthly.tail(window_months)
+            ma_val = float(tail_m.mean())
+            window_first_date = str(tail_m.index[0].date())
+            sample_count = int(window_months)
+    else:
+        # 兼容仅实现 SeriesProviderProtocol（无 load_series / series_map）的轻量 mock
+        if window_days is not None:
+            return (
+                RuleEvalDetail(
+                    metric=rule.metric,
+                    status="DATA_UNAVAILABLE",
+                    passed=None,
+                    threshold=rule.threshold,
+                    op=rule.op,
+                    data_date=pt.data_date,
+                    source=pt.source,
+                    currency=pt.currency,
+                    reason=f"DATA_UNAVAILABLE: 当前 provider 不支持完整历史序列加载，无法计算 {window_days} 日均线",
+                    metadata={**base_meta, "as_of_date": pt.data_date, "source": pt.source},
+                ),
+                None,
+                None,
+            )
+        assert window_months is not None
+        obs_dt = _parse_iso_date_safe(pt.data_date)
+        if obs_dt is None:
+            return (
+                RuleEvalDetail(
+                    metric=rule.metric,
+                    status="DATA_UNAVAILABLE",
+                    passed=None,
+                    threshold=rule.threshold,
+                    op=rule.op,
+                    source=pt.source,
+                    currency=pt.currency,
+                    reason=f"DATA_UNAVAILABLE: 非法观测日期 {pt.data_date!r}",
+                    metadata={**base_meta, "as_of_date": pt.data_date, "source": pt.source},
+                ),
+                None,
+                None,
+            )
+        month_vals: List[float] = [float(pt.value)]
+        month_dates: List[str] = [pt.data_date]
+        for k in range(1, window_months):
+            y, m, m_end_iso = _shift_month_end(obs_dt, k)
+            expected_ym = f"{y:04d}-{m:02d}"
+            m_pt = provider.get_point_as_of(
+                series_id,
+                as_of=m_end_iso,
+                adjust=rule.adjust,
+                max_staleness_days=31,
+            )
+            if (
+                not m_pt.available
+                or m_pt.value is None
+                or not m_pt.data_date
+                or m_pt.data_date[:7] != expected_ym
+            ):
+                return (
+                    RuleEvalDetail(
+                        metric=rule.metric,
+                        status="DATA_UNAVAILABLE",
+                        passed=None,
+                        threshold=rule.threshold,
+                        op=rule.op,
+                        data_date=pt.data_date,
+                        source=pt.source,
+                        currency=pt.currency,
+                        reason=(
+                            f"DATA_UNAVAILABLE: {series_id} 缺少 {expected_ym} 月末样本，"
+                            f"无法计算 {window_months}M 均线"
+                        ),
+                        metadata={
+                            **base_meta,
+                            "close": round(float(pt.value), 6),
+                            "sample_count": len(month_vals),
+                            "as_of_date": pt.data_date,
+                            "source": pt.source,
+                        },
+                    ),
+                    None,
+                    None,
+                )
+            month_vals.append(float(m_pt.value))
+            month_dates.append(m_pt.data_date)
+
+        close_val = float(pt.value)
+        latest_date = pt.data_date
+        ma_val = sum(month_vals) / len(month_vals)
+        window_first_date = month_dates[-1]
+        sample_count = int(window_months)
+
+    if not math.isfinite(close_val) or not math.isfinite(ma_val) or close_val <= 0 or ma_val <= 0:
+        return (
+            RuleEvalDetail(
+                metric=rule.metric,
+                status="DATA_UNAVAILABLE",
+                passed=None,
+                threshold=rule.threshold,
+                op=rule.op,
+                data_date=latest_date,
+                source=pt.source,
+                currency=pt.currency,
+                reason=f"DATA_UNAVAILABLE: {series_id} 收盘价或均线非正 ({close_val}, {ma_val})",
+                metadata={**base_meta, "as_of_date": latest_date, "source": pt.source},
+            ),
+            None,
+            None,
+        )
+
+    ratio = close_val / ma_val
+    passed = compare_value(ratio, rule.op, rule.threshold)
+    win_tag = f"ma{window_days}d" if window_days is not None else f"ma{window_months}m"
+    unit_tag = f"{sample_count}D" if window_days is not None else f"{sample_count}M"
+
+    entry_snap = f"{window_first_date}..{latest_date} ({unit_tag}) | {series_id} {win_tag}={ma_val:.4f}({pt.currency}) | {pt.source}"
+    latest_snap = (
+        f"{latest_date} | {series_id} close={close_val:.4f}, {win_tag}={ma_val:.4f}, "
+        f"ratio={ratio:.4f} ({pt.currency}) | {pt.source}"
+    )
+
+    return (
+        RuleEvalDetail(
+            metric=rule.metric,
+            status="OK",
+            passed=passed,
+            actual_value=ratio,
+            threshold=rule.threshold,
+            op=rule.op,
+            entry_snapshot=entry_snap,
+            latest_snapshot=latest_snap,
+            data_date=latest_date,
+            source=pt.source,
+            currency=pt.currency,
+            metadata={
+                "series_id": series_id,
+                "close": round(close_val, 6),
+                "ma": round(ma_val, 6),
+                "ratio": round(ratio, 6),
+                "window_months": window_months,
+                "window_days": window_days,
+                "sample_count": sample_count,
+                "as_of_date": latest_date,
+                "requested_as_of": as_of,
+                "source": pt.source,
+                "adjust": rule.adjust,
+            },
+        ),
+        None,
+        None,
+    )
+
+
 def _eval_single_rule(
     rule: RuleSpec,
     *,
@@ -85,9 +1061,32 @@ def _eval_single_rule(
     as_of: str,
     provider: SeriesProviderProtocol,
     cost_bps: float = 0.0,
+    qdii_shadow_path: Optional[Path] = None,
+    qdii_cache_dirs: Optional[Sequence[Path]] = None,
+    qdii_fetcher: Optional[Callable[[str, str], Any]] = None,
+    allow_live_qdii: bool = False,
 ) -> Tuple[RuleEvalDetail, Optional[float], Optional[float]]:
     """对单条 RuleSpec 求值，返回 (detail, primary_return_pct_decimal, primary_excess_pct_decimal)。"""
     entry_dt = rule.base_date or default_entry_date
+
+    if rule.metric == "qdii_premium":
+        return _eval_qdii_premium(
+            rule,
+            entry_dt=entry_dt,
+            as_of=as_of,
+            provider=provider,
+            qdii_shadow_path=qdii_shadow_path,
+            qdii_cache_dirs=qdii_cache_dirs,
+            qdii_fetcher=qdii_fetcher,
+            allow_live_qdii=allow_live_qdii,
+        )
+
+    if rule.metric == "ma_ratio":
+        return _eval_ma_ratio(
+            rule,
+            as_of=as_of,
+            provider=provider,
+        )
 
     if rule.metric == "return_pct":
         assert rule.symbol is not None
@@ -338,8 +1337,12 @@ def evaluate_spec(
     provider: SeriesProviderProtocol,
     mode: str = "settle",  # "settle" -> HIT/MISS, "kill" -> TRIGGERED/WATCHING
     cost_bps: float = 0.0,
+    qdii_shadow_path: Optional[Path] = None,
+    qdii_cache_dirs: Optional[Sequence[Path]] = None,
+    qdii_fetcher: Optional[Callable[[str, str], Any]] = None,
+    allow_live_qdii: bool = False,
 ) -> EvalOutcome:
-    """确定性求值 SpecV1。任何子规则 DATA_UNAVAILABLE 即 fail-closed 返回 DATA_UNAVAILABLE。"""
+    """确定性求值 SpecV1（兼容 v1.0 & v1.1）。任何子规则 DATA_UNAVAILABLE 即 fail-closed 返回 DATA_UNAVAILABLE。"""
     details: List[RuleEvalDetail] = []
     primary_return: Optional[float] = None
     primary_excess: Optional[float] = None
@@ -351,6 +1354,10 @@ def evaluate_spec(
             as_of=as_of,
             provider=provider,
             cost_bps=cost_bps,
+            qdii_shadow_path=qdii_shadow_path,
+            qdii_cache_dirs=qdii_cache_dirs,
+            qdii_fetcher=qdii_fetcher,
+            allow_live_qdii=allow_live_qdii,
         )
         details.append(detail)
         if primary_return is None and ret_dec is not None:

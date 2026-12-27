@@ -33,6 +33,10 @@ MIGRATED_MODULES = {
     "data_access.market.paper_portfolio",
     "data_access.market.qdii_screen",
     "data_access.market.settlement_series",
+    "data_access.content.rss_adapter",
+    "data_access.content.weread_adapter",
+    "data_access.content.feishu_inbox_adapter",
+    "data_access.content.official_filing_adapter",
 }
 
 CACHE_RESULT_MODULES = {
@@ -50,6 +54,15 @@ INFRASTRUCTURE_MODULES = {
     "data_access.source_registry",
     "data_access.source_scheduler",
     "data_access.market.fundamental_common",
+    "data_access.content.models",
+    "data_access.content.dedup",
+    "data_access.content.store",
+}
+
+# 本地工作区可能存在的未提交可选基础设施模块（CI 洁净检出中不存在时不报错）
+OPTIONAL_INFRASTRUCTURE_MODULES = {
+    "data_access.trade_ledger",
+    "data_access.market.trade_pricing",
 }
 
 # 尚未迁移到 DataResult 的存量模块（返回 dict 或裸 DataFrame）。
@@ -154,7 +167,12 @@ class MigrationGuardTest(unittest.TestCase):
             for path in (ROOT / "data_access").rglob("*.py")
             if path.name != "__init__.py" and "__pycache__" not in path.parts
         }
-        known = MIGRATED_MODULES | PENDING_MODULES | INFRASTRUCTURE_MODULES
+        known = (
+            MIGRATED_MODULES
+            | PENDING_MODULES
+            | INFRASTRUCTURE_MODULES
+            | {name for name in OPTIONAL_INFRASTRUCTURE_MODULES if module_path(name).exists()}
+        )
         self.assertEqual(set(), discovered - known)
         self.assertEqual(set(), known - discovered)
 

@@ -1,6 +1,7 @@
-"""客观判定与失效触发器 Machine-Readable Spec v1 解析与强校验。
+"""客观判定与失效触发器 Machine-Readable Spec v1.0 / v1.1 解析与强校验。
 
-支持 7 类大类资产确定性算子（可由 ALL / ANY 组合）：
+支持 9 类大类资产确定性算子（可由 ALL / ANY 组合）：
+  [v1.0 & v1.1]
   1. return_pct         标的区间含息复权涨跌幅（默认 adjust="hfq"）
   2. excess_return_pct  标的相对基准超额收益（严禁跨币种裸减）
   3. valuation_pct      估值水平或历史分位
@@ -8,6 +9,9 @@
   5. macro_rate         中美 10Y 国债收益率或利差
   6. drawdown           自起点或区间峰值的最大回撤（负小数，如 -0.15）
   7. price_level        标的或黄金价格阈值
+  [v1.1 新增]
+  8. qdii_premium       QDII 场内溢价率（百分点，如 5.0 表示 +5.0%，对应 R-002 红线）
+  9. ma_ratio           标的收盘价与均线比值 close / ma（默认 10 月均线，支持 window_months / window_days）
 """
 
 from __future__ import annotations
@@ -19,9 +23,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 SUPPORTED_VERSION = "1.0"
+SUPPORTED_VERSIONS = frozenset({"1.0", "1.1"})
 SUPPORTED_LOGICS = frozenset({"ALL", "ANY"})
 SUPPORTED_OPS = frozenset({">", ">=", "<", "<=", "==", "!="})
-SUPPORTED_METRICS = frozenset(
+V1_0_METRICS = frozenset(
     {
         "return_pct",
         "excess_return_pct",
@@ -32,8 +37,16 @@ SUPPORTED_METRICS = frozenset(
         "price_level",
     }
 )
+V1_1_ONLY_METRICS = frozenset(
+    {
+        "qdii_premium",
+        "ma_ratio",
+    }
+)
+SUPPORTED_METRICS = V1_0_METRICS | V1_1_ONLY_METRICS
 SUPPORTED_ADJUSTMENTS = frozenset({"hfq", "qfq", "none", "", "cumulative_nav"})
 SUPPORTED_DRAWDOWN_MODES = frozenset({"from_entry", "from_peak"})
+SUPPORTED_QDII_PREMIUM_TYPES = frozenset({"auto", "iopv", "static"})
 
 
 @dataclass(frozen=True)
@@ -48,6 +61,9 @@ class RuleSpec:
     mode: str = "from_entry"
     base_date: Optional[str] = None
     max_staleness_days: Optional[int] = None
+    window_months: Optional[int] = None
+    window_days: Optional[int] = None
+    premium_type: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {
@@ -61,7 +77,7 @@ class RuleSpec:
             out["benchmark"] = self.benchmark
         if self.series is not None:
             out["series"] = self.series
-        if self.metric in {"return_pct", "excess_return_pct", "drawdown", "price_level"}:
+        if self.metric in {"return_pct", "excess_return_pct", "drawdown", "price_level", "ma_ratio"}:
             out["adjust"] = self.adjust
         if self.metric == "drawdown":
             out["mode"] = self.mode
@@ -69,6 +85,12 @@ class RuleSpec:
             out["base_date"] = self.base_date
         if self.max_staleness_days is not None:
             out["max_staleness_days"] = self.max_staleness_days
+        if self.window_months is not None:
+            out["window_months"] = self.window_months
+        if self.window_days is not None:
+            out["window_days"] = self.window_days
+        if self.premium_type is not None:
+            out["premium_type"] = self.premium_type
         return out
 
 
@@ -107,7 +129,7 @@ def _strip_json_code_fence(text: str) -> str:
     return stripped
 
 
-def _validate_rule(raw: Any, index: int) -> Tuple[Optional[RuleSpec], List[str]]:
+def _validate_rule(raw: Any, index: int, *, version: str = "1.0") -> Tuple[Optional[RuleSpec], List[str]]:
     errors: List[str] = []
     prefix = f"rules[{index}]"
     if not isinstance(raw, dict):
@@ -116,6 +138,10 @@ def _validate_rule(raw: Any, index: int) -> Tuple[Optional[RuleSpec], List[str]]
     metric = str(raw.get("metric", "")).strip()
     if metric not in SUPPORTED_METRICS:
         errors.append(f"{prefix}.metric={metric!r} 不支持，允许: {sorted(SUPPORTED_METRICS)}")
+    elif metric in V1_1_ONLY_METRICS and version == "1.0":
+        errors.append(
+            f"{prefix}.metric={metric!r} 仅支持 Spec version='1.1'，当前 version='1.0'（请将顶层 version 升级为 '1.1'）"
+        )
 
     op = str(raw.get("op", "")).strip()
     if op not in SUPPORTED_OPS:
@@ -129,6 +155,8 @@ def _validate_rule(raw: Any, index: int) -> Tuple[Optional[RuleSpec], List[str]]
         threshold = float(threshold_raw)
         if not math.isfinite(threshold):
             errors.append(f"{prefix}.threshold 不能为 NaN/Inf")
+        elif metric == "ma_ratio" and threshold <= 0:
+            errors.append(f"{prefix}.threshold={threshold} 必须为正数（ma_ratio 为 close/ma 比值，如 1.0）")
 
     symbol = raw.get("symbol")
     if symbol is not None:
@@ -159,6 +187,44 @@ def _validate_rule(raw: Any, index: int) -> Tuple[Optional[RuleSpec], List[str]]
         if isinstance(max_staleness_days, bool) or not isinstance(max_staleness_days, int) or max_staleness_days < 0:
             errors.append(f"{prefix}.max_staleness_days 必须为非负整数")
 
+    window_months_raw = raw.get("window_months")
+    window_days_raw = raw.get("window_days")
+    window_months: Optional[int] = None
+    window_days: Optional[int] = None
+
+    if window_months_raw is not None:
+        if metric != "ma_ratio":
+            errors.append(f"{prefix}.window_months 仅适用于 ma_ratio 算子")
+        elif isinstance(window_months_raw, bool) or not isinstance(window_months_raw, int) or window_months_raw < 2:
+            errors.append(f"{prefix}.window_months 必须为 >= 2 的整数")
+        else:
+            window_months = window_months_raw
+
+    if window_days_raw is not None:
+        if metric != "ma_ratio":
+            errors.append(f"{prefix}.window_days 仅适用于 ma_ratio 算子")
+        elif isinstance(window_days_raw, bool) or not isinstance(window_days_raw, int) or window_days_raw < 2:
+            errors.append(f"{prefix}.window_days 必须为 >= 2 的整数")
+        else:
+            window_days = window_days_raw
+
+    if metric == "ma_ratio":
+        if window_months_raw is not None and window_days_raw is not None:
+            errors.append(f"{prefix} (ma_ratio) 不能同时指定 window_months 和 window_days")
+        elif window_months_raw is None and window_days_raw is None:
+            window_months = 10
+
+    premium_type_raw = raw.get("premium_type")
+    premium_type: Optional[str] = None
+    if premium_type_raw is not None:
+        premium_type = str(premium_type_raw).strip().lower()
+        if metric != "qdii_premium":
+            errors.append(f"{prefix}.premium_type 仅适用于 qdii_premium 算子")
+        elif premium_type not in SUPPORTED_QDII_PREMIUM_TYPES:
+            errors.append(
+                f"{prefix}.premium_type={premium_type!r} 不支持，允许: {sorted(SUPPORTED_QDII_PREMIUM_TYPES)}"
+            )
+
     # 按算子强校验必填标识
     if metric in {"return_pct", "drawdown", "price_level"} and not symbol:
         errors.append(f"{prefix} ({metric}) 必须提供 symbol（如 etf:510880 / gold:sge）")
@@ -167,6 +233,10 @@ def _validate_rule(raw: Any, index: int) -> Tuple[Optional[RuleSpec], List[str]]
             errors.append(f"{prefix} (excess_return_pct) 必须同时提供 symbol 和 benchmark")
     if metric in {"valuation_pct", "dividend_yield", "macro_rate"} and not (series or symbol):
         errors.append(f"{prefix} ({metric}) 必须提供 series（如 macro:US10Y / dy:csindex:000922）")
+    if metric == "qdii_premium" and not (series or symbol):
+        errors.append(f"{prefix} (qdii_premium) 必须提供 series 或 symbol（如 qdii:513500 / 513500）")
+    if metric == "ma_ratio" and not (series or symbol):
+        errors.append(f"{prefix} (ma_ratio) 必须提供 symbol 或 series（如 etf:562500 / idx:000300）")
 
     if errors or threshold is None:
         return None, errors
@@ -183,13 +253,16 @@ def _validate_rule(raw: Any, index: int) -> Tuple[Optional[RuleSpec], List[str]]
             mode=mode,
             base_date=base_date,
             max_staleness_days=max_staleness_days,
+            window_months=window_months,
+            window_days=window_days,
+            premium_type=premium_type,
         ),
         [],
     )
 
 
 def parse_spec(raw: Any) -> Tuple[Optional[SpecV1], List[str]]:
-    """解析并校验 Spec v1（支持 JSON 字符串或已反序列化的 dict）。"""
+    """解析并校验 Spec v1.0 / v1.1（支持 JSON 字符串或已反序列化的 dict）。"""
     if raw is None:
         return None, ["EMPTY"]
     if isinstance(raw, str):
@@ -210,8 +283,8 @@ def parse_spec(raw: Any) -> Tuple[Optional[SpecV1], List[str]]:
 
     errors: List[str] = []
     version = str(data.get("version", "")).strip()
-    if version != SUPPORTED_VERSION:
-        errors.append(f"version={version!r} 不支持，当前仅支持 {SUPPORTED_VERSION!r}")
+    if version not in SUPPORTED_VERSIONS:
+        errors.append(f"version={version!r} 不支持，允许: {sorted(SUPPORTED_VERSIONS)}")
 
     logic = str(data.get("logic", "ALL")).strip().upper()
     if logic not in SUPPORTED_LOGICS:
@@ -224,7 +297,7 @@ def parse_spec(raw: Any) -> Tuple[Optional[SpecV1], List[str]]:
 
     parsed_rules: List[RuleSpec] = []
     for i, item in enumerate(rules_raw):
-        rule, rule_errors = _validate_rule(item, i)
+        rule, rule_errors = _validate_rule(item, i, version=version)
         if rule_errors:
             errors.extend(rule_errors)
         elif rule is not None:
