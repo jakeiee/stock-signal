@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -35,11 +36,32 @@ from data_access.market.live_valuation import (
     fetch_live_index_valuation,
 )
 from data_access.market.settlement_series import SettlementSeriesProvider
+from decision_ops.alert_card import send_webhook_card
 
 
 DEFAULT_HOLDINGS_PATH = PROJECT_ROOT / "config" / "holdings.json"
 DEFAULT_TARGET_PATH = PROJECT_ROOT / "config" / "target_portfolio.json"
 DEFAULT_POSITION_CFG_PATH = PROJECT_ROOT / "config" / "position_config.json"
+
+
+def load_holdings_config(
+    holdings_path: Path = DEFAULT_HOLDINGS_PATH,
+    *,
+    env_json: Optional[str] = None,
+) -> Tuple[Dict[str, Any], str]:
+    """按优先级加载持仓快照：本地文件 > 环境变量 HOLDINGS_JSON > 空持仓降级模式。"""
+    if holdings_path and holdings_path.exists():
+        return json.loads(holdings_path.read_text(encoding="utf-8")), "local_file"
+
+    raw_env = env_json if env_json is not None else os.getenv("HOLDINGS_JSON", "")
+    raw_env = raw_env.strip()
+    if raw_env:
+        data = json.loads(raw_env)
+        if isinstance(data, dict) and isinstance(data.get("holdings"), list):
+            return data, "env_secret"
+        raise ValueError("HOLDINGS_JSON 格式无效：必须为包含 holdings 数组的 JSON 对象")
+
+    return {"updated": "N/A", "holdings": []}, "unavailable"
 
 
 def _rolling_percentile_last(series: pd.Series, window: int = 60, min_periods: int = 24) -> Optional[float]:
@@ -190,8 +212,9 @@ def build_monthly_brief(
     hk_max = float(caps.get("hk_cluster_max", 0.15))
 
     holdings = holdings_cfg.get("holdings") or []
+    holdings_available = len(holdings) > 0
     total_invested = sum(float(h.get("weight_pct", 0.0)) for h in holdings)
-    cash_weight = max(0.0, round(1.0 - total_invested, 4))
+    cash_weight = max(0.0, round(1.0 - total_invested, 4)) if holdings_available else 0.0
 
     bucket_weights = {
         "track_1a_fixed_income": cash_weight,
@@ -326,6 +349,7 @@ def build_monthly_brief(
 
     return {
         "as_of": as_of,
+        "holdings_available": holdings_available,
         "holdings_updated": holdings_cfg.get("updated"),
         "target_spec_id": target_cfg.get("spec_id"),
         "in_observation_window": in_observation,
@@ -388,34 +412,42 @@ def render_brief_markdown(brief: Dict[str, Any]) -> str:
     lines.append("")
 
     # 1. 三轨偏离总览
-    lines.extend([
-        "## 一、三轨偏离体检（现状 vs 75/25 终态）",
-        "",
-        "| 轨道 / 风险簇 | 当前占比 | 目标 / 上限 | 偏离度 | 状态 |",
-        "|---|---:|---:|---:|---|",
-        f"| **轨道 1A · 真固收+现金底仓** | `{b['track_1a_fixed_income']['current_pct']:.2f}%` | `≥ 45.0%` | `{b['track_1a_fixed_income']['gap_pct']:+.2f}%` | {'✅ 达标' if b['track_1a_fixed_income']['gap_pct'] >= 0 else '🔴 严重缺口'} |",
-        f"| **轨道 1B · 永续宽基核心** | `{b['track_1b_core_equity']['current_pct']:.2f}%` | `30.0%` | `{b['track_1b_core_equity']['gap_pct']:+.2f}%` | {'✅ 达标' if abs(b['track_1b_core_equity']['gap_pct']) <= 5 else '🟡 待触发建仓'} |",
-        f"| **轨道 2 · 高弹性趋势卫星** | `{b['track_2_satellite']['current_pct']:.2f}%` | `≤ 25.0%` | `{b['track_2_satellite']['gap_pct']:+.2f}%` | {'✅ 合规' if b['track_2_satellite']['gap_pct'] <= 0 else '🔴 严重超配'} |",
-        f"| **港股风险簇合计** | `{b['hk_cluster']['current_pct']:.2f}%` | `≤ {b['hk_cluster']['cap_pct']:.0f}%` | `{b['hk_cluster']['current_pct'] - b['hk_cluster']['cap_pct']:+.2f}%` | {'✅ 合规' if b['hk_cluster']['current_pct'] <= b['hk_cluster']['cap_pct'] else '🔴 超限'} |",
-        "",
-    ])
+    if brief.get("holdings_available", True):
+        lines.extend([
+            "## 一、三轨偏离体检（现状 vs 75/25 终态）",
+            "",
+            "| 轨道 / 风险簇 | 当前占比 | 目标 / 上限 | 偏离度 | 状态 |",
+            "|---|---:|---:|---:|---|",
+            f"| **轨道 1A · 真固收+现金底仓** | `{b['track_1a_fixed_income']['current_pct']:.2f}%` | `≥ 45.0%` | `{b['track_1a_fixed_income']['gap_pct']:+.2f}%` | {'✅ 达标' if b['track_1a_fixed_income']['gap_pct'] >= 0 else '🔴 严重缺口'} |",
+            f"| **轨道 1B · 永续宽基核心** | `{b['track_1b_core_equity']['current_pct']:.2f}%` | `30.0%` | `{b['track_1b_core_equity']['gap_pct']:+.2f}%` | {'✅ 达标' if abs(b['track_1b_core_equity']['gap_pct']) <= 5 else '🟡 待触发建仓'} |",
+            f"| **轨道 2 · 高弹性趋势卫星** | `{b['track_2_satellite']['current_pct']:.2f}%` | `≤ 25.0%` | `{b['track_2_satellite']['gap_pct']:+.2f}%` | {'✅ 合规' if b['track_2_satellite']['gap_pct'] <= 0 else '🔴 严重超配'} |",
+            f"| **港股风险簇合计** | `{b['hk_cluster']['current_pct']:.2f}%` | `≤ {b['hk_cluster']['cap_pct']:.0f}%` | `{b['hk_cluster']['current_pct'] - b['hk_cluster']['cap_pct']:+.2f}%` | {'✅ 合规' if b['hk_cluster']['current_pct'] <= b['hk_cluster']['cap_pct'] else '🔴 超限'} |",
+            "",
+        ])
 
-    # 2. 现有持仓 10M 均线体检
-    lines.extend([
-        "## 二、持仓明细与月频 10M 均线体检",
-        "",
-        "| 代码 | 名称 | 占比 | 现价 (`日期`) | 摊薄浮盈亏 | 10M均线 | 距10M | 状态标记 |",
-        "|---|---|---:|---:|---:|---:|---:|---|",
-    ])
-    for r in brief["holdings"]:
-        px_s = f"{r['price']:.3f} ({r['price_date']})" if r["price"] is not None else "DATA_UNAVAILABLE"
-        pnl_s = f"{r['pnl_pct']:+.1f}%" if r["pnl_pct"] is not None else "N/A"
-        ma_s = f"{r['ma10m']:.3f}" if r["ma10m"] is not None else "N/A"
-        dist_s = f"{r['dist_ma10m_pct']:+.1f}%" if r["dist_ma10m_pct"] is not None else "N/A"
-        flags_s = " / ".join(r["flags"]) if r["flags"] else "正常"
-        lines.append(f"| `{r['code']}` | {r['name']} | {r['weight_pct']:.2f}% | {px_s} | {pnl_s} | {ma_s} | {dist_s} | {flags_s} |")
-    lines.append(f"| `CASH` | 闲置现金 | {brief['cash_weight_pct']:.2f}% | — | — | — | — | 待转入 511360 |")
-    lines.append("")
+        # 2. 现有持仓 10M 均线体检
+        lines.extend([
+            "## 二、持仓明细与月频 10M 均线体检",
+            "",
+            "| 代码 | 名称 | 占比 | 现价 (`日期`) | 摊薄浮盈亏 | 10M均线 | 距10M | 状态标记 |",
+            "|---|---|---:|---:|---:|---:|---:|---|",
+        ])
+        for r in brief["holdings"]:
+            px_s = f"{r['price']:.3f} ({r['price_date']})" if r["price"] is not None else "DATA_UNAVAILABLE"
+            pnl_s = f"{r['pnl_pct']:+.1f}%" if r["pnl_pct"] is not None else "N/A"
+            ma_s = f"{r['ma10m']:.3f}" if r["ma10m"] is not None else "N/A"
+            dist_s = f"{r['dist_ma10m_pct']:+.1f}%" if r["dist_ma10m_pct"] is not None else "N/A"
+            flags_s = " / ".join(r["flags"]) if r["flags"] else "正常"
+            lines.append(f"| `{r['code']}` | {r['name']} | {r['weight_pct']:.2f}% | {px_s} | {pnl_s} | {ma_s} | {dist_s} | {flags_s} |")
+        lines.append(f"| `CASH` | 闲置现金 | {brief['cash_weight_pct']:.2f}% | — | — | — | — | 待转入 511360 |")
+        lines.append("")
+    else:
+        lines.extend([
+            "## 一、持仓快照状态（云端脱敏降级模式）",
+            "",
+            "> 未检测到本地 `config/holdings.json` 或云端 Secret `HOLDINGS_JSON`，本次仅输出核心宽基买点与宏观锚体检。在 GitHub Environment `LARK_APP` 新增 `HOLDINGS_JSON` 后即可解锁完整三轨偏离与 10M 均线持仓体检。",
+            "",
+        ])
 
     # 3. 永续宽基买点与宏观背景
     c3 = brief["core_buy_monitors"]["510300"]
@@ -444,6 +476,99 @@ def render_brief_markdown(brief: Dict[str, Any]) -> str:
         lines.append(f"- {item}")
     lines.append("")
     return "\n".join(lines)
+
+
+def render_feishu_card(brief: Dict[str, Any]) -> Dict[str, Any]:
+    """构造移动端友好的飞书交互卡片（不使用竖线表格，适配飞书卡片 Markdown）。"""
+    b = brief["buckets"]
+    obs = brief["observation_window"]
+    c3 = brief["core_buy_monitors"]["510300"]
+    c3v = c3["valuation"]
+    hd = brief["core_buy_monitors"]["512890"]
+    hdv = hd["valuation"]
+    mc = brief["macro"]
+    holdings_ok = brief.get("holdings_available", True)
+
+    lines: List[str] = [
+        f"**终态基准**：`{brief['target_spec_id']}` ｜ **持仓快照**：`{brief['holdings_updated']}`",
+    ]
+    if brief["in_observation_window"]:
+        lines.append(
+            f"⚠️ **1 个月静默观察期（`{obs['start']} ~ {obs['end']}`）**：本单仅体检与校准，实盘暂不动。"
+        )
+    lines.append("")
+
+    if holdings_ok:
+        lines.extend([
+            "**一、三轨偏离（现状 vs 75/25 终态）**",
+            f"- 轨道 1A 真固收+现金：**{b['track_1a_fixed_income']['current_pct']:.2f}%**（目标 ≥45%，偏离 `{b['track_1a_fixed_income']['gap_pct']:+.2f}%`）{'✅' if b['track_1a_fixed_income']['gap_pct'] >= 0 else '🔴'}",
+            f"- 轨道 1B 永续宽基核心：**{b['track_1b_core_equity']['current_pct']:.2f}%**（目标 30%，偏离 `{b['track_1b_core_equity']['gap_pct']:+.2f}%`）{'✅' if abs(b['track_1b_core_equity']['gap_pct']) <= 5 else '🟡'}",
+            f"- 轨道 2 趋势卫星：**{b['track_2_satellite']['current_pct']:.2f}%**（上限 ≤25%，偏离 `{b['track_2_satellite']['gap_pct']:+.2f}%`）{'✅' if b['track_2_satellite']['gap_pct'] <= 0 else '🔴'}",
+            f"- 港股风险簇合计：**{b['hk_cluster']['current_pct']:.2f}%**（上限 ≤{b['hk_cluster']['cap_pct']:.0f}%）{'✅' if b['hk_cluster']['current_pct'] <= b['hk_cluster']['cap_pct'] else '🔴'}",
+            "",
+            "**二、持仓 10M 均线体检**",
+        ])
+        for r in brief["holdings"]:
+            pnl_s = f"{r['pnl_pct']:+.1f}%" if r["pnl_pct"] is not None else "N/A"
+            dist_s = f"{r['dist_ma10m_pct']:+.1f}%" if r["dist_ma10m_pct"] is not None else "N/A"
+            flags_s = " / ".join(r["flags"]) if r["flags"] else "正常"
+            lines.append(
+                f"- `{r['code']}` {r['name']} `{r['weight_pct']:.1f}%`｜浮盈 `{pnl_s}`｜距10M `{dist_s}`｜{flags_s}"
+            )
+        lines.append(f"- `CASH` 闲置现金 `{brief['cash_weight_pct']:.2f}%`｜待转入 `511360`")
+        lines.append("")
+    else:
+        lines.extend([
+            "**一、持仓快照（云端脱敏模式）**",
+            "- 未配置 `HOLDINGS_JSON` Secret，本次仅推送核心宽基买点与宏观锚体检；在 GitHub `LARK_APP` 添加 `HOLDINGS_JSON` 即可解锁完整持仓偏离与 10M 均线明细。",
+            "",
+        ])
+
+    lines.extend([
+        "**三、永续宽基买点与宏观锚（R-004 / R-007）**",
+        f"- `510300` 沪深300：`{c3['price'] or 'DATA_UNAVAILABLE'}`｜5Y `PB+ERP` 贵度 **`{c3v.get('pb_erp_5y_expensiveness')}%`**（{c3v.get('signal_zone')}）→ {'🟢 已触发' if c3['triggered'] else '⏸️ 未触发'}",
+        f"- `512890` 红利低波：`{hd['price'] or 'DATA_UNAVAILABLE'}`｜中证调和 **PE2=`{hdv.get('pe2')}`** / **股息率2=`{hdv.get('dy2')}%`** → {'🟢 已触发' if hd['triggered'] else '⏸️ 未触发'}",
+        f"- 宏观锚：美10Y实际利率 `DFII10={mc.get('dfii10', 'DATA_UNAVAILABLE')}%`｜`DXY={mc.get('dxy', 'DATA_UNAVAILABLE')}`｜短融 `511360={brief['core_buy_monitors']['511360']['price']}`",
+        "",
+        "**四、本月交易指令（最多 2 笔）**",
+    ])
+    for idx, act in enumerate(brief["actions_max_2"], 1):
+        lines.append(f"{idx}. {act}")
+    lines.append("")
+    lines.append("**🚫 本月绝对禁止**")
+    for item in brief["forbid_list"]:
+        lines.append(f"- {item}")
+
+    if not holdings_ok:
+        template = "blue"
+    elif brief["in_observation_window"] or brief["breaches"]:
+        template = "orange"
+    else:
+        template = "green"
+
+    return {
+        "msg_type": "interactive",
+        "card": {
+            "header": {
+                "title": {"tag": "plain_text", "content": f"📋 月末调仓体检单 | {brief['as_of']}"},
+                "template": template,
+            },
+            "elements": [
+                {"tag": "markdown", "content": "\n".join(lines)},
+            ],
+        },
+    }
+
+
+def push_monthly_brief_feishu(
+    brief: Dict[str, Any],
+    *,
+    webhook_url: Optional[str] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """将月末调仓体检单作为飞书交互卡片推送到 FEISHU_WEBHOOK。"""
+    card = render_feishu_card(brief)
+    return send_webhook_card(card, webhook_url=webhook_url, dry_run=dry_run)
 
 
 def collect_live_market_data(
@@ -515,14 +640,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--position-config", type=Path, default=DEFAULT_POSITION_CFG_PATH)
     parser.add_argument("--output", type=Path, default=None, help="保存 Markdown 报告路径")
     parser.add_argument("--json", action="store_true", help="输出 JSON 格式")
+    parser.add_argument("--push-feishu", action="store_true", help="通过 FEISHU_WEBHOOK 推送飞书交互卡片")
+    parser.add_argument("--dry-run", action="store_true", help="干跑模式（构造卡片但不实际发 HTTP 请求）")
     args = parser.parse_args(argv)
 
-    holdings_cfg = json.loads(args.holdings.read_text(encoding="utf-8"))
+    holdings_cfg, holdings_source = load_holdings_config(args.holdings)
     target_cfg = json.loads(args.target.read_text(encoding="utf-8"))
     position_cfg = json.loads(args.position_config.read_text(encoding="utf-8"))
 
     market_data = collect_live_market_data(holdings_cfg, as_of=args.as_of)
     brief = build_monthly_brief(holdings_cfg, target_cfg, position_cfg, market_data, as_of=args.as_of)
+    brief["holdings_source"] = holdings_source
+
+    push_result: Optional[Dict[str, Any]] = None
+    if args.push_feishu:
+        push_result = push_monthly_brief_feishu(brief, dry_run=args.dry_run)
+        brief["feishu_push"] = push_result
 
     if args.json:
         text = json.dumps(brief, ensure_ascii=False, indent=2)
@@ -534,6 +667,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.output.write_text(text, encoding="utf-8")
 
     print(text)
+    if push_result is not None:
+        print(f"\n[feishu_push] {json.dumps(push_result, ensure_ascii=False)}", file=sys.stderr)
+        if not args.dry_run and not push_result.get("sent"):
+            return 1
     return 0
 
 

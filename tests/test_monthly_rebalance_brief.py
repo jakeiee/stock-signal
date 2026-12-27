@@ -10,7 +10,10 @@ from scripts.monthly_rebalance_brief import (
     build_monthly_brief,
     compute_csi300_5y_valuation,
     compute_monthly_ma10_status,
+    load_holdings_config,
+    push_monthly_brief_feishu,
     render_brief_markdown,
+    render_feishu_card,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +93,53 @@ class MonthlyRebalanceBriefTest(unittest.TestCase):
         self.assertFalse(b_post["in_observation_window"])
         self.assertLessEqual(len(b_post["actions_max_2"]), 2)
         self.assertTrue(any("159915" in a for a in b_post["actions_max_2"]))
+
+        # 3. 飞书卡片格式：合法 interactive 结构、移动端友好（无管道表格）、dry_run 零联网
+        card = render_feishu_card(b_obs)
+        self.assertEqual("interactive", card["msg_type"])
+        self.assertEqual("orange", card["card"]["header"]["template"])
+        md_body = card["card"]["elements"][0]["content"]
+        self.assertNotIn("|---|", md_body)
+        self.assertIn("PE2=`7.59`", md_body)
+        self.assertIn("562500", md_body)
+        push_res = push_monthly_brief_feishu(b_obs, dry_run=True)
+        self.assertTrue(push_res["dry_run"])
+        self.assertFalse(push_res["sent"])
+
+    def test_holdings_fallback_and_cloud_workflow_schedule(self):
+        # 无本地文件但提供 HOLDINGS_JSON Secret
+        cfg, src = load_holdings_config(
+            Path("/nonexistent/holdings.json"),
+            env_json='{"updated":"2026-12-27","holdings":[{"code":"510300","weight_pct":0.3}]}',
+        )
+        self.assertEqual("env_secret", src)
+        self.assertEqual(1, len(cfg["holdings"]))
+
+        # 本地文件与 Secret 均缺失：优雅降级为云端脱敏模式
+        cfg_empty, src_empty = load_holdings_config(Path("/nonexistent/holdings.json"), env_json="")
+        self.assertEqual("unavailable", src_empty)
+        self.assertEqual([], cfg_empty["holdings"])
+
+        target = json.loads((ROOT / "config" / "target_portfolio.json").read_text(encoding="utf-8"))
+        pos_cfg = json.loads((ROOT / "config" / "position_config.json").read_text(encoding="utf-8"))
+        market = {
+            "etf_trends": {"510300": {"price": 3.978}, "512890": {"price": 1.250}, "511360": {"price": 114.331}},
+            "csi300_val": {"available": True, "pe": 13.1, "pb": 1.36, "erp_pct": 6.08, "pb_erp_5y_expensiveness": 37.5, "signal_zone": "中性观望带"},
+            "h20269_val": {"available": True, "date": "2026-12-25", "pe2": 7.59, "dy2": 4.96},
+            "macro": {"dfii10": 2.86, "dfii10_date": "2026-12-22", "dxy": 106.12, "dxy_date": "2026-12-26"},
+        }
+        b_cloud = build_monthly_brief(cfg_empty, target, pos_cfg, market, as_of="2026-12-28")
+        self.assertFalse(b_cloud["holdings_available"])
+        card_cloud = render_feishu_card(b_cloud)
+        self.assertEqual("blue", card_cloud["card"]["header"]["template"])
+        self.assertIn("HOLDINGS_JSON", card_cloud["card"]["elements"][0]["content"])
+
+        # 校验每月 28 日云端定时工作流配置
+        wf = (ROOT / ".github" / "workflows" / "monthly-rebalance-brief.yml").read_text(encoding="utf-8")
+        self.assertIn("cron: '0 11 28 * *'", wf)
+        self.assertIn("FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}", wf)
+        self.assertIn("HOLDINGS_JSON: ${{ secrets.HOLDINGS_JSON }}", wf)
+        self.assertIn("--push-feishu", wf)
 
 
 if __name__ == "__main__":
