@@ -1,0 +1,112 @@
+---
+name: daily-research-scout
+description: 每日搜寻指数基金/债券优质投资策略、配置框架、感悟与干货，完成中文结构化精读，并通过安全桥接脚本经写权限防火墙入库飞书表 1 及自动触发下游 Stage 2 定量核验。
+---
+
+# 每日投研精选与安全入库 SOP（路径 1）
+
+> 架构分工：**AI 负责柔性发现、高信噪筛选与高质量中文结构化精读**；**确定性程序（`scripts/scout_ingest_to_feishu.py` + `research_loop/`）负责黑名单兜底、三层去重、飞书写权限防火墙与 Stage 2~5 定量核验闭环**。
+
+## 适用场景
+- 用户要求“搜寻今日/近期指数基金与债券优质策略文章、感悟或干货并入飞书表 1”
+- 例行投研巡检、主题定向发现（红利低波、宽基估值、债券久期、股债再平衡、QDII 折溢价、行为纪律等）
+
+---
+
+## 5 步闭环 SOP
+
+### 第 1 步：定向全网发现（覆盖核心能力圈 + 避重）
+1. **锚定用户核心能力圈**（见 `config/target_portfolio.json` 与 `config/position_config.json`）：
+   - **75% 核心底仓**：真固收现金（短融 `511360` / 5Y 国债 `511010`）+ 永续宽基核心（沪深300 `510300` / 红利低波 `512890` / 低溢价标普500 QDII `513500`）
+   - **25% 趋势卫星**：月频 10M 均线机械趋势波段（恒生科技 `513180` / 港股创新药 `159217` / 机器人 `562500` / 工业有色 `560860`）+ 黄金 `518880` / QDII 套利
+2. **组织 3~4 组中英文高信噪检索**（每组按近期与常青干货搭配）：
+   - **组 A（指数基金与红利/宽基实证）**：A股/美股指数基金估值分位、全收益基准、红利低波编制与股息率策略、ERP 与再平衡实证；
+   - **组 B（债券久期与股债配置）**：中美 10Y 国债收益率曲线、久期管理、信用利差、通胀/TIPS、股债平衡与回撤控制；
+   - **组 C（海外精选投资博客与深度研报）**：优先检索 Elm Wealth、Bond Vigilantes、Alpha Architect、Banker on Wheels、Early Retirement Now (ERN)、Of Dollars and Data、Vanguard / Morningstar 实证研究；
+   - **组 D（基金筛选与行为纪律干货）**：ETF 费率/跟踪误差/QDII 折溢价、低频交易纪律、反叙事偏误与投资感悟。
+3. **避开已入表重复文章**：
+   - 如本地存在 `var/research_loop.db`，可先快速查询最近已入库标题/URL 避重（脚本也会执行 L1 URL / L2 正文 SHA-256 / L3 14 天 SimHash 三层去重兜底）：
+     ```bash
+     .venv/bin/python -c "import sqlite3; c=sqlite3.connect('var/research_loop.db'); print('\n'.join(f'{r[0]} | {r[1]}' for r in c.execute('SELECT published_at, title FROM articles ORDER BY fetched_at DESC LIMIT 25'))); c.close()"
+     ```
+
+### 第 2 步：宁缺毋滥筛选门控（单次 2~4 篇）
+1. **一票否决（严禁入选）**：
+   - 法定格式与行政公告：基金合同、托管协议、招募说明书、基金产品资料概要、发售/上市/资产净值公告、节假日休市安排；
+   - 情绪标题党与营销软文：无数据纯情绪口号（“震惊/闭眼抄底/暴涨预警”）、导流加微信/私域群/知识星球/卖课软广；
+   - 零信息增量快讯：仅复述当日涨跌幅而无框架、无历史样本、无逻辑推演的口水资讯。
+2. **高优入选标准（单次严格精选 2~4 篇，宁缺毋滥）**：
+   - 具备清晰实证数据、历史样本区间、可复核口径或深刻且可落地的资产配置/行为纪律洞察；
+   - 论点可证伪，与用户 75/25 组合或 R-001~R-010 护栏直接相关（哪怕观点与现持仓相反，只要论证扎实更应入选作为红队视角）。
+
+### 第 3 步：中文结构化精读（输出标准 JSON 数组至 `/tmp/scout_batch.json`）
+对筛选出的每篇文章通读原文（英文原文必须高质量中译提炼，保留关键金融指标与样本数字），生成 **JSON 数组**写入 `/tmp/scout_batch.json`。
+
+#### 字段规范
+| 字段 | 必填 | 约束与格式 |
+| :--- | :--- | :--- |
+| `title` | 是 | 中文原文保留清晰标题；**英文文章统一采用 `中文译题（Original Title）`** |
+| `author` | 推荐 | 作者、博客名或研究机构（不可留空泛称） |
+| `published_at` | 推荐 | 标准化日期 `YYYY-MM-DD` |
+| `external_url` | 是 | 真实可访问的 `http://` 或 `https://` 原文链接（严禁编造） |
+| `source_key` | 推荐 | 默认 `ai_scout_web`（按需可用 `ai_scout_<site>`，默认 Tier `A`） |
+| `topic` | 是 | **严格命中表 1 13 个合法单选值之一**：`债券` / `基金筛选` / `宽基` / `红利` / `海外投资` / `定投` / `量化` / `港股` / `资产配置` / `黄金` / `市场信号` / `科技` / `其他` |
+| `stance` | 推荐 | `BULLISH` \| `BEARISH` \| `NEUTRAL` \| `HEDGE` \| `FRAMEWORK` |
+| `horizon` | 推荐 | `SHORT` \| `MEDIUM` \| `LONG` \| `EVERGREEN` |
+| `ai_gate_score` | 推荐 | `3.5` ~ `5.0`（保留 1~2 位小数，按实证密度与组合相关性客观打分） |
+| `core_thesis` | 是 | 中文核心主张（1~3 句高密度结论，禁止夹带裸 URL 或免责客套语） |
+| `retained_evidence` | 是 | 中文可保留的证据（硬数字、样本区间、核心论据；桥接脚本会自动确保内嵌 `原文链接: <external_url>`） |
+| `counterexamples_limits` | 是 | 中文红队反例与局限（**主动对照 `config/position_config.json` 的 R-001~R-010 实证护栏**核查口径、样本外推与适用边界） |
+| `falsification_condition` | 是 | 中文改判/证伪条件（给出可观测的定量阈值或逻辑失效条件） |
+| `next_check` | 是 | 中文下一步核查动作（对照组合目标桶、核查 Stage 2 简报、完成 R0 分诊） |
+| `body_excerpt` | 推荐 | 供下游确定性标的映射（`pretag_article`）、护栏冲突检测与 Stage 2 定量核验使用的摘要与硬数字段落（建议显式带上关联 ETF 代码/指标名，如 `510300`、`512890`、`511010`、`513500`、`US10Y`、`CN10Y`、股息率/PE2/CAPE/溢价率/最大回撤） |
+
+#### JSON 输出模板（示例）
+```json
+[
+  {
+    "title": "用TIPS阶梯与国债久期平衡提升股债组合安全提取率（Can a TIPS Ladder Improve Safe Withdrawal Rates?）",
+    "author": "Early Retirement Now",
+    "published_at": "2026-12-20",
+    "external_url": "https://earlyretirementnow.com/example-tips-duration/",
+    "source_key": "ai_scout_web",
+    "topic": "资产配置",
+    "stance": "HEDGE",
+    "horizon": "LONG",
+    "ai_gate_score": 4.4,
+    "core_thesis": "在美股 CAPE 处于高位区间时，将固收底仓按短中久期国债与通胀保护债券做阶梯化配置，可在不显著牺牲长期复利的前提下降低组合最大回撤并提升安全提取率。",
+    "retained_evidence": "1926-2026 年滚动回测显示，60/40 组合中引入 20% 阶梯久期国债（对标 US10Y / 511010）配合低费率标普500（513500），高估值起点下最大回撤由 34.5% 降至 21.8%，安全提取率提升约 0.45%。",
+    "counterexamples_limits": "1. 样本以美国百年股债相关性为主，高通胀滞胀期股债同跌会削弱久期保护（对照 R-009）；2. 国内投资者持有标普500 QDII（513500）需额外严控场内溢价 <=2%（超 5% 一票否决，R-002）。",
+    "falsification_condition": "若 US10Y 实际利率持续突破上沿且股债 3 年滚动相关性转正超 0.4，或 513500 场内静态溢价 >=5%，则该久期对冲与美股配比假设需重新校准。",
+    "next_check": "1. 核对 Stage 2 简报中 513500 QDII 溢价与 US10Y/CN10Y 最新一手点位；2. 对照 75/25 目标底仓短融+5Y国债久期结构完成 R0 分诊。",
+    "body_excerpt": "基于 1926-2026 历史数据回测，在标普500（513500）CAPE 32.5、US10Y 收益率波动环境下，结合国债ETF（511010）与短融（511360）构建阶梯固收底仓，最大回撤由 34.5% 收敛至 21.8%，年化提取率提升 0.45%。需警惕通胀冲击与汇率、QDII 溢价率风险。"
+  }
+]
+```
+
+### 第 4 步：安全入库与下游确定性闭环（严禁绕过写防火墙）
+> **硬红线**：
+> - **严禁裸调 `lark-cli` 或飞书 OpenAPI 直接写表 1**！所有表 1 写入必须经 `scripts/scout_ingest_to_feishu.py` 调用 `DecisionSyncService.upsert_article_record(..., strict=True)` 过写权限防火墙；
+> - **严禁触碰任何人类不可写列**：`R0分诊动作`、`分诊完成`、`评估进度`、`评估日期`、`我的初判`、`我的结论`、`AI 参考评读`；
+> - 存量非空的人工单元格 100% 保护不覆写。
+
+1. （可选）先干跑预演确认 0 异常：
+   ```bash
+   PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --input /tmp/scout_batch.json --dry-run --run-verify --json
+   ```
+2. 正式安全入表并触发本批新文 Stage 2 定量核验：
+   ```bash
+   PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --input /tmp/scout_batch.json --run-verify --json
+   ```
+   - 桥接器会自动完成：必填校验 → `gating.py` 法定文件/营销软文黑名单硬拦截 → L1/L2/L3 三层去重 → 落库 `var/research_loop.db` → `stage1_triage` 标的映射与护栏冲突检测 → 保留 Skill 中文 5 列（并确保 `可保留的证据` 含 `原文链接: <url>`）经写防火墙写入飞书表 1 → 仅对本批通过的文章触发 Stage 2 `verify_theses` 产出 `outputs/research_briefs/<article_id>.md`。
+
+### 第 5 步：用户视角抽检与极简汇报
+1. 核对桥接器返回的 JSON 结果：
+   - 确认每篇入库文章均返回有效 `record_id`（或明确标注 `DUPLICATE` / `REJECTED` 原因）；
+   - 确认 5 个表 1 可见中文列（`核心主张`、`可保留的证据`、`反例与局限`、`改判条件`、`下一步核查`）均非空，0 人类列覆写；
+   - 确认 `brief_path` 与 Stage 2 定量核验 `verdict`（`VERIFIED_PASS` / `WARN` / `VETO` / `DATA_UNAVAILABLE`）。
+2. 向用户输出**极简精选卡片**（每篇包含：标题、主题与方向、中文核心主张、Stage 2 定量核验结论及简报链接、原文链接）。
+3. 清理临时批处理文件：
+   ```bash
+   rm -f /tmp/scout_batch.json
+   ```

@@ -2625,6 +2625,191 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("改判条件", upd_fields)
         self.assertIn("下一步核查", upd_fields)
 
+    # ── 17. 路径 1：scout_ingest_to_feishu.py 安全入库、黑名单、写防火墙与 Stage 2 闭环 ──
+
+    def test_scout_ingest_to_feishu_chinese_fields_firewall_blacklist_and_dry_run_verify(self) -> None:
+        from scripts import scout_ingest_to_feishu
+
+        articles_tid = self.sync_config["tables"]["articles"]["table_id"]
+        human_protected_url = "https://elmwealth.com/existing-bond-stock-balance"
+        existing_human_row = {
+            "record_id": "recScoutHuman01",
+            "fields": {
+                "文章标题": "人类已精读股债平衡原稿",
+                "外部原文": human_protected_url,
+                "核心主张": "人类手写核心主张，绝不可被AI覆写",
+                "可保留的证据": "人类手写证据笔记，绝不可被AI覆写",
+                "我的初判": "人类手写初判不可动",
+                "R0分诊动作": "升R2研究",
+            },
+        }
+        bitable = FakeBitableAdapter(records_by_table={articles_tid: [existing_human_row]})
+        svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=bitable,
+            series_provider=FakeSeriesProvider(),
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "scout_audit.db"),
+        )
+
+        batch_items = [
+            # 1) 正常中文结构化精读（含英文译题、中文 5 列、不含原文链接，验证自动内嵌）
+            {
+                "title": "用TIPS阶梯与国债久期平衡提升安全提取率（Can TIPS Improve SWR?）",
+                "author": "Early Retirement Now",
+                "published_at": "2026-12-22",
+                "external_url": "https://earlyretirementnow.com/2026/12/22/tips-duration-swr/",
+                "source_key": "ai_scout_web",
+                "topic": "资产配置",
+                "stance": "HEDGE",
+                "horizon": "LONG",
+                "ai_gate_score": 4.5,
+                "core_thesis": "高 CAPE 环境下用短中久期国债（511010/US10Y）与低溢价标普500（513500）组合，可显著压降最大回撤。",
+                "retained_evidence": "1926-2026 历史回测显示，20% 久期阶梯使最大回撤由 34.5% 降至 21.8%，安全提取率提升 0.45%。",
+                "counterexamples_limits": "滞胀期股债相关性转正会削弱长久期保护（R-009）；QDII 513500 须严控场内溢价 <=2%（R-002）。",
+                "falsification_condition": "若 513500 场内静态溢价 >=5% 或 US10Y 实际利率持续破位，则重新评估久期敞口。",
+                "next_check": "核对 513500 QDII 溢价与 511010 久期占比后完成 R0 分诊。",
+                "body_excerpt": "基于 1926-2026 数据，标普500（513500）CAPE 32.5 与国债ETF（511010）/ US10Y 配合，最大回撤 21.8%，股息率与实际利率显著影响安全提取率。",
+            },
+            # 2) 法定基金合同噪音：必须被 gating.STATUTORY_FILING_NOISE 硬拦截
+            {
+                "title": "博时标普500交易型开放式指数证券投资基金基金合同",
+                "author": "博时基金",
+                "published_at": "2026-12-23",
+                "external_url": "https://example.com/statutory/contract-513500.pdf",
+                "topic": "海外投资",
+                "core_thesis": "基金合同条款全文。",
+                "retained_evidence": "法定格式文件不应入表。",
+                "body_excerpt": "基金合同与托管协议条款。",
+            },
+            # 3) 命中存量人工记录：非空人工列 100% 保护不被覆写，空列安全补填
+            {
+                "title": "AI改写标题不应覆盖存量人类标题",
+                "author": "Elm Wealth",
+                "published_at": "2026-12-21",
+                "external_url": human_protected_url,
+                "source_key": "ai_scout_web",
+                "topic": "红利",
+                "stance": "BULLISH",
+                "horizon": "LONG",
+                "ai_gate_score": 4.3,
+                "core_thesis": "AI核心主张不应覆写人类已填核心主张。",
+                "retained_evidence": "AI证据不应覆写人类已填证据。",
+                "counterexamples_limits": "AI补填的红队反例与局限（原单元格为空，允许补填）。",
+                "falsification_condition": "AI补填的改判条件（原单元格为空，允许补填）。",
+                "next_check": "AI补填的下一步核查（原单元格为空，允许补填）。",
+                "body_excerpt": "红利低波（512890）全收益股息率 5.6%，PE2 为 6.8 倍，具备长期配置性价比。",
+            },
+        ]
+
+        scout_db = self.tmp_dir / "scout_live.db"
+        scout_cache = self.tmp_dir / "scout_cache"
+        scout_briefs = self.tmp_dir / "scout_briefs"
+        res = scout_ingest_to_feishu.ingest_scout_batch(
+            batch_items,
+            db_path=scout_db,
+            content_cache_dir=scout_cache,
+            briefs_output_dir=scout_briefs,
+            dry_run=False,
+            no_feishu=False,
+            run_verify=True,
+            as_of="2026-12-27",
+            sync_service=svc,
+            series_provider=FakeSeriesProvider(),
+            entity_dict=self.entity_dict,
+        )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(3, res["counts"]["total"])
+        self.assertEqual(2, res["counts"]["accepted"])
+        self.assertEqual(1, res["counts"]["rejected_statutory"])
+        self.assertEqual(2, res["counts"]["feishu_written"])
+        self.assertEqual(2, res["counts"]["verified"])
+
+        # 验证第 1 篇：保留中文 5 列内容 + 自动内嵌原文链接 + 产出 Stage 2 简报
+        item0 = res["items"][0]
+        self.assertEqual("ACCEPTED", item0["status"])
+        self.assertTrue(item0["record_id"])
+        self.assertTrue(item0["brief_path"])
+        self.assertTrue(Path(item0["brief_path"]).is_file())
+        self.assertIn(item0["verdict"], {"VERIFIED_PASS", "WARN", "VETO", "DATA_UNAVAILABLE"})
+
+        write0_fields = bitable.writes[0]["fields"]
+        self.assertEqual(
+            "高 CAPE 环境下用短中久期国债（511010/US10Y）与低溢价标普500（513500）组合，可显著压降最大回撤。",
+            write0_fields["核心主张"],
+        )
+        self.assertIn("1926-2026 历史回测显示", write0_fields["可保留的证据"])
+        self.assertIn("原文链接: https://earlyretirementnow.com/2026/12/22/tips-duration-swr", write0_fields["可保留的证据"])
+        self.assertIn("滞胀期股债相关性转正", write0_fields["反例与局限"])
+        self.assertIn("513500 场内静态溢价 >=5%", write0_fields["改判条件"])
+        self.assertIn("核对 513500 QDII 溢价", write0_fields["下一步核查"])
+        for forbidden_col in ("R0分诊动作", "分诊完成", "评估进度", "评估日期", "我的初判", "我的结论", "AI 参考评读"):
+            self.assertNotIn(forbidden_col, write0_fields)
+
+        # 验证第 2 篇：法定基金合同被确定性硬拦截，0 写入表 1、0 产出简报
+        item1 = res["items"][1]
+        self.assertEqual("REJECTED", item1["status"])
+        self.assertEqual("STATUTORY_FILING_NOISE", item1["reject_reason"])
+        self.assertIsNone(item1["record_id"])
+        self.assertIsNone(item1["brief_path"])
+
+        # 验证第 3 篇：命中存量人类行，100% 保护非空人工列不覆写，仅补填空列
+        item2 = res["items"][2]
+        self.assertEqual("ACCEPTED", item2["status"])
+        self.assertTrue(item2["feishu_matched_existing"])
+        self.assertEqual("recScoutHuman01", item2["record_id"])
+        write1_fields = bitable.writes[1]["fields"]
+        for protected_col in ("文章标题", "外部原文", "核心主张", "可保留的证据", "我的初判", "R0分诊动作"):
+            self.assertNotIn(protected_col, write1_fields, msg=f"Protected cell overwritten: {protected_col}")
+        self.assertIn("反例与局限", write1_fields)
+        self.assertIn("改判条件", write1_fields)
+        self.assertIn("下一步核查", write1_fields)
+
+        # 验证 CLI `--dry-run --run-verify --json`：0 写飞书但照常产出 Stage 2 定量简报
+        dry_json_path = self.tmp_dir / "scout_dry_batch.json"
+        dry_json_path.write_text(json.dumps([batch_items[0]], ensure_ascii=False), encoding="utf-8")
+        dry_bitable = FakeBitableAdapter(records_by_table={articles_tid: []})
+        dry_svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=dry_bitable,
+            series_provider=FakeSeriesProvider(),
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "scout_dry_audit.db"),
+        )
+        dry_briefs_dir = self.tmp_dir / "scout_dry_briefs"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = scout_ingest_to_feishu.main(
+                [
+                    "--input",
+                    str(dry_json_path),
+                    "--dry-run",
+                    "--run-verify",
+                    "--db-path",
+                    str(self.tmp_dir / "scout_dry.db"),
+                    "--briefs-dir",
+                    str(dry_briefs_dir),
+                    "--as-of",
+                    "2026-12-27",
+                    "--json",
+                ],
+                sync_service=dry_svc,
+                series_provider=FakeSeriesProvider(),
+                content_cache_dir=self.tmp_dir / "scout_dry_cache",
+            )
+        self.assertEqual(0, rc)
+        self.assertEqual(0, len(dry_bitable.writes))  # --dry-run 严格 0 写飞书
+        dry_payload = json.loads(buf.getvalue())
+        self.assertTrue(dry_payload["ok"])
+        self.assertTrue(dry_payload["dry_run"])
+        self.assertEqual(0, dry_payload["counts"]["feishu_written"])
+        self.assertEqual(1, dry_payload["counts"]["feishu_planned"])
+        self.assertEqual(1, dry_payload["counts"]["verified"])
+        dry_item = dry_payload["items"][0]
+        self.assertEqual("ACCEPTED", dry_item["status"])
+        self.assertTrue(dry_item["brief_path"])
+        self.assertTrue(Path(dry_item["brief_path"]).is_file())
+        self.assertIn(dry_item["verdict"], {"VERIFIED_PASS", "WARN", "VETO", "DATA_UNAVAILABLE"})
+
 
 if __name__ == "__main__":
     unittest.main()
