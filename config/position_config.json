@@ -1,6 +1,6 @@
 {
-  "_comment": "仓位管理系统配置文件 - Position Manager Configuration (v2.1 数学红线、低频纪律与9条实证铁律版)",
-  "_description": "基于真实回撤底线(-30%痛感线 → 组合目标极端回撤≤25%)、相关性簇风险贡献、低频交易纪律与 R-001~R-009 实证铁律的配置规则",
+  "_comment": "仓位管理系统配置文件 - Position Manager Configuration (v2.2 双轨75/25终态 + 21年全周期固收纠偏 + 10M趋势卫星版)",
+  "_description": "基于21年全周期回撤压测(-30%痛感线)、75%核心底仓(45-50%真固收+25-30%永续宽基)+25%月频10M趋势波段卫星与 R-001~R-009 实证铁律的配置规则（详见 config/target_portfolio.json）",
   "_updated": "2026-12-27",
 
   "low_frequency_discipline": {
@@ -67,18 +67,24 @@
   },
 
   "risk_cluster_caps": {
-    "description": "按真实相关性簇（而非ETF个数）与风险贡献设硬上限，杜绝假分散与假防守",
-    "true_defensive_floor": 0.30,
-    "true_defensive_target": 0.40,
-    "true_defensive_assets": ["511360", "512890", "510880"],
-    "hk_cluster_max": 0.30,
+    "description": "按21年全周期实证纠偏：真固收现金与红利股票物理分离；双轨75/25终态上限防单一簇击穿-30%痛感线",
+    "true_fixed_income_floor": 0.45,
+    "true_fixed_income_target": 0.45,
+    "true_defensive_floor": 0.45,
+    "true_defensive_target": 0.45,
+    "true_defensive_assets": ["511360", "511010", "511020"],
+    "core_perpetual_equity_target": 0.30,
+    "core_perpetual_equity_assets": ["510300", "512890", "510880", "513500"],
+    "satellite_trend_max": 0.25,
+    "satellite_trend_rule": "monthly_10m_ma_filter",
+    "hk_cluster_max": 0.15,
     "hk_cluster_assets": ["513180", "159217", "513090"],
-    "a_high_beta_cluster_max": 0.35,
+    "a_high_beta_cluster_max": 0.18,
     "a_high_beta_cluster_assets": ["562500", "560860", "159915"],
-    "single_sector_etf_max": 0.15,
-    "single_holding_risk_contrib_max": 0.25,
+    "single_sector_etf_max": 0.10,
+    "single_holding_risk_contrib_max": 0.20,
     "gold_satellite_max": 0.10,
-    "notes": "560860工业有色近1年波动43.9%、与成长股相关性0.46~0.56，已从防守移回高波顺周期进攻簇；518880黄金波动30.2%且与有色相关性0.62，仅作卫星仓"
+    "notes": "2026-12-27 21年全周期纠偏：512890红利低波本质仍是低波股票（2015股灾仍同跌），已从真固收移至永续宽基核心桶；真固收底仓限定短融/国债(>=45%)；高弹性卫星硬上限25%（单标<=10%）并强制挂月频10月均线机械趋势过滤。"
   },
 
   "market_configs": {
@@ -117,26 +123,26 @@
 
   "style_configs": {
     "high_elasticity": {
-      "name": "高弹性进攻（科技/成长/医药/强周期有色）",
-      "max_allocation": 0.60,
+      "name": "轨道2·高弹性趋势波段卫星（硬上限25%+月频10M均线）",
+      "max_allocation": 0.25,
       "volatility_level": "high",
-      "description": "科技、互联网、创新药、机器人、工业有色等年化波动25%~45%的高弹性赛道（合计≤60%，稳健档≤55%）",
-      "example_etfs": ["513180", "159217", "562500", "560860", "513090", "159915"]
+      "description": "机器人、工业有色、恒生科技、港股创新药等高弹性行业/风格ETF：总上限<=25%、单标<=10%、港股簇<=15%，每月末检查10月均线（站上持有、跌破切回511360）",
+      "example_etfs": ["562500", "560860", "513180", "159217"]
     },
     "high_dividend": {
-      "name": "真防守底仓（短融现金 + 红利低波）",
-      "min_allocation": 0.30,
-      "max_allocation": 0.50,
+      "name": "轨道1A·真固收与现金底仓（短融+国债，唯一零/低回撤防守）",
+      "min_allocation": 0.45,
+      "max_allocation": 0.60,
       "volatility_level": "low",
-      "description": "与科技成长负相关/零相关的真防守垫：511360短融ETF(波动0.1%) + 512890红利低波(波动12.6%，与机器人相关性-0.37)",
-      "example_etfs": ["511360", "512890", "510880"]
+      "description": "511360短融ETF(默认停泊库)+511010/511020国债ETF(利率回升后拉久期)；所有未触发建仓条件的权益资金默认停泊511360吃息",
+      "example_etfs": ["511360", "511010", "511020"]
     },
     "balanced": {
-      "name": "均衡宽基与卫星对冲",
+      "name": "轨道1B·永续宽基核心（沪深300+红利低波+低溢价标普500）",
       "max_allocation": 0.30,
       "volatility_level": "medium",
-      "description": "沪深300、标普500、黄金ETF(≤10%卫星仓)",
-      "example_etfs": ["510300", "513500", "518880"]
+      "description": "25%~30%永续宽基核心：510300(5Y PB+ERP择时) + 512890(低位/PE2<=7.2分批建) + 513500(QDII溢价<=2%时建)",
+      "example_etfs": ["510300", "512890", "513500"]
     }
   },
 

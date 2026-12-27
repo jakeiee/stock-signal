@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "spec_id": "dual-track-75-25-v1.0",
+  "status": "observation_phase_no_immediate_trades",
+  "locked_at": "2026-12-27",
+  "observation_window": {
+    "start": "2026-12-27",
+    "end": "2027-01-31",
+    "rule": "前1个月实盘持仓暂不动，先观察飞书自动盯盘告警节奏与月度窗口信号；2027-01-31 月末复盘后再决定是否启动 Step 1 过渡调仓"
+  },
+  "investor_constraints": {
+    "horizon_years": 5,
+    "external_cash_inflows": false,
+    "max_pain_drawdown": -0.30,
+    "target_extreme_drawdown_cap": -0.25,
+    "trading_cadence": "monthly",
+    "max_discretionary_trades_per_month": 2,
+    "rebalance_band_pct": 0.05
+  },
+  "empirical_basis": {
+    "long_cycle_21y": {
+      "sample": "2005-05 ~ 2026-12 (260 months, includes 2008 GFC, 2015 crash, 2018, 2021-2024 bear)",
+      "40_global_eq_60_bond": {"cagr": 0.0694, "mdd": -0.2242, "source": "docs/research/portfolio_rebuild_final_2026-12-11.md"},
+      "50_global_eq_50_fixed": {"cagr": 0.064, "mdd": -0.303, "note": "price-index proxy; ~7.2% with dividends"}
+    },
+    "multi_cycle_13y": {
+      "sample": "2013-12 ~ 2026-12 (3,304 trading days, includes 2015, 2018, 2020, 2021-2024)",
+      "current_proxy_95_highbeta": {"cagr": 0.038, "vol": 0.211, "mdd": -0.493},
+      "global_balanced_40fix_45core_15sat": {"cagr": 0.070, "vol": 0.090, "mdd": -0.212}
+    },
+    "satellite_10m_trend_backtest": {
+      "rule": "每月末最后1个交易日收盘价 > 10个月均线持有，跌破10个月均线无条件切回 511360 短融",
+      "annual_trades_per_etf": "1.4 ~ 2.7",
+      "evidence": {
+        "159915_15y": "CAGR +9.4% vs B&H +9.1%; 2019-2026 MDD -37.7% vs -56.5%",
+        "513180_5.5y": "CAGR +3.7% vs B&H -10.5%; MDD -27.7% vs -54.8%",
+        "513090_6.7y": "CAGR +5.5% vs B&H +2.3%; MDD -28.9% vs -42.2%",
+        "562500_5.0y": "CAGR +4.9% vs B&H +5.4%; MDD -29.0% vs -38.3%",
+        "560860_3.8y": "CAGR +17.1% vs B&H +8.2%; MDD -29.3% vs -50.1%"
+      }
+    }
+  },
+  "target_architecture": {
+    "name": "75%核心压舱底仓 + 25%月频10M趋势波段卫星（双轨终态）",
+    "tracks": {
+      "track_1_core_fixed_income": {
+        "name": "真固收与现金底仓（唯一零/低回撤防守垫，严禁把红利股票混入此桶）",
+        "target_weight": 0.45,
+        "range": [0.45, 0.50],
+        "assets": [
+          {
+            "code": "511360",
+            "name": "短融ETF",
+            "target_weight": 0.25,
+            "role": "现金停泊库与所有未触发权益/长债资金的默认归宿（T+0，波动0.1%）"
+          },
+          {
+            "code": "511010",
+            "name": "国债ETF(5年)",
+            "target_weight": 0.20,
+            "role": "中久期利率防守垫；当前利率偏低时资金暂全停 511360，待 CN10Y 回升至 >=2.0% 再分批建仓"
+          }
+        ]
+      },
+      "track_1_core_perpetual_equity": {
+        "name": "永续宽基核心（中长期估值/股息驱动，不追高、未触发前资金停 511360）",
+        "target_weight": 0.30,
+        "range": [0.25, 0.30],
+        "assets": [
+          {
+            "code": "510300",
+            "name": "沪深300ETF",
+            "target_weight": 0.10,
+            "entry_rule": "5年滚动 PB+ERP 贵度 <= 25%（或蛋卷 val:danjuan:H00300.CSI:pb <= 1.25 / etf:510300 <= 3.833 企稳）分2批建仓",
+            "trim_rule": "5年滚动 PB+ERP 贵度 >= 75% 减至该桶目标的 20%"
+          },
+          {
+            "code": "512890",
+            "name": "红利低波ETF",
+            "target_weight": 0.10,
+            "entry_rule": "etf:512890 <= 1.213 或 中证官方调和PE val:csindex:H30269:pe2 <= 7.20 且股息率2 >= 5.1% 分2批建仓；PE处历史最贵20%时严禁追高",
+            "trim_rule": "R-003 编制修订后历史分位折价参考；当股息率与 CN10Y 利差 < 2.2% 时停止加仓/减半"
+          },
+          {
+            "code": "513500",
+            "name": "标普500ETF(或低溢价美股QDII)",
+            "target_weight": 0.10,
+            "entry_rule": "满足 R-002 场内QDII溢价 <= 2.0%（>5%一票否决）且 Shiller CAPE <= 28 或 Real ECY >= 2.5% 分批建仓；未达标前 10% 资金停 511360",
+            "trim_rule": "溢价 > 8% 或 CAPE > 38 时减仓回 511360"
+          }
+        ]
+      },
+      "track_2_satellite_trend": {
+        "name": "高弹性趋势波段卫星（硬上限25%，强制挂月频10月均线机械安全带）",
+        "target_weight": 0.25,
+        "max_weight": 0.25,
+        "single_etf_max": 0.10,
+        "hk_cluster_max": 0.15,
+        "trend_rule": {
+          "cadence": "每月末最后1个交易日收盘确认",
+          "hold_condition": "收盘价 > 10个月均线",
+          "exit_condition": "收盘价 <= 10个月均线 → 下一交易日切回 511360 短融，不扛单、不左侧补仓"
+        },
+        "candidate_pool": [
+          {"code": "562500", "name": "机器人ETF华夏", "cap": 0.10, "cluster": "A_high_beta"},
+          {"code": "560860", "name": "工业有色ETF万家", "cap": 0.08, "cluster": "commodity_high_beta"},
+          {"code": "513180", "name": "恒生科技ETF华夏", "cap": 0.10, "cluster": "HK_high_beta"},
+          {"code": "159217", "name": "港股通创新药ETF工银", "cap": 0.08, "cluster": "HK_high_beta"}
+        ],
+        "exit_watchlist": [
+          {"code": "159915", "name": "创业板ETF易方达", "target": 0.0, "reason": "与510300相关性+0.89高度重合，且当前浮亏仅-2.3%，观察期后优先无痛清出"},
+          {"code": "513090", "name": "香港证券ETF易方达", "target": 0.0, "reason": "非核心高波港股券商，与恒科高度同源，等反弹至10M均线(>=1.719)或成本附近逐步清出"}
+        ]
+      }
+    }
+  },
+  "transition_plan_after_observation": {
+    "precondition": "完成 2026-12-27 ~ 2027-01-31 一个月告警观察期，期间不新增任何高波左侧补仓",
+    "step_1_painless_defense": {
+      "goal": "不割深套仓，先用平本/轻伤反弹仓建出 20%+ 真固收底仓",
+      "actions": [
+        "清仓 159915 创业板（现占7.28%，仅浮亏-2.3%）→ 转入 511360",
+        "将 562500 机器人（现占22.75%）减仓至 <=15%（释放~7.75%）→ 转入 511360",
+        "将 5.44% 闲置现金转入 511360（合计真固收达到 ~20.5%）"
+      ]
+    },
+    "step_2_rebound_trim_overweights": {
+      "goal": "深套超配仓仅在触发飞书表2预设反弹线/10M均线时分批减至单标上限(<=10%)内，把真固收推向 45%",
+      "triggers_as_of_2026_12_25": {
+        "562500": {"ma10m": 0.966, "target_cap": 0.10},
+        "560860": {"rebound_trim": 1.323, "ma10m": 1.489, "risk_guard": 1.025, "target_cap": 0.08},
+        "513180": {"rebound_trim": 0.552, "risk_guard": 0.411, "target_cap": 0.10},
+        "159217": {"ma10m": 1.136, "rebound_trim": 1.220, "target_cap": 0.08},
+        "513090": {"ma10m": 1.719, "target_cap": 0.00}
+      }
+    },
+    "step_3_deploy_core_equity_on_signal": {
+      "goal": "真固收站稳后，按飞书表2估值触发器从 511360 分批建 510300 / 512890 / 低溢价 513500"
+    }
+  }
+}
