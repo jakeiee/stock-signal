@@ -55,6 +55,8 @@ description: 每日搜寻指数基金/债券优质投资策略、配置框架、
 | `horizon` | 推荐 | `SHORT` \| `MEDIUM` \| `LONG` \| `EVERGREEN` |
 | `ai_gate_score` | 推荐 | `3.5` ~ `5.0`（保留 1~2 位小数，按实证密度与组合相关性客观打分） |
 | `core_thesis` | 是 | 中文核心主张（1~3 句高密度结论，禁止夹带裸 URL 或免责客套语） |
+| `executable_rules` | 是（强烈要求） | 字符串数组：提炼原文的**具体可执行操作规则/方法步骤**（哪怕读者没看过原文也能直接看懂并照做，例如“每月末收盘：价格 > 10个月均线 → 持有股票；价格 ≤ 10个月均线 → 切回短融 511360”） |
+| `claim_comparisons` | 可选 | 对照数组（每项含 `claim` / `live_data` / `verdict` / `implication`），用于简报第 2 节将原文观点与本组合一手实盘数据逐条核对；不传时由 Stage 2 自动生成 |
 | `retained_evidence` | 是 | 中文可保留的证据（硬数字、样本区间、核心论据；桥接脚本会自动确保内嵌 `原文链接: <external_url>`） |
 | `counterexamples_limits` | 是 | 中文红队反例与局限（**主动对照 `config/position_config.json` 的 R-001~R-010 实证护栏**核查口径、样本外推与适用边界） |
 | `falsification_condition` | 是 | 中文改判/证伪条件（给出可观测的定量阈值或逻辑失效条件） |
@@ -97,6 +99,10 @@ description: 每日搜寻指数基金/债券优质投资策略、配置框架、
     "horizon": "LONG",
     "ai_gate_score": 4.4,
     "core_thesis": "在美股 CAPE 处于高位区间时，将固收底仓按短中久期国债与通胀保护债券做阶梯化配置，可在不显著牺牲长期复利的前提下降低组合最大回撤并提升安全提取率。",
+    "executable_rules": [
+      "将固收底仓拆分为短期现金（511360）与中久期国债/通胀保护债（511010）阶梯，避免单一长久期暴露",
+      "仅在美股高估值起点且场内 QDII 溢价 <=2% 时维持核心定投，未达标资金停泊短融 511360"
+    ],
     "retained_evidence": "1926-2026 年滚动回测显示，60/40 组合中引入 20% 阶梯久期国债（对标 US10Y / 511010）配合低费率标普500（513500），高估值起点下最大回撤由 34.5% 降至 21.8%，安全提取率提升约 0.45%。",
     "counterexamples_limits": "1. 样本以美国百年股债相关性为主，高通胀滞胀期股债同跌会削弱久期保护（对照 R-009）；2. 国内投资者持有标普500 QDII（513500）需额外严控场内溢价 <=2%（超 5% 一票否决，R-002）。",
     "falsification_condition": "若 US10Y 实际利率持续突破上沿且股债 3 年滚动相关性转正超 0.4，或 513500 场内静态溢价 >=5%，则该久期对冲与美股配比假设需重新校准。",
@@ -121,14 +127,14 @@ description: 每日搜寻指数基金/债券优质投资策略、配置框架、
    PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --input /tmp/scout_batch.json --run-verify --live-qdii --json
    ```
    - 桥接器会自动完成：必填校验 → `gating.py` 法定文件/营销软文黑名单硬拦截 → L1/L2/L3 三层去重 → 落库 `var/research_loop.db` → `stage1_triage` 标的映射与护栏冲突检测 → 保留 Skill 中文 5 列（并确保 `可保留的证据` 含 `原文链接: <url>`）经写防火墙写入飞书表 1 → 仅对本批通过的文章触发 Stage 2 `verify_theses` 产出 `outputs/research_briefs/<article_id>.md`。
-3. **两步真数据脱敏红队注入（强烈推荐，零重复写飞书表 1）**：
-   - 若 Step 3 未内联 `redteam_review`，读取刚生成的 `outputs/research_briefs/<article_id>.md` 中的真实定量核验表（`latest`、`return_1y`/`5y`、`mdd_1y`/`5y`、PE2/股息率/CN10Y/US10Y、R-001~R-009 护栏结论与 `DATA_UNAVAILABLE` 缺失项）；
-   - 由当前 Agent 亲自扮演脱敏红队（`blind_author: true`），输出 `{ "<article_id>": { ...redteam_review... } }`（或 `[{"article_id": "...", "redteam_review": {...}}]`）至 `/tmp/today_redteam.json`；
-   - 执行两步注入命令刷新本地 `var/research_loop.db` 与 Markdown 简报 `## 5. 脱敏红队反方审查`（**绝不重复写入飞书表 1**）：
+3. **两步真数据脱敏红队注入（强烈推荐，零重复写飞书表 1，默认自动生成反方实测数据表与 PNG 对比图）**：
+   - 若 Step 3 未内联 `redteam_review`，读取刚生成的 `outputs/research_briefs/<article_id>.md` 中的真实定量核验数据（`latest`、`return_1y`/`5y`、`mdd_1y`/`5y`、PE2/股息率/CN10Y/US10Y、R-001~R-009 护栏结论与 `DATA_UNAVAILABLE` 缺失项）；
+   - 由当前 Agent 亲自扮演脱敏红队（`blind_author: true`），输出 `{ "<article_id>": { "executable_rules": [...], "claim_comparisons": [...], "redteam_review": {...} } }`（也可简写为 `{ "<article_id>": { ...redteam_review... } }`）至 `/tmp/today_redteam.json`；
+   - 执行两步注入命令刷新本地 `var/research_loop.db`、重渲染 5+1 主线 Markdown 简报，并自动基于 `SettlementSeriesProvider (hfq)` 生成反方历史实测对比图至 `outputs/research_briefs/charts/<article_id>_counterfactual.png`（**绝不重复写入飞书表 1**；需要跳过画图时可加 `--no-chart`）：
      ```bash
      PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --attach-redteam /tmp/today_redteam.json --json
      ```
-   - 核实简报中已显示 `AGENT_NATIVE_REDTEAM` 且无 `LLM_DISABLED_BY_CONFIG`，随后清理 `/tmp/today_redteam.json`。
+   - 核实简报中已显示 `AGENT_NATIVE_REDTEAM`、无 `LLM_DISABLED_BY_CONFIG`，且对比图清晰可读，随后清理 `/tmp/today_redteam.json`。
 
 ### 第 5 步：用户视角抽检与极简汇报
 1. 核对桥接器返回的 JSON 结果：

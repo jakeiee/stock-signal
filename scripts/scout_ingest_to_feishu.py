@@ -112,6 +112,8 @@ from research_loop.stage1_triage import (
 from research_loop.stage2_verify import (
     DEFAULT_BRIEFS_OUTPUT_DIR,
     attach_redteam_review_to_stored_brief,
+    normalize_claim_comparisons,
+    normalize_executable_rules,
     normalize_redteam_review,
     verify_theses,
 )
@@ -224,6 +226,8 @@ def _validate_scout_item(item: Mapping[str, Any]) -> Tuple[Optional[Dict[str, An
 
     raw_redteam = item.get("redteam_review")
     redteam_review = normalize_redteam_review(raw_redteam) if isinstance(raw_redteam, Mapping) else None
+    executable_rules = normalize_executable_rules(item.get("executable_rules"))
+    claim_comparisons = normalize_claim_comparisons(item.get("claim_comparisons"))
 
     normalized = {
         "title": title,
@@ -237,6 +241,8 @@ def _validate_scout_item(item: Mapping[str, Any]) -> Tuple[Optional[Dict[str, An
         "horizon": horizon,
         "ai_gate_score": ai_gate_score,
         "core_thesis": core_thesis,
+        "executable_rules": executable_rules,
+        "claim_comparisons": claim_comparisons,
         "retained_evidence": _clean_text(item.get("retained_evidence")),
         "counterexamples_limits": _clean_text(item.get("counterexamples_limits")),
         "falsification_condition": _clean_text(item.get("falsification_condition")),
@@ -281,6 +287,10 @@ def _build_canonical_article(item: Mapping[str, Any]) -> CanonicalArticle:
         "skill_horizon": item["horizon"],
         "skill_ai_gate_score": item["ai_gate_score"],
     }
+    if item.get("executable_rules"):
+        raw_meta["executable_rules"] = list(item["executable_rules"])
+    if item.get("claim_comparisons"):
+        raw_meta["claim_comparisons"] = list(item["claim_comparisons"])
     if item.get("redteam_review"):
         raw_meta["redteam_review"] = dict(item["redteam_review"])
 
@@ -407,13 +417,31 @@ def _clone_sqlite_for_dry_run(src_db_path: Path, dst_db_path: Path) -> None:
 
 
 def _parse_redteam_payload(raw_payload: Any) -> List[Tuple[str, Dict[str, Any]]]:
-    """兼容 `{article_id: redteam_review}` 与 `[{"article_id": ..., "redteam_review": ...}]` 两种红队 JSON 格式。"""
+    """兼容 `{article_id: {...}}` 与 `[{"article_id": ..., "redteam_review": ...}]` 格式，可选携带 executable_rules / claim_comparisons。"""
     entries: List[Tuple[str, Dict[str, Any]]] = []
     if isinstance(raw_payload, Mapping):
         if isinstance(raw_payload.get("items"), list):
             raw_payload = raw_payload["items"]
         elif isinstance(raw_payload.get("reviews"), (list, Mapping)):
             raw_payload = raw_payload["reviews"]
+
+    def _pack_entry(obj: Mapping[str, Any]) -> Dict[str, Any]:
+        if isinstance(obj.get("redteam_review"), Mapping):
+            rt_dict = dict(obj["redteam_review"])
+        else:
+            rt_dict = {
+                k: v
+                for k, v in obj.items()
+                if k not in ("article_id", "executable_rules", "claim_comparisons", "chart_mode")
+            }
+        bundle: Dict[str, Any] = {"redteam_review": rt_dict}
+        if obj.get("executable_rules") is not None:
+            bundle["executable_rules"] = normalize_executable_rules(obj.get("executable_rules"))
+        if obj.get("claim_comparisons") is not None:
+            bundle["claim_comparisons"] = normalize_claim_comparisons(obj.get("claim_comparisons"))
+        if obj.get("chart_mode"):
+            bundle["chart_mode"] = str(obj["chart_mode"]).strip()
+        return bundle
 
     if isinstance(raw_payload, Mapping):
         for aid, review_obj in raw_payload.items():
@@ -422,12 +450,7 @@ def _parse_redteam_payload(raw_payload: Any) -> List[Tuple[str, Dict[str, Any]]]
                 raise ValueError("红队 JSON 映射中包含空的 article_id")
             if not isinstance(review_obj, Mapping):
                 raise ValueError(f"article_id={clean_aid!r} 对应的 redteam_review 必须是 JSON 对象")
-            inner = (
-                review_obj.get("redteam_review")
-                if isinstance(review_obj.get("redteam_review"), Mapping)
-                else review_obj
-            )
-            entries.append((clean_aid, dict(inner)))
+            entries.append((clean_aid, _pack_entry(review_obj)))
         return entries
 
     if isinstance(raw_payload, list):
@@ -437,11 +460,7 @@ def _parse_redteam_payload(raw_payload: Any) -> List[Tuple[str, Dict[str, Any]]]
             clean_aid = _clean_text(elem.get("article_id"))
             if not clean_aid:
                 raise ValueError(f"红队 JSON 第 {idx + 1} 条记录缺少 article_id")
-            if isinstance(elem.get("redteam_review"), Mapping):
-                review_dict = dict(elem["redteam_review"])
-            else:
-                review_dict = {k: v for k, v in elem.items() if k != "article_id"}
-            entries.append((clean_aid, review_dict))
+            entries.append((clean_aid, _pack_entry(elem)))
         return entries
 
     raise ValueError("红队 JSON 顶层必须为 `{article_id: redteam_review}` 或 `[{\"article_id\": ..., \"redteam_review\": ...}]`")
@@ -454,8 +473,11 @@ def attach_redteam_batch(
     content_cache_dir: Optional[Path] = None,
     briefs_output_dir: Path = DEFAULT_BRIEFS_OUTPUT_DIR,
     dry_run: bool = False,
+    with_chart: bool = True,
+    chart_mode: str = "auto",
+    series_provider: Optional[SeriesProviderProtocol] = None,
 ) -> Dict[str, Any]:
-    """两步真数据红队模式：从 SQLite 读取已有简报、注入脱敏红队、更新 DB 并重渲染 Markdown（严格 0 写飞书表 1）。"""
+    """两步真数据红队模式：从 SQLite 读取已有简报、注入脱敏红队与可选反方实测图、更新 DB 并重渲染 Markdown（严格 0 写飞书表 1）。"""
     db_file = Path(db_path)
     if not db_file.is_file():
         return {
@@ -496,7 +518,20 @@ def attach_redteam_batch(
             effective_cache = content_cache_dir or DEFAULT_CONTENT_CACHE_DIR
 
         store = ResearchLoopStore(db_path=effective_db, content_cache_dir=effective_cache)
-        for article_id, raw_review in reviews:
+        effective_provider: Optional[SeriesProviderProtocol] = (
+            series_provider if series_provider is not None else (SettlementSeriesProvider() if with_chart else None)
+        )
+        for article_id, raw_entry in reviews:
+            if isinstance(raw_entry, Mapping) and isinstance(raw_entry.get("redteam_review"), Mapping):
+                raw_review = raw_entry["redteam_review"]
+                entry_rules = raw_entry.get("executable_rules")
+                entry_comparisons = raw_entry.get("claim_comparisons")
+                entry_chart_mode = str(raw_entry.get("chart_mode") or chart_mode)
+            else:
+                raw_review = raw_entry
+                entry_rules = None
+                entry_comparisons = None
+                entry_chart_mode = chart_mode
             try:
                 brief = attach_redteam_review_to_stored_brief(
                     store,
@@ -505,6 +540,11 @@ def attach_redteam_batch(
                     outputs_dir=briefs_output_dir,
                     write_markdown=not dry_run,
                     persist_db=not dry_run,
+                    executable_rules=entry_rules,
+                    claim_comparisons=entry_comparisons,
+                    with_chart=with_chart,
+                    chart_mode=entry_chart_mode,
+                    provider=effective_provider,
                 )
             except LookupError as exc:
                 counts["not_found"] += 1
@@ -515,6 +555,7 @@ def attach_redteam_batch(
                         "detail": str(exc),
                         "brief_id": None,
                         "brief_path": None,
+                        "chart_path": None,
                         "verdict": None,
                         "llm_redteam_status": None,
                     }
@@ -529,6 +570,7 @@ def attach_redteam_batch(
                         "detail": str(exc),
                         "brief_id": None,
                         "brief_path": None,
+                        "chart_path": None,
                         "verdict": None,
                         "llm_redteam_status": None,
                     }
@@ -540,6 +582,7 @@ def attach_redteam_batch(
             else:
                 counts["updated"] += 1
             rt = brief.redteam_review or {}
+            cf = brief.counterfactual_study if isinstance(brief.counterfactual_study, Mapping) else {}
             item_results.append(
                 {
                     "article_id": brief.article_id,
@@ -551,6 +594,8 @@ def attach_redteam_batch(
                     "confidence_grade": rt.get("confidence_grade") or "",
                     "blind_author": bool(rt.get("blind_author", True)),
                     "brief_path": brief.markdown_path,
+                    "chart_path": cf.get("chart_abs_path") or None,
+                    "chart_rel_path": cf.get("chart_rel_path") or None,
                 }
             )
 
@@ -559,6 +604,7 @@ def attach_redteam_batch(
         "ok": ok,
         "mode": "attach_redteam",
         "dry_run": dry_run,
+        "with_chart": with_chart,
         "db_path": str(db_file),
         "db_written": not dry_run and counts["updated"] > 0,
         "counts": counts,
@@ -577,6 +623,7 @@ def ingest_scout_batch(
     run_verify: bool = False,
     as_of: Optional[str] = None,
     allow_live_qdii: bool = False,
+    with_chart: bool = True,
     adapter_mode: str = "auto",
     lark_cli_bin: Optional[str] = None,
     sync_service: Optional[DecisionSyncService] = None,
@@ -874,6 +921,7 @@ def ingest_scout_batch(
                 write_markdown=True,
                 force_all=True,
                 redteam_reviews_by_article=redteam_map or None,
+                with_chart=with_chart,
             )
             brief_by_aid = {
                 str(b.get("article_id")): b for b in (verify_summary.get("briefs") or [])
@@ -1011,6 +1059,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="允许 Stage 2 实时联网查询 QDII 溢价",
     )
+    parser.add_argument(
+        "--with-chart",
+        dest="with_chart",
+        action="store_true",
+        default=True,
+        help="默认开启：生成反方实测历史数据表与 PNG 对比图并嵌入简报",
+    )
+    parser.add_argument(
+        "--no-chart",
+        dest="with_chart",
+        action="store_false",
+        help="关闭反方实测回测与 PNG 对比图生成",
+    )
     parser.add_argument("--lark-cli-bin", default=None, help="显式指定 lark-cli 可执行文件路径")
     parser.add_argument("--json", action="store_true", dest="as_json", help="以 JSON 格式输出完整结果")
     return parser
@@ -1074,6 +1135,8 @@ def main(
             content_cache_dir=content_cache_dir,
             briefs_output_dir=args.briefs_dir,
             dry_run=args.dry_run,
+            with_chart=args.with_chart,
+            series_provider=series_provider,
         )
         if args.as_json:
             print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -1102,6 +1165,7 @@ def main(
         run_verify=args.run_verify,
         as_of=args.as_of,
         allow_live_qdii=args.live_qdii,
+        with_chart=args.with_chart,
         adapter_mode=args.adapter,
         lark_cli_bin=args.lark_cli_bin,
         sync_service=sync_service,

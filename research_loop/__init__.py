@@ -15,6 +15,10 @@
 - 所有金融与内容数据必须经 `data_access` 获取；飞书写入必须经 `decision_ops.sync_service` 写权限防火墙。
 """
 
+from research_loop.brief_charts import (
+    configure_matplotlib_cjk_font,
+    run_counterfactual_backtest_and_chart,
+)
 from research_loop.gating import (
     FEISHU_AI_GATE_STATUS_OPTIONS,
     FEISHU_TOPICS,
@@ -59,6 +63,8 @@ from research_loop.stage2_verify import (
     apply_redteam_review_to_brief,
     attach_redteam_review_to_stored_brief,
     compile_candidate_specs,
+    normalize_claim_comparisons,
+    normalize_executable_rules,
     normalize_redteam_review,
     render_research_brief_markdown,
     verify_theses,
@@ -147,6 +153,7 @@ __all__ = [
     "compute_all_source_srs",
     "compute_promo_penalty",
     "compute_source_srs",
+    "configure_matplotlib_cjk_font",
     "detect_narrative_drift",
     "detect_thesis_conflicts",
     "draft_rule_patches",
@@ -162,12 +169,15 @@ __all__ = [
     "map_brier_to_calibration",
     "map_excess_to_alpha",
     "map_feishu_topic",
+    "normalize_claim_comparisons",
+    "normalize_executable_rules",
     "normalize_redteam_review",
     "pretag_article",
     "probe_signal_state",
     "query_trade_journal_activity",
     "render_research_brief_markdown",
     "render_srs_monthly_report",
+    "run_counterfactual_backtest_and_chart",
     "run_stage5_feedback",
     "sample_canary_mis_kills",
     "send_research_digest_card",

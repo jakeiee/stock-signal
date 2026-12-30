@@ -1,4 +1,4 @@
-"""Stage 2：纯确定性定量事实核验引擎 + R-001~R-009 护栏审计 + SpecV1 编译与探活。
+"""Stage 2：纯确定性定量事实核验引擎 + R-001~R-009 护栏审计 + 反方实测可视化 + SpecV1 编译与探活。
 
 核心原则（Fail-Closed & 零外部 LLM Key 依赖）：
 1. 所有市场/宏观/估值/红利/黄金数据全部经 `data_access.market.settlement_series.SettlementSeriesProvider`
@@ -8,8 +8,8 @@
 4. 逐条核对 `config/position_config.json` R-001~R-009 实证铁律，给出 `PASS` / `WARN` / `VETO`；
 5. 对具备明确可度量标的与方向的论点，确定性编译候选 `SpecV1`（`eval_spec_json` / `kill_spec_json`），
    并用 `decision_ops.spec_schema.validate_spec_json()` 强校验 + `SettlementSeriesProvider` 干跑探活；
-6. 原生支持 Agent 脱敏红队（`AGENT_NATIVE_REDTEAM`）：当调用方传入 `redteam_review`（或 `article.raw_meta["redteam_review"]`）
-   时在简报 `## 5.` 完整渲染结构化脱敏红队审校；未传时 100% 向后兼容回退为 `LLM_DISABLED_BY_CONFIG`；
+6. 原生支持 Agent 脱敏红队（`AGENT_NATIVE_REDTEAM`）与反方历史实测对比图（`research_loop.brief_charts`），
+   按“核心规则 -> 实盘对照 -> 合并护栏体检 -> 反方实测+对比图 -> 下一步人话动作 + 折叠附录”5+1 主线渲染简报；
 7. 落盘 `var/research_loop.db`（`research_briefs` 表）并输出可读 Markdown 至 `outputs/research_briefs/<article_id>.md`。
 """
 
@@ -33,6 +33,7 @@ from data_access.market.settlement_series import (
 from data_access.paths import CACHE_DIR, DATA_DIR, OUTPUTS_DIR, PROJECT_ROOT
 from decision_ops.evaluator import evaluate_spec
 from decision_ops.spec_schema import validate_spec_json
+from research_loop.brief_charts import run_counterfactual_backtest_and_chart
 from research_loop.gating import EntityDictionary, load_entity_dictionary
 from research_loop.stage1_triage import DEFAULT_POSITION_CONFIG_PATH, ThesisCard
 
@@ -62,6 +63,56 @@ _QDII_CODES = frozenset({"513500", "513100", "159941", "513650", "159509", "5133
 _BOND_ETFS = frozenset({"etf:511360", "etf:511010", "etf:511020", "etf:511090"})
 _TECH_GROWTH_SERIES = frozenset({"etf:513180", "etf:513100", "etf:562500", "etf:588000"})
 _REVISED_INDEX_SERIES = frozenset({"etf:512890", "dy:csindex:H30269", "etf:513180"})
+
+_SERIES_DISPLAY_NAMES: Dict[str, str] = {
+    "etf:513500": "标普500ETF (513500)",
+    "etf:513180": "恒生科技ETF (513180)",
+    "etf:159217": "港股创新药ETF (159217)",
+    "etf:560860": "工业有色ETF (560860)",
+    "etf:562500": "机器人ETF (562500)",
+    "etf:511360": "短融ETF (511360)",
+    "etf:511010": "5年国债ETF (511010)",
+    "etf:511020": "国债ETF (511020)",
+    "etf:511090": "30年国债ETF (511090)",
+    "etf:512890": "红利低波ETF (512890)",
+    "etf:510300": "沪深300ETF (510300)",
+    "etf:510880": "红利ETF (510880)",
+    "etf:159920": "恒生ETF (159920)",
+    "etf:518880": "黄金ETF (518880)",
+    "etf:513100": "纳指ETF (513100)",
+    "etf:159915": "创业板ETF (159915)",
+    "macro:CN10Y": "中国10年期国债收益率 (CN10Y)",
+    "macro:US10Y": "美国10年期国债收益率 (US10Y)",
+    "val:hk_tech:pe_pct": "恒生科技PE历史分位",
+    "val:csindex:H30269:pe2": "红利低波调和PE2 (H30269)",
+    "dy:csindex:H30269": "红利低波股息率 (H30269)",
+    "dy:csindex:000922": "中证红利股息率 (000922)",
+    "val:csindex:000300:pe2": "沪深300调和PE2 (000300)",
+    "val:shiller:cape": "美股 Shiller CAPE",
+    "gold:etf": "黄金ETF (518880)",
+}
+
+_VERDICT_LABELS: Dict[str, str] = {
+    "VETO": "暂缓 / 红线拦截 (VETO)",
+    "WARN": "谨慎观察 (WARN)",
+    "VERIFIED_PASS": "实证支持 (VERIFIED_PASS)",
+    "DATA_UNAVAILABLE": "数据缺失待补核 (DATA_UNAVAILABLE)",
+}
+
+_DIRECTION_LABELS: Dict[str, str] = {
+    "BULLISH": "看多 / 增配",
+    "BEARISH": "看空 / 防守减仓",
+    "HEDGE": "对冲 / 尾部风控",
+    "FRAMEWORK": "配置框架 / 纪律",
+    "NEUTRAL": "中性观察",
+}
+
+_HORIZON_LABELS: Dict[str, str] = {
+    "SHORT": "短期 (<1年)",
+    "MEDIUM": "中期 (1~3年)",
+    "LONG": "长期 (3~5年+)",
+    "EVERGREEN": "常青原则",
+}
 
 
 @dataclass
@@ -180,6 +231,36 @@ def apply_redteam_review_to_brief(
     return brief
 
 
+def normalize_executable_rules(raw: Any) -> List[str]:
+    """归一化核心可执行规则列表（不看原文也能照做的具体步骤）。"""
+    return _normalize_str_list(raw)
+
+
+def normalize_claim_comparisons(raw: Any) -> List[Dict[str, str]]:
+    """归一化原文观点 vs 本组合一手实盘数据的逐条对照表。"""
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+        return []
+    rows: List[Dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        claim = str(item.get("claim") or item.get("thesis_claim") or "").strip()
+        live_data = str(item.get("live_data") or item.get("evidence") or "").strip()
+        verdict = str(item.get("verdict") or item.get("conclusion") or "").strip()
+        implication = str(item.get("implication") or item.get("meaning") or "").strip()
+        if not any((claim, live_data, verdict, implication)):
+            continue
+        rows.append(
+            {
+                "claim": claim or "-",
+                "live_data": live_data or "-",
+                "verdict": verdict or "-",
+                "implication": implication or "-",
+            }
+        )
+    return rows
+
+
 @dataclass
 class ResearchBrief:
     """Stage 2 定量事实核验简报。"""
@@ -201,6 +282,9 @@ class ResearchBrief:
     llm_redteam_status: str = "LLM_DISABLED_BY_CONFIG"
     llm_redteam_notes: str = "未配置外部 LLM API Key，仅执行确定性定量核验与护栏审计。"
     redteam_review: Optional[Dict[str, Any]] = None
+    executable_rules: List[str] = field(default_factory=list)
+    claim_comparisons: List[Dict[str, Any]] = field(default_factory=list)
+    counterfactual_study: Optional[Dict[str, Any]] = None
     markdown_path: str = ""
     summary_md: str = ""
     created_at: str = field(default_factory=utc_now_iso)
@@ -224,6 +308,9 @@ class ResearchBrief:
             "llm_redteam_status": self.llm_redteam_status,
             "llm_redteam_notes": self.llm_redteam_notes,
             "redteam_review": self.redteam_review,
+            "executable_rules": list(self.executable_rules),
+            "claim_comparisons": list(self.claim_comparisons),
+            "counterfactual_study": self.counterfactual_study,
             "markdown_path": self.markdown_path,
             "created_at": self.created_at,
         }
@@ -253,6 +340,9 @@ class ResearchBrief:
                 "llm_redteam_status": self.llm_redteam_status,
                 "llm_redteam_notes": self.llm_redteam_notes,
                 "redteam_review": self.redteam_review,
+                "executable_rules": list(self.executable_rules),
+                "claim_comparisons": list(self.claim_comparisons),
+                "counterfactual_study": self.counterfactual_study,
                 "markdown_path": self.markdown_path,
             },
             "eval_spec": self.spec_probe.eval_spec,
@@ -961,34 +1051,515 @@ def compile_candidate_specs(
     )
 
 
+def _display_series(series_id: str) -> str:
+    sid = (series_id or "").strip()
+    if not sid:
+        return "未映射标的"
+    return _SERIES_DISPLAY_NAMES.get(sid, sid)
+
+
+def _escape_md_cell(text: Any) -> str:
+    return str(text or "").replace("|", "\\|").replace("\n", " ").strip()
+
+
+def _infer_fallback_executable_rules(brief: ResearchBrief, thesis: ThesisCard) -> List[str]:
+    """当调用方未显式提供 executable_rules 时，自动提炼可读的核心执行规则。"""
+    joined = f"{brief.title}\n{thesis.core_summary}".lower()
+    if any(k in joined for k in ("10个月均线", "10m均线", "10m 均线", "meb faber", "趋势跟踪")):
+        return [
+            "每月末收盘检查：若标的收盘价高于 10 个月移动平均线（10M MA），下月继续持有股票/卫星 ETF；若低于 10 个月均线，则下月无条件切换为现金/短融（511360）。",
+            "组合分工定位：将该规则仅作为高波动卫星仓（总上限 ≤25%）的尾部崩盘安全带，而不用于替代长期核心宽基底仓。",
+        ]
+    summary = (thesis.core_summary or "").strip()
+    if summary:
+        clauses = [c.strip() for c in re.split(r"[。；;]+", summary) if c.strip()]
+        if clauses:
+            return [c + "。" for c in clauses[:2]]
+    return ["按原文核心框架在目标资产池中对照估值/利率/风控护栏分步验证，未满足触发条件前资金停泊短融（511360）。"]
+
+
+def _build_auto_claim_comparisons(brief: ResearchBrief, thesis: ThesisCard) -> List[Dict[str, str]]:
+    """当调用方未传 claim_comparisons 时，基于论点、一手证据、QDII 溢价与反方实测生成紧扣论点的对照行。"""
+    rows: List[Dict[str, str]] = []
+
+    # 1) 若命中美股/QDII R-002 检查，优先置顶展示与海外原假设的直接落差
+    if brief.qdii_check.get("triggered"):
+        qdii_items = brief.qdii_check.get("items") or []
+        parts: List[str] = []
+        worst = str(brief.qdii_check.get("status") or "DATA_UNAVAILABLE")
+        for it in qdii_items:
+            code = str(it.get("code") or "")
+            prem = it.get("static_premium_pct")
+            ptype = "IOPV溢价" if (it.get("premium_type") or "static") == "iopv" else "静态溢价"
+            dt_s = it.get("as_of_date") or "-"
+            src_s = it.get("source") or "qdii_screen"
+            if prem is not None:
+                parts.append(f"`{code}` {ptype} **{prem:+.2f}%**（净值日 {dt_s}，{src_s}）")
+            else:
+                parts.append(f"`{code}` 溢价 `DATA_UNAVAILABLE`")
+        if worst == "VETO":
+            v_label = "🚫 拦截 (VETO)"
+            imp = "触碰 R-002 >5% 红线：即使认同海外长期逻辑，当前严禁场内高溢价追买 QDII，须等溢价回落至 ≤2% 再议。"
+        elif worst == "WARN":
+            v_label = "⚠️ 修正 (WARN)"
+            imp = "场内存在 2%~5% 溢价摩擦，需等待溢价收敛或改用低溢价替代标的。"
+        elif worst == "PASS":
+            v_label = "✅ 印证 (PASS)"
+            imp = "场内 QDII 溢价可控（≤2%），未构成建仓摩擦障碍。"
+        else:
+            v_label = "⚠️ 待核验"
+            imp = "实时溢价缺失，执行前须先人工核对场内 IOPV 溢价。"
+        rows.append(
+            {
+                "claim": "海外宽基策略可直接按零溢价基准落地",
+                "live_data": "；".join(parts) or "QDII 溢价数据缺失",
+                "verdict": v_label,
+                "implication": imp,
+            }
+        )
+
+    # 2) 若有 10M 均线实测结果，提炼当前均线位置与短融避险锚点对照
+    cf = brief.counterfactual_study if isinstance(brief.counterfactual_study, Mapping) else None
+    if cf and cf.get("status") == "OK" and cf.get("mode") == "trend_10m" and cf.get("rows"):
+        cf_rows = cf["rows"]
+        below = [r for r in cf_rows if float(r.get("latest_ma_ratio") or 1.0) <= 1.0]
+        above = [r for r in cf_rows if float(r.get("latest_ma_ratio") or 1.0) > 1.0]
+        if below:
+            below_s = "、".join(f"{r['name']}({r['code']}) 比值 {r['latest_ma_ratio']:.2f}" for r in below[:4])
+            rows.append(
+                {
+                    "claim": "跌破 10 个月均线应切回现金避险以截断主跌浪",
+                    "live_data": f"截至 `{brief.as_of}`，{len(below)} 只高波标的均位于 10M 均线下方：{below_s}",
+                    "verdict": "✅ 印证",
+                    "implication": "当前规则给出明确“空仓避险于短融 511360”信号，严禁逆势主观抄底。",
+                }
+            )
+        if above:
+            above_s = "、".join(f"{r['name']}({r['code']}) 比值 {r['latest_ma_ratio']:.2f}" for r in above[:3])
+            rows.append(
+                {
+                    "claim": "站上 10 个月均线继续持有权益享受趋势",
+                    "live_data": f"截至 `{brief.as_of}`，处于 10M 均线上方：{above_s}",
+                    "verdict": "⚠️ 结合溢价修正",
+                    "implication": "趋势虽在均线上方，但落地时须同时满足估值与 R-002 QDII 溢价门槛。",
+                }
+            )
+
+    # 3) 按序列聚合一手证据（每只核心标的压缩为 1 行可读对照，杜绝 30 行原始流水账）
+    grouped: Dict[str, Dict[str, EvidenceItem]] = {}
+    order: List[str] = []
+    for ev in brief.evidence:
+        if ev.metric in ("qdii_static_premium", "qdii_iopv_premium"):
+            continue
+        if ev.series_id not in grouped:
+            grouped[ev.series_id] = {}
+            order.append(ev.series_id)
+        grouped[ev.series_id][ev.metric] = ev
+
+    for sid in order:
+        if len(rows) >= 7:
+            break
+        metrics = grouped[sid]
+        ok_items = [m for m in metrics.values() if m.status == "OK" and m.value is not None]
+        if not ok_items:
+            continue
+        disp = _display_series(sid)
+        latest = metrics.get("latest")
+        r1 = metrics.get("return_1y")
+        m1 = metrics.get("mdd_1y")
+        r5 = metrics.get("return_5y")
+        m5 = metrics.get("mdd_5y")
+        dt_s = (latest.as_of_date if latest and latest.as_of_date else ok_items[0].as_of_date) or "-"
+        src_s = (latest.source if latest else ok_items[0].source) or "settlement_series"
+
+        if sid.startswith(("etf:", "idx:", "gold:")):
+            segs: List[str] = []
+            if latest and latest.status == "OK" and latest.value is not None:
+                segs.append(f"后复权收 `{latest.value:.4f}`")
+            if r1 and r1.status == "OK" and r1.value is not None:
+                m1_s = f" / MDD `{m1.value:.1f}%`" if (m1 and m1.status == "OK" and m1.value is not None) else ""
+                segs.append(f"近1Y `{r1.value:+.1f}%`{m1_s}")
+            if r5 and r5.status == "OK" and r5.value is not None:
+                m5_s = f" / MDD `{m5.value:.1f}%`" if (m5 and m5.status == "OK" and m5.value is not None) else ""
+                segs.append(f"近5Y `{r5.value:+.1f}%`{m5_s}")
+            live_str = f"{disp}：{'，'.join(segs)}（{dt_s}，{src_s}）"
+
+            if sid in _BOND_ETFS:
+                claim_s = "破位/避险时需零或极低回撤的真固收停泊仓"
+                verdict_s = "✅ 印证"
+                imp_s = "短融/国债近1Y波动极低，胜任组合唯一真固收防守垫角色。"
+            elif m1 and m1.status == "OK" and m1.value is not None and m1.value <= -25.0:
+                claim_s = f"{disp} 属于高波动风险资产，需严格仓位与风控约束"
+                verdict_s = "✅ 印证（高波动警示）"
+                imp_s = "近1年回撤超 -25%，验证高波资产只能放在 ≤25% 卫星桶且必须挂机械止损，绝不当防守底仓。"
+            elif brief.direction == "BULLISH":
+                claim_s = f"原文对 {disp} 偏多/建议关注配置机会"
+                verdict_s = "⚠️ 结合估值与回撤复核"
+                imp_s = "实盘收益与回撤已落表，建仓前须同步满足目标组合估值阈值与护栏要求。"
+            else:
+                claim_s = f"{disp} 作为组合核心对照标的"
+                verdict_s = "✅ 已核验"
+                imp_s = "可作当前组合收益与波动基准对照，按双轨权重上限纪律管理。"
+            rows.append(
+                {
+                    "claim": claim_s,
+                    "live_data": live_str,
+                    "verdict": verdict_s,
+                    "implication": imp_s,
+                }
+            )
+        else:
+            val_ev = latest or ok_items[0]
+            unit = "%" if val_ev.currency == "PCT" else ""
+            live_str = f"{disp} = **`{val_ev.value:.2f}{unit}`**（{dt_s}，{src_s}）"
+            if sid == "val:hk_tech:pe_pct":
+                claim_s = "科技赛道估值分位极低时是否应逆势抄底"
+                verdict_s = "⚠️ 修正（R-006/R-003 警示）"
+                imp_s = "虽处历史极低分位，但科技成长静态 PE 预测力 R²<10% 且指数改规，禁借低估值绕过趋势风控。"
+            elif sid == "val:csindex:H30269:pe2":
+                v_ok = val_ev.value <= 7.20
+                claim_s = "红利低波估值具备安全边际才适合建仓（目标 PE2 ≤ 7.20）"
+                verdict_s = "✅ 印证" if v_ok else "⚠️ 修正（高于建仓线）"
+                imp_s = "已进入目标估值区间，可按批次计划推进。" if v_ok else "当前调和 PE2 高于 7.20 目标建仓线，遵循 R-008 不追高。"
+            elif sid == "dy:csindex:H30269":
+                v_ok = val_ev.value >= 5.10
+                claim_s = "红利低波股息率应具备足够票息保护（目标 ≥ 5.10%）"
+                verdict_s = "✅ 印证" if v_ok else "⚠️ 修正（低于目标线）"
+                imp_s = "股息率达标，具备配置吸引力。" if v_ok else "股息率尚未回到 5.10% 舒适区，耐心等待更优赔率。"
+            elif sid.startswith("macro:"):
+                claim_s = "无风险利率水平决定固收久期与股债性价比"
+                verdict_s = "✅ 已核验"
+                imp_s = "结合 R-009 仅作利率赔率参考，不做单一宏观利率押注。"
+            else:
+                claim_s = f"原文提及关联指标 {disp}"
+                verdict_s = "✅ 已核验"
+                imp_s = "已留存最新一手截面数据供后续复盘对照。"
+            rows.append(
+                {
+                    "claim": claim_s,
+                    "live_data": live_str,
+                    "verdict": verdict_s,
+                    "implication": imp_s,
+                }
+            )
+
+    if not rows:
+        rows.append(
+            {
+                "claim": "原文论点对应的可量化资产/宏观指标",
+                "live_data": "本次核验未命中可用一手数据（`DATA_UNAVAILABLE`）",
+                "verdict": "⚠️ 数据缺失",
+                "implication": "遵循 Fail-Closed 铁律，未补齐一手实证数据前不据此做任何调仓决策。",
+            }
+        )
+    return rows
+
+
+def _format_qdii_r002_detail(qdii_check: Mapping[str, Any], base_detail: str) -> str:
+    """将 R-002 QDII 精确溢价数据直接内嵌进 R-002 护栏说明中（彻底消灭原第 3/4 节重复）。"""
+    if not qdii_check.get("triggered"):
+        return base_detail
+    parts: List[str] = []
+    for item in qdii_check.get("items") or []:
+        code = str(item.get("code") or "")
+        prem = item.get("static_premium_pct")
+        ptype = "IOPV溢价" if (item.get("premium_type") or "static") == "iopv" else "静态溢价"
+        dt_s = item.get("as_of_date") or "-"
+        src_s = item.get("source") or "qdii_screen"
+        if prem is not None:
+            parts.append(f"`{code}` {ptype} **`{prem:+.2f}%`**（净值日 `{dt_s}`，来源 `{src_s}`）")
+        else:
+            parts.append(f"`{code}` 溢价 `DATA_UNAVAILABLE`")
+    if parts:
+        return f"{base_detail}；实测明细：{'；'.join(parts)}"
+    return base_detail
+
+
+def _translate_single_spec_rule(rule: Mapping[str, Any]) -> str:
+    metric = str(rule.get("metric") or "")
+    sym = _display_series(str(rule.get("symbol") or rule.get("series") or ""))
+    op = str(rule.get("op") or "")
+    thr = rule.get("threshold")
+    op_cn = {">=": "达到或高于", ">": "高于", "<=": "回落至或低于", "<": "低于", "==": "等于"}.get(op, op)
+
+    if metric == "drawdown":
+        mode_s = "自高点最大回撤" if rule.get("mode") == "from_peak" else "相对入场最大回撤"
+        pct = f"{float(thr) * 100:.1f}%" if thr is not None else str(thr)
+        if op in (">=", ">"):
+            return f"{sym} {mode_s}控制在 `{pct}` 以内（未出现深度破位）"
+        return f"{sym} {mode_s}跌穿 `{pct}`（回撤超限触发撤退警报）"
+    if metric == "return_pct":
+        pct = f"{float(thr) * 100:+.1f}%" if thr is not None else str(thr)
+        return f"{sym} 区间含息涨跌幅{op_cn} `{pct}`"
+    if metric == "macro_rate":
+        return f"{sym} {op_cn} `{float(thr):.2f}%`" if thr is not None else f"{sym} 触发阈值"
+    if metric == "dividend_yield":
+        return f"{sym} {op_cn} `{float(thr):.2f}%`" if thr is not None else f"{sym} 触发阈值"
+    if metric == "valuation_pct":
+        return f"{sym} {op_cn} `{float(thr):.2f}`" if thr is not None else f"{sym} 触发阈值"
+    return f"{sym} `{metric}` {op} `{thr}`"
+
+
+def _translate_spec_to_human(spec: Mapping[str, Any], probe_status: str) -> str:
+    rules = spec.get("rules") if isinstance(spec, Mapping) else None
+    if not isinstance(rules, list) or not rules:
+        return "暂无自动监测阈值。"
+    logic = str(spec.get("logic") or "ALL").upper()
+    joiner = " 且 " if logic == "ALL" else " 或 "
+    desc = joiner.join(_translate_single_spec_rule(r) for r in rules if isinstance(r, Mapping))
+    status_cn = {
+        "HIT": "当前探活：已满足条件",
+        "TRIGGERED": "当前探活：已触发警报",
+        "WATCHING": "当前探活：尚未触发，持续监测中",
+        "MISS": "当前探活：暂未满足，持续观察中",
+        "DATA_UNAVAILABLE": "当前探活：数据暂缺，待补数后评估",
+        "SKIPPED": "当前探活：已跳过",
+    }.get(probe_status, f"当前探活：{probe_status}")
+    return f"{desc}（{status_cn}）"
+
+
+def _build_tldr_action_hint(brief: ResearchBrief) -> str:
+    """生成 TL;DR 决策卡中当下最直接的 1 条行动提示。"""
+    veto_rules = [g for g in brief.guardrails if g.verdict == "VETO"]
+    warn_rules = [g for g in brief.guardrails if g.verdict == "WARN"]
+    as_of_dt = _parse_iso_date_safe(brief.as_of)
+    in_obs = bool(as_of_dt and date(2026, 12, 27) <= as_of_dt <= date(2027, 1, 31))
+    obs_suffix = "（且当前处于 2026-12-27~2027-01-31 观察期，实盘暂不新增左侧加仓）" if in_obs else ""
+
+    if veto_rules:
+        ids = "、".join(g.rule_id for g in veto_rules)
+        if any(g.rule_id == "R-002" for g in veto_rules):
+            return f"严禁现在场内追买高溢价 QDII（已触发 {ids} 一票否决）；高波卫星继续按规则避险停泊短融 `511360`{obs_suffix}。"
+        return f"已触发 {ids} 红线一票否决，暂缓执行该方向加仓动作，保持资金停泊短融 `511360`{obs_suffix}。"
+    if brief.verdict == "DATA_UNAVAILABLE":
+        return f"关键一手数据缺失，遵循 Fail-Closed 铁律按兵不动，补齐数据后再评估{obs_suffix}。"
+    if warn_rules:
+        ids = "、".join(g.rule_id for g in warn_rules)
+        return f"存在 {ids} 警戒提醒，先纳入观察清单按规则复核，不急于动手调仓{obs_suffix}。"
+    return f"实证与护栏均已通过，可按目标组合纪律与既定触发线分批推进{obs_suffix}。"
+
+
 def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> str:
-    """将 `ResearchBrief` 渲染为人类可读 Markdown 报告。"""
-    lines = [
+    """按「一条完整投研推理主线」将 `ResearchBrief` 渲染为 5+1 结构的人类可读 Markdown 报告。"""
+    verdict_cn = _VERDICT_LABELS.get(brief.verdict, brief.verdict)
+    dir_cn = _DIRECTION_LABELS.get(brief.direction, brief.direction)
+    hor_cn = _HORIZON_LABELS.get(brief.horizon, brief.horizon)
+    primary_cn = _display_series(brief.primary_asset)
+    rt = normalize_redteam_review(brief.redteam_review)
+
+    one_liner = (
+        rt["summary"]
+        if (rt and rt.get("summary"))
+        else (brief.llm_redteam_notes if brief.llm_redteam_status != "LLM_DISABLED_BY_CONFIG" else thesis.core_summary)
+    )
+    action_hint = _build_tldr_action_hint(brief)
+    score_s = f" | 质量分 `{thesis.gate_score:.2f}/5.0`" if thesis.gate_score > 0 else ""
+
+    lines: List[str] = [
         f"# 投研核验简报：{brief.title}",
         "",
-        f"- **brief_id**: `{brief.brief_id}`",
-        f"- **article_id**: `{brief.article_id}` | **thesis_id**: `{brief.thesis_id}`",
-        f"- **信源**: `{brief.source_key}` (Tier {thesis.source_tier}) | **主题**: `{thesis.topic}`",
-        f"- **方向/周期**: `{brief.direction}` / `{brief.horizon}` | **主标的**: `{brief.primary_asset or '未映射'}`",
-        f"- **核验截面 (as_of)**: `{brief.as_of}` | **综合判定**: **`{brief.verdict}`**",
-        f"- **红队 LLM 状态**: `{brief.llm_redteam_status}`（{brief.llm_redteam_notes}）",
-        "",
-        "## 1. Stage 1 论点摘要与原文硬数字",
-        "",
-        f"> {thesis.core_summary}",
+        "> **TL;DR 决策卡**",
+        f"> - **综合结论**：**{verdict_cn}** | **核验截面**：`{brief.as_of}`",
+        f"> - **信源与定位**：`{brief.source_key}` (Tier {thesis.source_tier}){score_s} | 主题：`{thesis.topic}` | 方向/周期：{dir_cn} / {hor_cn} | 主标的：{primary_cn}",
+        f"> - **一句话结论**：{one_liner}",
+        f"> - **当下最直接行动**：{action_hint}",
+        f"> - **追踪标识**：`brief_id={brief.brief_id}` | `article_id={brief.article_id}` | `thesis_id={brief.thesis_id}` | 红队模式：`{brief.llm_redteam_status}`",
         "",
     ]
 
-    if thesis.numeric_claims:
-        lines.append("| 指标类型 | 原文抽取数值 | 原文片段 |")
-        lines.append("| :--- | :--- | :--- |")
-        for c in thesis.numeric_claims[:8]:
-            snippet = str(c.get("snippet") or "").replace("|", "\\|")
-            lines.append(f"| `{c.get('metric')}` | `{c.get('raw')}` | {snippet} |")
-    else:
-        lines.append("_正文未抽取到结构化硬数字主张。_")
+    # ── 第 1 节：这篇文章到底讲了什么？（核心观点 + 可执行规则） ──────────────────
+    lines.extend([
+        "## 1. 这篇文章到底讲了什么？（核心观点 + 可执行规则）",
+        "",
+        f"**核心理念**：{thesis.core_summary or '未提取到核心摘要。'}",
+        "",
+        "**具体操作规则（不看原文也能照做）**：",
+        "",
+    ])
+    rules = normalize_executable_rules(brief.executable_rules) or _infer_fallback_executable_rules(brief, thesis)
+    for idx_r, r_text in enumerate(rules, 1):
+        lines.append(f"> {idx_r}. {r_text}")
+    lines.append("")
 
-    lines.extend(["", "## 2. 定量事实核验（SettlementSeriesProvider）", ""])
+    if thesis.numeric_claims:
+        lines.append("**原文核心案例与硬数字**：")
+        lines.append("")
+        for c in thesis.numeric_claims[:4]:
+            raw_v = str(c.get("raw") or "").strip()
+            snippet = str(c.get("snippet") or "").strip()
+            metric_k = str(c.get("metric") or "").strip()
+            if snippet:
+                if snippet and snippet[-1] not in ("。", "！", "？", ".", "!", "?", "；", ";", "）", ")"):
+                    # 去掉末尾截断残句，保留完整主句
+                    last_sep = max(snippet.rfind("；"), snippet.rfind("。"), snippet.rfind("，"))
+                    if last_sep >= 12:
+                        snippet = snippet[:last_sep].rstrip("；，") + "。"
+                    else:
+                        snippet = snippet + "…"
+                lines.append(f"- `{raw_v}`（{metric_k}）：{snippet}")
+            else:
+                lines.append(f"- `{raw_v}`（{metric_k}）")
+        lines.append("")
+
+    # ── 第 2 节：套到我的组合上，实盘数据支持吗？（原文观点 vs 一手实盘逐条核对） ──
+    lines.extend([
+        "## 2. 套到我的组合上，实盘数据支持吗？（原文观点 vs 一手实盘逐条核对）",
+        "",
+        "| 原文主张 / 规则预期 | 本组合一手实盘数据（含日期/来源） | 核验结论 | 对我的实际含义 |",
+        "| :--- | :--- | :--- | :--- |",
+    ])
+    comparisons = normalize_claim_comparisons(brief.claim_comparisons) or _build_auto_claim_comparisons(brief, thesis)
+    for row in comparisons:
+        lines.append(
+            f"| {_escape_md_cell(row['claim'])} | {_escape_md_cell(row['live_data'])} | "
+            f"{_escape_md_cell(row['verdict'])} | {_escape_md_cell(row['implication'])} |"
+        )
+    lines.append("")
+    lines.append("_注：完整底层逐项取数明细（含全部历史收益、回撤与缺失原因）已收纳至文末折叠附录，正文仅聚焦与论点直接相关的对照结论。_")
+    lines.append("")
+
+    # ── 第 3 节：撞上我的风控红线了吗？（R-001 ~ R-009 合并体检） ─────────────────
+    lines.extend([
+        "## 3. 撞上我的风控红线了吗？（R-001 ~ R-009 合并体检）",
+        "",
+    ])
+    flagged = [g for g in brief.guardrails if g.verdict in ("VETO", "WARN")]
+    passed = [g for g in brief.guardrails if g.verdict == "PASS"]
+
+    if flagged:
+        lines.append("| 护栏规则 | 名称 | 体检结论 | 触发详情与一手数据 |")
+        lines.append("| :--- | :--- | :--- | :--- |")
+        for g in flagged:
+            detail_s = (
+                _format_qdii_r002_detail(brief.qdii_check, g.detail)
+                if g.rule_id == "R-002"
+                else g.detail
+            )
+            badge = "🚫 **`VETO`**" if g.verdict == "VETO" else "⚠️ **`WARN`**"
+            lines.append(f"| `{g.rule_id}` | {_escape_md_cell(g.name)} | {badge} | {_escape_md_cell(detail_s)} |")
+        lines.append("")
+
+    if passed:
+        passed_ids = "、".join(g.rule_id for g in passed)
+        if flagged:
+            lines.append(f"✅ 其余 {len(passed)} 条实证护栏（{passed_ids}）全部通过，未见口径或风控违背。")
+        else:
+            lines.append(f"✅ 全部 {len(passed)} 条实证护栏（{passed_ids}）均已通过，未触碰任何红线或警戒条款。")
+    elif not flagged:
+        lines.append("_未提供 R-001 ~ R-009 护栏审计条目。_")
+    lines.append("")
+
+    # ── 第 4 节：反方红队实测：这套方法什么时候会“打脸”？（实测数据 + 对比图） ───
+    lines.extend([
+        "## 4. 反方红队实测：这套方法什么时候会“打脸”？（实测数据 + 对比图）",
+        "",
+    ])
+    if rt is not None:
+        blind_label = (
+            "已脱敏（blind_author=True，不因作者名/机构背书）"
+            if rt["blind_author"]
+            else "未脱敏（blind_author=False）"
+        )
+        grade_label = rt["confidence_grade"] or "未评级"
+        lines.append(
+            f"- **红队模式**: `{rt['model_source']}` | **脱敏标识**: {blind_label} | **置信度评级**: **`{grade_label}`**"
+        )
+        if rt["summary"]:
+            lines.append(f"- **红队核心判词**: {rt['summary']}")
+        lines.extend(["", "### 最强反方论证（Steelman Bear Case）", ""])
+        lines.append(rt["steelman_bear_case"] or "_未提供反方论证。_")
+    else:
+        lines.append(f"- **红队模式**: `{brief.llm_redteam_status}`（{brief.llm_redteam_notes}）")
+
+    # 嵌入反方真实历史实测数据表 + 对比图
+    cf = brief.counterfactual_study if isinstance(brief.counterfactual_study, Mapping) else None
+    if cf and cf.get("status") == "OK" and cf.get("rows"):
+        lines.extend(["", "### 本组合真实历史实测对比（后复权 hfq，零未来函数）", ""])
+        if cf.get("mode") == "trend_10m":
+            if cf.get("rule_description"):
+                lines.append(f"- **实测口径**：{cf['rule_description']}")
+                lines.append("")
+            lines.append(
+                "| 标的 | 实测区间 | 买入持有 年化 / 最大回撤 | 10M均线+短融 年化 / 最大回撤 | 策略超额 (年化) | 切仓 / 鞭打次数（损耗） | 当前 10M 状态 |"
+            )
+            lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | :--- |")
+            for r in cf["rows"]:
+                whip_s = (
+                    f"{r['switch_count']} 次 / {r['whipsaw_count']} 次 ({r['whipsaw_loss_pct']:+.1f}%)"
+                    if r.get("whipsaw_count")
+                    else f"{r['switch_count']} 次 / 0 次"
+                )
+                sig_s = f"{r['latest_signal']} (`{r['latest_ma_ratio']:.2f}x`)"
+                lines.append(
+                    f"| **{r['name']}** (`{r['code']}`) | `{r['sample_start']}~{r['sample_end']}` ({r['months']}月) | "
+                    f"`{r['bh_cagr_pct']:+.2f}%` / `{r['bh_mdd_pct']:.2f}%` | "
+                    f"`{r['strat_cagr_pct']:+.2f}%` / `{r['strat_mdd_pct']:.2f}%` | "
+                    f"**`{r['excess_cagr_pct']:+.2f}%`** | `{whip_s}` | {sig_s} |"
+                )
+        else:
+            lines.append("| 标的 | 共同实测区间 | 累计收益 | 年化收益 | 最大回撤 | 年化波动率 |")
+            lines.append("| :--- | :--- | ---: | ---: | ---: | ---: |")
+            for r in cf["rows"]:
+                lines.append(
+                    f"| **{r['name']}** | `{r['sample_start']}~{r['sample_end']}` | "
+                    f"`{r['total_return_pct']:+.2f}%` | `{r['cagr_pct']:+.2f}%` | "
+                    f"`{r['mdd_pct']:.2f}%` | `{r['ann_vol_pct']:.2f}%` |"
+                )
+        if cf.get("takeaway"):
+            lines.extend(["", f"> **实测核心发现**：{cf['takeaway']}"])
+        chart_rel = str(cf.get("chart_rel_path") or "").strip()
+        if chart_rel:
+            lines.extend(["", f"![反方实测对比图]({chart_rel})"])
+
+    if rt is not None:
+        lines.extend(["", "### 历史基准率检验（Base Rate Check）", ""])
+        lines.append(rt["base_rate_check"] or "_未提供历史基准率检验。_")
+        lines.extend(["", "### 核心盲区与口径陷阱", ""])
+        if rt["blind_spots"]:
+            for i, spot in enumerate(rt["blind_spots"], 1):
+                lines.append(f"{i}. {spot}")
+        else:
+            lines.append("_未列示额外盲区。_")
+    lines.append("")
+
+    # ── 第 5 节：结论与下一步：我现在该做什么？ ─────────────────────────────────
+    lines.extend([
+        "## 5. 结论与下一步：我现在该做什么？",
+        "",
+        f"### ① 当下动作",
+        "",
+        f"- {action_hint}",
+        "",
+        "### ② 后续盯哪两条线（人话版自动监测规则）",
+        "",
+    ])
+    sp = brief.spec_probe
+    if sp.applicable and (sp.eval_spec or sp.kill_spec):
+        lines.append(f"- **验证成立线（满足说明策略/论点按预期运转）**：{_translate_spec_to_human(sp.eval_spec, sp.eval_probe_status)}")
+        lines.append(f"- **失效撤退线（触及说明必须重新评估或止损撤退）**：{_translate_spec_to_human(sp.kill_spec, sp.kill_probe_status)}")
+    else:
+        lines.append(f"- 本篇属于框架/观察类论点，暂未自动绑定硬阈值监测规则（原因：{sp.probe_note or '无单一可量化标的/方向'}）。")
+
+    lines.extend(["", "### ③ 给你的复核抓手（1~2 项）", ""])
+    if rt and rt.get("spot_check_targets"):
+        for i, target in enumerate(rt["spot_check_targets"], 1):
+            lines.append(f"{i}. {target}")
+    else:
+        lines.append(f"1. 结合当前组合目标权重与观察期纪律，复核 {primary_cn} 是否触发既定建仓/减仓条件。")
+        if brief.qdii_check.get("triggered"):
+            lines.append("2. 持续复核美股 QDII 实时静态/IOPV 溢价率，未回落至 ≤2%（至少 <5%）前严禁场内追买。")
+    lines.append("")
+
+    # ── 折叠附录：底层原始取数明细 & 机器可读 SpecV1 JSON ────────────────────────
+    lines.extend([
+        "---",
+        "",
+        "<details>",
+        "<summary>附录：底层一手取数明细 & 机器可读自动监测规则（SpecV1 JSON）</summary>",
+        "",
+        "### A. 底层一手定量证据明细（SettlementSeriesProvider）",
+        "",
+    ])
     if brief.evidence:
         lines.append("| 序列 ID | 指标 | 数值 | 数据日期 | 币种 | 来源 | 状态 | 说明 |")
         lines.append("| :--- | :--- | ---: | :--- | :--- | :--- | :--- | :--- |")
@@ -1001,64 +1572,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
     else:
         lines.append("_无对应可映射金融序列，标注 `DATA_UNAVAILABLE`。_")
 
-    lines.extend(["", "## 3. R-002 QDII 溢价核查", ""])
-    if brief.qdii_check.get("triggered"):
-        lines.append(f"- 综合状态: `{brief.qdii_check.get('status')}`")
-        for item in brief.qdii_check.get("items") or []:
-            prem = item.get("static_premium_pct")
-            prem_s = f"{prem:+.2f}%" if prem is not None else "DATA_UNAVAILABLE"
-            ptype = item.get("premium_type") or "static"
-            label = "IOPV溢价" if ptype == "iopv" else "静态溢价"
-            src_s = f" / 来源 `{item.get('source')}`" if item.get("source") else ""
-            lines.append(
-                f"- `{item.get('code')}`: {label} `{prem_s}` (基准日 `{item.get('as_of_date') or '-'}` / `{item.get('verdict')}`{src_s})"
-            )
-    else:
-        lines.append("_未命中美股/QDII 标的，未触发 R-002 溢价检查。_")
-
-    lines.extend(["", "## 4. R-001 ~ R-009 实证护栏审计", ""])
-    lines.append("| 规则 | 名称 | 结论 | 说明 |")
-    lines.append("| :--- | :--- | :--- | :--- |")
-    for g in brief.guardrails:
-        lines.append(f"| `{g.rule_id}` | {g.name} | **`{g.verdict}`** | {g.detail.replace('|', '/')} |")
-
-    lines.extend(["", "## 5. 脱敏红队反方审查", ""])
-    rt = normalize_redteam_review(brief.redteam_review)
-    if rt is not None:
-        blind_label = (
-            "已脱敏（blind_author=True，不因作者名/机构背书）"
-            if rt["blind_author"]
-            else "未脱敏（blind_author=False）"
-        )
-        grade_label = rt["confidence_grade"] or "未评级"
-        lines.append(
-            f"- **红队模式**: `{rt['model_source']}` | **脱敏标识**: {blind_label} | **置信度评级**: **`{grade_label}`**"
-        )
-        if rt["summary"]:
-            lines.append(f"- **红队综合结论**: {rt['summary']}")
-        lines.extend(["", "### 最强反方论证（Steelman Bear Case）", ""])
-        lines.append(rt["steelman_bear_case"] or "_未提供反方论证。_")
-        lines.extend(["", "### 历史基准率检验（Base Rate Check）", ""])
-        lines.append(rt["base_rate_check"] or "_未提供历史基准率检验。_")
-        lines.extend(["", "### 核心盲区与口径陷阱", ""])
-        if rt["blind_spots"]:
-            for i, spot in enumerate(rt["blind_spots"], 1):
-                lines.append(f"{i}. {spot}")
-        else:
-            lines.append("_未列示额外盲区。_")
-        lines.extend(["", "### 一手源抽检靶点（1~2 项）", ""])
-        if rt["spot_check_targets"]:
-            for i, target in enumerate(rt["spot_check_targets"], 1):
-                lines.append(f"{i}. {target}")
-        else:
-            lines.append("_未列示一手源抽检靶点。_")
-    else:
-        lines.append(
-            f"- **红队模式**: `{brief.llm_redteam_status}`（{brief.llm_redteam_notes}）"
-        )
-
-    lines.extend(["", "## 6. 候选 SpecV1 编译与干跑探活", ""])
-    sp = brief.spec_probe
+    lines.extend(["", "### B. 机器可读自动监测规则（SpecV1 编译与干跑探活）", ""])
     lines.append(
         f"- 适用性: `{sp.applicable}` | eval 校验: `{sp.eval_validation_status}` (探活 `{sp.eval_probe_status}`) | "
         f"kill 校验: `{sp.kill_validation_status}` (探活 `{sp.kill_probe_status}`)"
@@ -1066,9 +1580,13 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
     if sp.probe_note:
         lines.append(f"- 探活备注: {sp.probe_note}")
     if sp.eval_spec:
-        lines.extend(["", "```json", json.dumps({"eval_spec": sp.eval_spec, "kill_spec": sp.kill_spec}, ensure_ascii=False, indent=2), "```"])
-
-    lines.append("")
+        lines.extend([
+            "",
+            "```json",
+            json.dumps({"eval_spec": sp.eval_spec, "kill_spec": sp.kill_spec}, ensure_ascii=False, indent=2),
+            "```",
+        ])
+    lines.extend(["", "</details>", ""])
     return "\n".join(lines)
 
 
@@ -1091,8 +1609,13 @@ def verify_thesis(
     write_markdown: bool = True,
     redteam_review: Optional[Mapping[str, Any]] = None,
     llm_redteam_hook: Optional[Callable[[ThesisCard, ResearchBrief], Optional[Dict[str, Any]]]] = None,
+    executable_rules: Optional[Sequence[str]] = None,
+    claim_comparisons: Optional[Sequence[Mapping[str, Any]]] = None,
+    counterfactual_study: Optional[Mapping[str, Any]] = None,
+    with_chart: bool = False,
+    chart_mode: str = "auto",
 ) -> ResearchBrief:
-    """对单张 `ThesisCard` 执行 Stage 2 纯确定性定量核验、护栏检查、原生脱敏红队注入与 SpecV1 探活。"""
+    """对单张 `ThesisCard` 执行 Stage 2 纯确定性定量核验、护栏检查、反方实测与 SpecV1 探活。"""
     as_of_date = (as_of or date.today().isoformat())[:10]
     series_provider: SeriesProviderProtocol = provider or SettlementSeriesProvider()
     pos_cfg = position_config if position_config is not None else _safe_load_json(DEFAULT_POSITION_CONFIG_PATH)
@@ -1150,6 +1673,14 @@ def verify_thesis(
     else:
         verdict = "VERIFIED_PASS"
 
+    raw_meta = article.raw_meta if (article is not None and isinstance(article.raw_meta, Mapping)) else {}
+    eff_rules = normalize_executable_rules(
+        executable_rules if executable_rules is not None else raw_meta.get("executable_rules")
+    )
+    eff_comparisons = normalize_claim_comparisons(
+        claim_comparisons if claim_comparisons is not None else raw_meta.get("claim_comparisons")
+    )
+
     brief = ResearchBrief(
         brief_id=_generate_brief_id(thesis.article_id, thesis.thesis_id, as_of_date),
         article_id=thesis.article_id,
@@ -1166,11 +1697,14 @@ def verify_thesis(
         guardrails=guardrails,
         spec_probe=spec_probe,
         llm_redteam_status="LLM_DISABLED_BY_CONFIG",
+        executable_rules=eff_rules,
+        claim_comparisons=eff_comparisons,
+        counterfactual_study=dict(counterfactual_study) if isinstance(counterfactual_study, Mapping) else None,
     )
 
     effective_redteam = redteam_review
-    if effective_redteam is None and article is not None and isinstance(article.raw_meta, Mapping):
-        cand_rt = article.raw_meta.get("redteam_review")
+    if effective_redteam is None and raw_meta:
+        cand_rt = raw_meta.get("redteam_review")
         if isinstance(cand_rt, Mapping):
             effective_redteam = cand_rt
     if effective_redteam is not None:
@@ -1186,6 +1720,19 @@ def verify_thesis(
                 brief.llm_redteam_status = str(hook_out.get("status") or "LLM_HOOK_APPLIED")
                 if hook_out.get("notes"):
                     brief.llm_redteam_notes = str(hook_out["notes"])
+
+    if brief.counterfactual_study is None and with_chart:
+        study = run_counterfactual_backtest_and_chart(
+            brief,
+            series_provider,
+            as_of=as_of_date,
+            output_dir=Path(outputs_dir),
+            chart_mode=chart_mode,
+            generate_chart=write_markdown,
+            thesis_summary=thesis.core_summary,
+        )
+        if study.get("status") == "OK":
+            brief.counterfactual_study = study
 
     safe_aid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", thesis.article_id).strip("_") or brief.brief_id
     md_path = Path(outputs_dir) / f"{safe_aid}.md"
@@ -1261,8 +1808,14 @@ def attach_redteam_review_to_stored_brief(
     outputs_dir: Path = DEFAULT_BRIEFS_OUTPUT_DIR,
     write_markdown: bool = True,
     persist_db: bool = True,
+    executable_rules: Optional[Sequence[str]] = None,
+    claim_comparisons: Optional[Sequence[Mapping[str, Any]]] = None,
+    counterfactual_study: Optional[Mapping[str, Any]] = None,
+    with_chart: bool = False,
+    chart_mode: str = "auto",
+    provider: Optional[SeriesProviderProtocol] = None,
 ) -> ResearchBrief:
-    """从 SQLite 读取已有 Stage 2 简报，注入原生脱敏红队审校，更新 DB 并重新渲染 Markdown（零网络、零写飞书）。"""
+    """从 SQLite 读取已有 Stage 2 简报，注入原生脱敏红队审校与可选反方实测图，更新 DB 并重渲染 Markdown（零写飞书）。"""
     norm = normalize_redteam_review(redteam_review)
     if norm is None:
         raise ValueError(f"article_id={article_id} 的 redteam_review 内容为空或格式无效")
@@ -1327,6 +1880,23 @@ def attach_redteam_review_to_stored_brief(
         probe_note=str(sp_meta.get("probe_note") or ""),
     )
 
+    art_meta = article.raw_meta if (article is not None and isinstance(article.raw_meta, Mapping)) else {}
+    eff_rules = normalize_executable_rules(
+        executable_rules
+        if executable_rules is not None
+        else (metrics.get("executable_rules") or art_meta.get("executable_rules"))
+    )
+    eff_comparisons = normalize_claim_comparisons(
+        claim_comparisons
+        if claim_comparisons is not None
+        else (metrics.get("claim_comparisons") or art_meta.get("claim_comparisons"))
+    )
+    eff_study: Optional[Dict[str, Any]] = None
+    if isinstance(counterfactual_study, Mapping):
+        eff_study = dict(counterfactual_study)
+    elif isinstance(metrics.get("counterfactual_study"), Mapping):
+        eff_study = dict(metrics["counterfactual_study"])
+
     brief = ResearchBrief(
         brief_id=str(stored_brief["brief_id"]),
         article_id=article_id,
@@ -1342,9 +1912,26 @@ def attach_redteam_review_to_stored_brief(
         qdii_check=dict(metrics.get("qdii_check") or {}),
         guardrails=guardrail_items,
         spec_probe=spec_probe,
+        executable_rules=eff_rules,
+        claim_comparisons=eff_comparisons,
+        counterfactual_study=eff_study,
         created_at=str(stored_brief.get("created_at") or utc_now_iso()),
     )
     apply_redteam_review_to_brief(brief, norm)
+
+    if with_chart and counterfactual_study is None:
+        series_provider: SeriesProviderProtocol = provider or SettlementSeriesProvider()
+        study = run_counterfactual_backtest_and_chart(
+            brief,
+            series_provider,
+            as_of=brief.as_of,
+            output_dir=Path(outputs_dir),
+            chart_mode=chart_mode,
+            generate_chart=write_markdown,
+            thesis_summary=thesis.core_summary,
+        )
+        if study.get("status") == "OK":
+            brief.counterfactual_study = study
 
     safe_aid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", article_id).strip("_") or brief.brief_id
     md_path = Path(outputs_dir) / f"{safe_aid}.md"
@@ -1392,6 +1979,8 @@ def verify_theses(
     write_markdown: bool = True,
     force_all: bool = False,
     redteam_reviews_by_article: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    with_chart: bool = False,
+    chart_mode: str = "auto",
 ) -> Dict[str, Any]:
     """批量执行 Stage 2 定量核验，落盘 SQLite 与 `outputs/research_briefs/<article_id>.md`。"""
     dic = entity_dict or load_entity_dictionary()
@@ -1420,6 +2009,8 @@ def verify_theses(
             outputs_dir=outputs_dir,
             write_markdown=write_markdown,
             redteam_review=rt_override,
+            with_chart=with_chart,
+            chart_mode=chart_mode,
         )
         briefs.append(brief)
 

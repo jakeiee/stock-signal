@@ -2907,12 +2907,17 @@ class ResearchLoopTest(unittest.TestCase):
         md_rt = Path(b_dict["markdown_path"]).read_text(encoding="utf-8")
         self.assertIn("AGENT_NATIVE_REDTEAM", md_rt)
         self.assertNotIn("LLM_DISABLED_BY_CONFIG", md_rt)
-        self.assertIn("## 5. 脱敏红队反方审查", md_rt)
-        self.assertIn("## 6. 候选 SpecV1 编译与干跑探活", md_rt)
+        self.assertIn("## 1. 这篇文章到底讲了什么？（核心观点 + 可执行规则）", md_rt)
+        self.assertIn("## 2. 套到我的组合上，实盘数据支持吗？（原文观点 vs 一手实盘逐条核对）", md_rt)
+        self.assertIn("## 3. 撞上我的风控红线了吗？（R-001 ~ R-009 合并体检）", md_rt)
+        self.assertIn("## 4. 反方红队实测：这套方法什么时候会“打脸”？（实测数据 + 对比图）", md_rt)
+        self.assertIn("## 5. 结论与下一步：我现在该做什么？", md_rt)
+        self.assertIn("<details>", md_rt)
+        self.assertIn("SpecV1 JSON", md_rt)
         self.assertIn("最强反方论证（Steelman Bear Case）", md_rt)
         self.assertIn("历史基准率检验（Base Rate Check）", md_rt)
         self.assertIn("核心盲区与口径陷阱", md_rt)
-        self.assertIn("一手源抽检靶点（1~2 项）", md_rt)
+        self.assertIn("给你的复核抓手（1~2 项）", md_rt)
         self.assertIn("blind_author=True", md_rt)
         self.assertIn("中高", md_rt)
 
@@ -2928,8 +2933,9 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertEqual("LLM_DISABLED_BY_CONFIG", fallback_brief.llm_redteam_status)
         self.assertIsNone(fallback_brief.redteam_review)
         self.assertIn("LLM_DISABLED_BY_CONFIG", fallback_brief.summary_md)
-        self.assertIn("## 5. 脱敏红队反方审查", fallback_brief.summary_md)
-        self.assertIn("## 6. 候选 SpecV1 编译与干跑探活", fallback_brief.summary_md)
+        self.assertIn("## 4. 反方红队实测：这套方法什么时候会“打脸”？（实测数据 + 对比图）", fallback_brief.summary_md)
+        self.assertIn("## 5. 结论与下一步：我现在该做什么？", fallback_brief.summary_md)
+        self.assertIn("<details>", fallback_brief.summary_md)
 
         # 3) Stage 3 build_action_proposal 优先拼接 redteam_review + 严格走表 2 写防火墙
         prop = build_action_proposal(
@@ -3060,8 +3066,10 @@ class ResearchLoopTest(unittest.TestCase):
                     str(prod_db),
                     "--briefs-dir",
                     str(prod_briefs),
+                    "--no-chart",
                     "--json",
                 ],
+                series_provider=provider,
                 content_cache_dir=prod_cache,
             )
         self.assertEqual(0, rc_rt)
@@ -3264,6 +3272,275 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertTrue(captured_kwargs.get("allow_live_qdii"))
         cli_out = json.loads(buf_cli.getvalue())
         self.assertTrue(cli_out["allow_live_qdii"])
+
+    def test_brief_redesign_template_and_offline_counterfactual_charts(self) -> None:
+        """离线单测：验证 5+1 重构简报模版、executable_rules/claim_comparisons 与 brief_charts 双模式回测及 PNG 生成。"""
+        import numpy as np
+        import pandas as pd
+        from research_loop.brief_charts import (
+            configure_matplotlib_cjk_font,
+            run_counterfactual_backtest_and_chart,
+        )
+        from research_loop.stage2_verify import (
+            EvidenceItem,
+            ResearchBrief,
+            attach_redteam_review_to_stored_brief,
+            verify_thesis,
+        )
+        from scripts import scout_ingest_to_feishu
+
+        # 构造全离线确定性日频价格供给器（实现 load_series + get_point_as_of + get_window_as_of）
+        dates = pd.bdate_range("2021-01-04", "2026-12-30")
+        n = len(dates)
+        t = np.linspace(0, 1, n)
+
+        # 513500: 稳健慢牛 + 轻微震荡
+        spx_vals = 2.0 * np.exp(0.65 * t + 0.06 * np.sin(14 * np.pi * t))
+        # 513180: 先深熊后剧烈震荡再下跌（必然触发切仓与鞭打）
+        hk_vals = 1.0 * np.exp(-0.45 * t + 0.25 * np.sin(18 * np.pi * t) - 0.15 * np.cos(7 * np.pi * t))
+        # 562500: 震荡上行带深回撤
+        rob_vals = 1.0 * np.exp(0.22 * t + 0.22 * np.sin(10 * np.pi * t))
+        # 560860: 周期强弹性
+        met_vals = 1.0 * np.exp(0.35 * t + 0.28 * np.cos(9 * np.pi * t))
+        # 511360: 真固收短融平稳复利（~2%/年）
+        cash_vals = 100.0 * np.exp(0.02 * (n / 252.0) * t)
+
+        series_frames = {
+            "etf:513500": pd.DataFrame({"date": dates, "value": spx_vals}),
+            "etf:513180": pd.DataFrame({"date": dates, "value": hk_vals}),
+            "etf:562500": pd.DataFrame({"date": dates, "value": rob_vals}),
+            "etf:560860": pd.DataFrame({"date": dates, "value": met_vals}),
+            "etf:511360": pd.DataFrame({"date": dates, "value": cash_vals}),
+        }
+
+        class _OfflineHistoryProvider(FakeSeriesProvider):
+            def __init__(self, frames: Dict[str, pd.DataFrame]) -> None:
+                super().__init__()
+                self._frames = frames
+
+            def load_series(self, series_id: str, adjust: str = "hfq") -> DataResult:
+                df = self._frames.get(series_id)
+                if df is None:
+                    return DataResult.failed("DATA_UNAVAILABLE", source="offline_mock")
+                return DataResult.ok({"df": df.copy(), "currency": "CNY"}, source="offline_mock(hfq)")
+
+            def get_point_as_of(self, series_id: str, as_of: str, adjust: str = "hfq", max_staleness_days=None):
+                df = self._frames.get(series_id)
+                if df is None:
+                    return PointObservation(False, "DATA_UNAVAILABLE", source="offline_mock")
+                sub = df[df["date"] <= pd.Timestamp(as_of)]
+                if sub.empty:
+                    return PointObservation(False, "DATA_UNAVAILABLE", source="offline_mock")
+                row = sub.iloc[-1]
+                return PointObservation(True, "OK", float(row["value"]), str(row["date"].date()), "CNY", "offline_mock(hfq)")
+
+            def get_window_as_of(self, series_id: str, start_date: str, as_of: str, adjust: str = "hfq", max_staleness_days=None):
+                df = self._frames.get(series_id)
+                if df is None:
+                    return WindowObservation(False, "DATA_UNAVAILABLE", source="offline_mock")
+                sub = df[(df["date"] >= pd.Timestamp(start_date)) & (df["date"] <= pd.Timestamp(as_of))]
+                if len(sub) < 2:
+                    return WindowObservation(False, "DATA_UNAVAILABLE", source="offline_mock")
+                vals = sub["value"].to_numpy(dtype=float)
+                dd = float(np.min(vals / np.maximum.accumulate(vals) - 1.0))
+                dd_entry = float(min(0.0, np.min(vals) / vals[0] - 1.0))
+                return WindowObservation(
+                    True,
+                    "OK",
+                    float(vals[0]),
+                    str(sub["date"].iloc[0].date()),
+                    float(vals[-1]),
+                    str(sub["date"].iloc[-1].date()),
+                    float(np.max(vals)),
+                    dd_entry,
+                    dd,
+                    "CNY",
+                    "offline_mock(hfq)",
+                )
+
+        mock_provider = _OfflineHistoryProvider(series_frames)
+
+        # 1) 中文字体配置不报错
+        chosen_font = configure_matplotlib_cjk_font()
+        self.assertTrue(bool(chosen_font))
+
+        # 2) trend_10m 模式：generate_chart=False 与 generate_chart=True 均正常工作，且生成非空 PNG
+        trend_art = CanonicalArticle(
+            article_id="art_trend_10m_chart_01",
+            source_key="ai_scout_test",
+            channel_type="ai_scout",
+            source_tier="A",
+            title="10个月均线趋势跟踪离线测试（Trend Following）",
+            canonical_url="https://example.com/trend-10m-test",
+            published_at="2026-12-30",
+            plain_text="月频10个月均线策略：月底收盘高于10个月均线持有标普500(513500)/恒生科技(513180)/机器人(562500)/工业有色(560860)，低于则切回短融(511360)。",
+            clean_markdown="月频10个月均线趋势跟踪策略测试。",
+            raw_meta={
+                "executable_rules": [
+                    "月底收盘：价格 > 10个月均线持有标的；价格 <= 10个月均线切回短融 511360。",
+                ]
+            },
+        )
+        enrich_article_fingerprints(trend_art)
+        self.store.upsert_article(trend_art)
+        trend_thesis = extract_thesis_card(trend_art, entity_dict=self.entity_dict)
+        trend_thesis.direction = "HEDGE"
+        self.store.upsert_thesis(trend_thesis.to_store_record())
+
+        chart_out_dir = self.tmp_dir / "chart_briefs"
+        trend_brief = verify_thesis(
+            trend_thesis,
+            article=trend_art,
+            as_of="2026-12-30",
+            provider=mock_provider,
+            store=self.store,
+            outputs_dir=chart_out_dir,
+            write_markdown=True,
+            with_chart=True,
+        )
+        self.assertIsNotNone(trend_brief.counterfactual_study)
+        assert trend_brief.counterfactual_study is not None
+        self.assertEqual("OK", trend_brief.counterfactual_study["status"])
+        self.assertEqual("trend_10m", trend_brief.counterfactual_study["mode"])
+        self.assertEqual(4, len(trend_brief.counterfactual_study["rows"]))
+        png_file = Path(trend_brief.counterfactual_study["chart_abs_path"])
+        self.assertTrue(png_file.is_file())
+        self.assertGreater(png_file.stat().st_size, 10_000)
+
+        # 验证 5+1 模版结构完整、R-001~R-009 合并进第 3 节、SpecV1 折叠进 <details> 且正文人话化
+        md = Path(trend_brief.markdown_path).read_text(encoding="utf-8")
+        self.assertIn("TL;DR 决策卡", md)
+        self.assertIn("具体操作规则（不看原文也能照做）", md)
+        self.assertIn("月底收盘：价格 > 10个月均线持有标的", md)
+        self.assertIn("## 3. 撞上我的风控红线了吗？（R-001 ~ R-009 合并体检）", md)
+        self.assertNotIn("## 3. R-002 QDII 溢价核查", md)
+        self.assertIn("![反方实测对比图](charts/art_trend_10m_chart_01_counterfactual.png)", md)
+        self.assertIn("后续盯哪两条线（人话版自动监测规则）", md)
+        self.assertIn("<details>", md)
+        self.assertIn("</details>", md)
+
+        # 无图模式 generate_chart=False 仅跑回测不落盘 PNG
+        no_png_dir = self.tmp_dir / "no_png_dir"
+        study_no_png = run_counterfactual_backtest_and_chart(
+            trend_brief,
+            mock_provider,
+            as_of="2026-12-30",
+            output_dir=no_png_dir,
+            chart_mode="trend_10m",
+            generate_chart=False,
+        )
+        self.assertEqual("OK", study_no_png["status"])
+        self.assertEqual("", study_no_png["chart_rel_path"])
+        self.assertFalse((no_png_dir / "charts").exists())
+
+        # 3) asset_compare 模式（通用资产对照）与 <2 序列优雅跳过
+        generic_brief = ResearchBrief(
+            brief_id="br_gen_01",
+            article_id="art_generic_cmp_01",
+            thesis_id="th_gen_01",
+            as_of="2026-12-30",
+            title="红利与短融资产配置对照测试",
+            source_key="ai_scout_test",
+            direction="FRAMEWORK",
+            horizon="LONG",
+            primary_asset="etf:513500",
+            verdict="VERIFIED_PASS",
+            evidence=[
+                EvidenceItem("etf:513500", "latest", 3.2, "2026-12-30", "offline_mock", "CNY", "OK"),
+                EvidenceItem("etf:511360", "latest", 112.0, "2026-12-30", "offline_mock", "CNY", "OK"),
+            ],
+        )
+        cmp_study = run_counterfactual_backtest_and_chart(
+            generic_brief,
+            mock_provider,
+            as_of="2026-12-30",
+            output_dir=chart_out_dir,
+            chart_mode="auto",
+            generate_chart=True,
+        )
+        self.assertEqual("OK", cmp_study["status"])
+        self.assertEqual("asset_compare", cmp_study["mode"])
+        self.assertTrue(Path(cmp_study["chart_abs_path"]).is_file())
+
+        # 不足 2 条价格序列时优雅跳过不报错
+        single_brief = ResearchBrief(
+            brief_id="br_single_01",
+            article_id="art_single_01",
+            thesis_id="th_single_01",
+            as_of="2026-12-30",
+            title="单宏观利率观点",
+            source_key="ai_scout_test",
+            direction="NEUTRAL",
+            horizon="LONG",
+            primary_asset="macro:CN10Y",
+            verdict="VERIFIED_PASS",
+            evidence=[EvidenceItem("macro:CN10Y", "latest", 1.56, "2026-12-30", "offline_mock", "PCT", "OK")],
+        )
+        skipped_study = run_counterfactual_backtest_and_chart(
+            single_brief,
+            mock_provider,
+            as_of="2026-12-30",
+            output_dir=chart_out_dir,
+            chart_mode="auto",
+            generate_chart=True,
+        )
+        self.assertEqual("SKIPPED", skipped_study["status"])
+        self.assertEqual("", skipped_study["chart_rel_path"])
+
+        # 4) --attach-redteam 支持透传 executable_rules / claim_comparisons 并重算对比图（0 写飞书）
+        rt_override_path = self.tmp_dir / "rt_with_rules.json"
+        rt_override_path.write_text(
+            json.dumps(
+                {
+                    "art_trend_10m_chart_01": {
+                        "executable_rules": ["月末站上10M均线持有，跌破10M均线次日切短融511360"],
+                        "claim_comparisons": [
+                            {
+                                "claim": "破位切短融可压降回撤",
+                                "live_data": "513180 实测 MDD 显著收敛",
+                                "verdict": "✅ 印证",
+                                "implication": "卫星仓坚持 10M 纪律",
+                            }
+                        ],
+                        "redteam_review": {
+                            "summary": "红队离线复测完成",
+                            "steelman_bear_case": "震荡市存在鞭打损耗",
+                            "base_rate_check": "511360 回撤极低",
+                            "blind_spots": ["滑点风险"],
+                            "spot_check_targets": ["月末核对 10M 均线"],
+                            "confidence_grade": "高",
+                        },
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        buf_att = io.StringIO()
+        with redirect_stdout(buf_att):
+            rc_att = scout_ingest_to_feishu.main(
+                [
+                    "--attach-redteam",
+                    str(rt_override_path),
+                    "--db-path",
+                    str(self.store.db_path),
+                    "--briefs-dir",
+                    str(chart_out_dir),
+                    "--with-chart",
+                    "--json",
+                ],
+                series_provider=mock_provider,
+                content_cache_dir=self.store.content_cache_dir,
+            )
+        self.assertEqual(0, rc_att)
+        att_res = json.loads(buf_att.getvalue())
+        self.assertTrue(att_res["ok"])
+        self.assertEqual(0, att_res["counts"]["feishu_written"])
+        self.assertTrue(Path(att_res["items"][0]["chart_path"]).is_file())
+        updated_md = Path(att_res["items"][0]["brief_path"]).read_text(encoding="utf-8")
+        self.assertIn("月末站上10M均线持有，跌破10M均线次日切短融511360", updated_md)
+        self.assertIn("破位切短融可压降回撤", updated_md)
+        self.assertIn("AGENT_NATIVE_REDTEAM", updated_md)
 
 
 if __name__ == "__main__":
