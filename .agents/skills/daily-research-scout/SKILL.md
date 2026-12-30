@@ -1,31 +1,47 @@
 ---
 name: daily-research-scout
-description: 每日搜寻指数基金/债券优质投资策略、配置框架、感悟与干货，完成中文结构化精读，并通过安全桥接脚本经写权限防火墙入库飞书表 1 及自动触发下游 Stage 2 定量核验。
+description: 规则前置经典书单拆解与每日投研精选：优先从高分经典投资名著（config/classic_books.json）拆解跨牛熊周期的指数基金/债券策略与风控通识，经 11 大中港美主流指数本土实证横评，并通过安全桥接脚本经写权限防火墙入库飞书表 1 及自动触发下游 Stage 2 定量核验。
 ---
 
-# 每日投研精选与安全入库 SOP（路径 1）
+# 规则前置·高分经典书籍策略拆解与安全入库 SOP（路径 1）
 
-> 架构分工：**AI 负责柔性发现、高信噪筛选与高质量中文结构化精读**；**确定性程序（`scripts/scout_ingest_to_feishu.py` + `research_loop/`）负责黑名单兜底、三层去重、飞书写权限防火墙与 Stage 2~5 定量核验闭环**。
+> 架构分工：**AI 负责规则前置的高分经典书籍章节策略拆解、反方红队压力测试与高质量中文结构化精读**；**确定性程序（`scripts/scout_ingest_to_feishu.py` + `research_loop/`）负责黑名单兜底、三层去重、飞书写权限防火墙、11 大中港美主流指数横评与 Stage 2~5 定量核验闭环**。
 
 ## 适用场景
-- 用户要求“搜寻今日/近期指数基金与债券优质策略文章、感悟或干货并入飞书表 1”
-- 例行投研巡检、主题定向发现（红利低波、宽基估值、债券久期、股债再平衡、QDII 折溢价、行为纪律等）
+- 用户要求“按规则前置模式从经典书单拆解指数基金/债券/资产配置策略并做 11 大指数实证入飞书表 1”
+- 例行投研进修、特定经典章节策略量化拆解（红利低波、宽基估值、债券久期、股债再平衡、趋势跟踪、QDII 折溢价、行为纪律等）
+
+---
+
+## Step 0：规则前置硬约束（动工前逐条核对，违背即一票否决）
+
+1. **高评分经典书籍硬门禁（当前阶段书籍优先）**：
+   - 当前阶段**只从高评分经典书籍拆解**策略与通识框架，必须满足 **`豆瓣 >= 8.0` 或 `Goodreads >= 4.0`**；
+   - 优先从权威书单 [`config/classic_books.json`](../../config/classic_books.json) 中挑选 `status != "completed"` 的未拆解 `testable_modules`（单次拆解 1~2 个可量化模块，做深做透，宁缺毋滥）；
+   - 严禁未经评分核验随意收录低分畅销书、热点口水文、情绪预测帖或短期业绩榜单。
+2. **跨牛熊实证门槛（前置落实 R-005 / R-007）**：
+   - 所拆策略或通识必须具备 **`>= 10 年` 且跨 `>= 2 轮` 完整牛熊周期**的实证基础；
+   - 严禁将单一牛市（<3 年）或新编制指数回测包装成通用规律（前置落实 R-003 / R-005 / R-007）。
+3. **规则可执行 + 11 大主流指数本土实证检验**：
+   - 每篇拆解**必须**产出不看原书也能照做的 `executable_rules`（含明确触发条件、执行时点、仓位/避险归宿）；
+   - 必须经 Stage 2 `research_loop/brief_charts.py` 的 **11 大中港美主流指数发现基准池**（`MAINSTREAM_BENCHMARK_POOL`：A 股 7 只 `510300/512890/159915/588000/510500/512100/563300` + 港股 2 只 `159920/513180` + 美股 2 只 `513500/513100`，100% 经 `SettlementSeriesProvider(adjust="hfq")`）做本土实证横评，如实区分高度适配、防守适配、不适配与样本偏短，自动提炼未持仓/非卫星池候选适配指数。
+4. **双轨物理隔离（进修轨 vs 持仓风控轨）**：
+   - **表 1 书籍策略进修轨**：仅收纳经规则前置门控的高分经典书籍策略拆解与跨周期配置框架，用于升级方法论与发现更优候选标的；
+   - **后台 L0 持仓风控轨**：基金法定公告、实时估值分位、QDII 溢价与 10M 趋势告警归属后台风控监测链（`stage4_drift` / 监控脚本），**严禁把 L0 行政公告或碎片行情噪音混入表 1 阅读收件箱**。
 
 ---
 
 ## 5 步闭环 SOP
 
-### 第 1 步：定向全网发现（覆盖核心能力圈 + 避重）
-1. **锚定用户核心能力圈**（见 `config/target_portfolio.json` 与 `config/position_config.json`）：
+### 第 1 步：经典书单选题与避重（锚定 `config/classic_books.json`）
+1. **优先读取权威书单** [`config/classic_books.json`](../../config/classic_books.json)，确认目标书籍满足 `豆瓣 >= 8.0` 或 `Goodreads >= 4.0` 且 `min_cycle_years >= 10`，从中选定 1~2 个尚未拆解的 `testable_modules`。
+2. **锚定用户核心能力圈**（见 `config/target_portfolio.json` 与 `config/position_config.json`）：
    - **75% 核心底仓**：真固收现金（短融 `511360` / 5Y 国债 `511010`）+ 永续宽基核心（沪深300 `510300` / 红利低波 `512890` / 低溢价标普500 QDII `513500`）
    - **25% 趋势卫星**：月频 10M 均线机械趋势波段（恒生科技 `513180` / 港股创新药 `159217` / 机器人 `562500` / 工业有色 `560860`）+ 黄金 `518880` / QDII 套利
-2. **组织 3~4 组中英文高信噪检索**（每组按近期与常青干货搭配）：
-   - **组 A（指数基金与红利/宽基实证）**：A股/美股指数基金估值分位、全收益基准、红利低波编制与股息率策略、ERP 与再平衡实证；
-   - **组 B（债券久期与股债配置）**：中美 10Y 国债收益率曲线、久期管理、信用利差、通胀/TIPS、股债平衡与回撤控制；
-   - **组 C（海外精选投资博客与深度研报）**：优先检索 Elm Wealth、Bond Vigilantes、Alpha Architect、Banker on Wheels、Early Retirement Now (ERN)、Of Dollars and Data、Vanguard / Morningstar 实证研究；
-   - **组 D（基金筛选与行为纪律干货）**：ETF 费率/跟踪误差/QDII 折溢价、低频交易纪律、反叙事偏误与投资感悟。
-3. **避开已入表重复文章**：
-   - 如本地存在 `var/research_loop.db`，可先快速查询最近已入库标题/URL 避重（脚本也会执行 L1 URL / L2 正文 SHA-256 / L3 14 天 SimHash 三层去重兜底）：
+   - **横向发现基准**：11 大中港美主流指数（`MAINSTREAM_BENCHMARK_POOL`），用于检验书本策略在中/港/美不同市场与风格上的适配边界，打破现持仓信息茧房。
+3. **如用户显式要求补充海外经典论文/深度博客**（作为经典书单模块的一手实证补充），仅允许检索具备 10 年+ 实证数据的 Tier A 信源（Elm Wealth、Alpha Architect、Early Retirement Now、Vanguard / Morningstar 实证研究、A Wealth of Common Sense 等），且必须标注与经典书单模块的对应关系。
+4. **避开已入表重复条目**：
+   - 如本地存在 `var/research_loop.db`，先快速查询最近已入库标题/URL 避重（脚本也会执行 L1 URL / L2 正文 SHA-256 / L3 14 天 SimHash 三层去重兜底）：
      ```bash
      .venv/bin/python -c "import sqlite3; c=sqlite3.connect('var/research_loop.db'); print('\n'.join(f'{r[0]} | {r[1]}' for r in c.execute('SELECT published_at, title FROM articles ORDER BY fetched_at DESC LIMIT 25'))); c.close()"
      ```
@@ -48,8 +64,8 @@ description: 每日搜寻指数基金/债券优质投资策略、配置框架、
 | `title` | 是 | 中文原文保留清晰标题；**英文文章统一采用 `中文译题（Original Title）`** |
 | `author` | 推荐 | 作者、博客名或研究机构（不可留空泛称） |
 | `published_at` | 推荐 | 标准化日期 `YYYY-MM-DD` |
-| `external_url` | 是 | 真实可访问的 `http://` 或 `https://` 原文链接（严禁编造） |
-| `source_key` | 推荐 | 默认 `ai_scout_web`（按需可用 `ai_scout_<site>`，默认 Tier `A`） |
+| `external_url` | 是 | 真实可访问的 `http://` 或 `https://` 权威出处链接（经典书单拆解填 `config/classic_books.json` 中对应书籍的豆瓣/Goodreads 链接或一手研究原文 URL，严禁编造） |
+| `source_key` | 推荐 | 经典书单拆解统一用 `classic_book_study`（外部实证文章用 `ai_scout_<site>`，默认 Tier `A`） |
 | `topic` | 是 | **严格命中表 1 13 个合法单选值之一**：`债券` / `基金筛选` / `宽基` / `红利` / `海外投资` / `定投` / `量化` / `港股` / `资产配置` / `黄金` / `市场信号` / `科技` / `其他` |
 | `stance` | 推荐 | `BULLISH` \| `BEARISH` \| `NEUTRAL` \| `HEDGE` \| `FRAMEWORK` |
 | `horizon` | 推荐 | `SHORT` \| `MEDIUM` \| `LONG` \| `EVERGREEN` |

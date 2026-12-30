@@ -79,8 +79,12 @@ _SERIES_DISPLAY_NAMES: Dict[str, str] = {
     "etf:510880": "红利ETF (510880)",
     "etf:159920": "恒生ETF (159920)",
     "etf:518880": "黄金ETF (518880)",
-    "etf:513100": "纳指ETF (513100)",
-    "etf:159915": "创业板ETF (159915)",
+    "etf:513100": "纳指100ETF (513100)",
+    "etf:159915": "创业板指ETF (159915)",
+    "etf:588000": "科创50ETF (588000)",
+    "etf:510500": "中证500ETF (510500)",
+    "etf:512100": "中证1000ETF (512100)",
+    "etf:563300": "中证2000ETF (563300)",
     "macro:CN10Y": "中国10年期国债收益率 (CN10Y)",
     "macro:US10Y": "美国10年期国债收益率 (US10Y)",
     "val:hk_tech:pe_pct": "恒生科技PE历史分位",
@@ -1471,45 +1475,127 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
     else:
         lines.append(f"- **红队模式**: `{brief.llm_redteam_status}`（{brief.llm_redteam_notes}）")
 
-    # 嵌入反方真实历史实测数据表 + 对比图
+    # 嵌入反方真实历史实测数据表（4.1 关联标的 + 4.2 11大主流指数横评发现 + 4.3 对比图）
     cf = brief.counterfactual_study if isinstance(brief.counterfactual_study, Mapping) else None
-    if cf and cf.get("status") == "OK" and cf.get("rows"):
-        lines.extend(["", "### 本组合真实历史实测对比（后复权 hfq，零未来函数）", ""])
-        if cf.get("mode") == "trend_10m":
-            if cf.get("rule_description"):
-                lines.append(f"- **实测口径**：{cf['rule_description']}")
-                lines.append("")
-            lines.append(
-                "| 标的 | 实测区间 | 买入持有 年化 / 最大回撤 | 10M均线+短融 年化 / 最大回撤 | 策略超额 (年化) | 切仓 / 鞭打次数（损耗） | 当前 10M 状态 |"
-            )
-            lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | :--- |")
-            for r in cf["rows"]:
-                whip_s = (
-                    f"{r['switch_count']} 次 / {r['whipsaw_count']} 次 ({r['whipsaw_loss_pct']:+.1f}%)"
-                    if r.get("whipsaw_count")
-                    else f"{r['switch_count']} 次 / 0 次"
-                )
-                sig_s = f"{r['latest_signal']} (`{r['latest_ma_ratio']:.2f}x`)"
-                lines.append(
-                    f"| **{r['name']}** (`{r['code']}`) | `{r['sample_start']}~{r['sample_end']}` ({r['months']}月) | "
-                    f"`{r['bh_cagr_pct']:+.2f}%` / `{r['bh_mdd_pct']:.2f}%` | "
-                    f"`{r['strat_cagr_pct']:+.2f}%` / `{r['strat_mdd_pct']:.2f}%` | "
-                    f"**`{r['excess_cagr_pct']:+.2f}%`** | `{whip_s}` | {sig_s} |"
-                )
-        else:
-            lines.append("| 标的 | 共同实测区间 | 累计收益 | 年化收益 | 最大回撤 | 年化波动率 |")
-            lines.append("| :--- | :--- | ---: | ---: | ---: | ---: |")
-            for r in cf["rows"]:
-                lines.append(
-                    f"| **{r['name']}** | `{r['sample_start']}~{r['sample_end']}` | "
-                    f"`{r['total_return_pct']:+.2f}%` | `{r['cagr_pct']:+.2f}%` | "
-                    f"`{r['mdd_pct']:.2f}%` | `{r['ann_vol_pct']:.2f}%` |"
-                )
-        if cf.get("takeaway"):
-            lines.extend(["", f"> **实测核心发现**：{cf['takeaway']}"])
+    if cf and cf.get("status") == "OK":
+        cf_rows = cf.get("rows") or []
+        bench_rows = cf.get("benchmark_pool_rows") or []
+        discoveries = cf.get("discovery_candidates") or []
         chart_rel = str(cf.get("chart_rel_path") or "").strip()
+
+        # ── 4.1 我的关联标的实测 ──
+        if cf_rows:
+            lines.extend(["", "### 4.1 我的关联标的实测（后复权 hfq，零未来函数）", ""])
+            if cf.get("mode") == "trend_10m":
+                if cf.get("rule_description"):
+                    lines.append(f"- **实测口径**：{cf['rule_description']}")
+                    lines.append("")
+                lines.append(
+                    "| 标的 | 实测区间 | 买入持有 年化 / 最大回撤 | 10M均线+短融 年化 / 最大回撤 | 策略超额 (年化) | 切仓 / 鞭打次数（损耗） | 当前 10M 状态 |"
+                )
+                lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | :--- |")
+                for r in cf_rows:
+                    whip_s = (
+                        f"{r['switch_count']} 次 / {r['whipsaw_count']} 次 ({r['whipsaw_loss_pct']:+.1f}%)"
+                        if r.get("whipsaw_count")
+                        else f"{r['switch_count']} 次 / 0 次"
+                    )
+                    sig_s = f"{r['latest_signal']} (`{r['latest_ma_ratio']:.2f}x`)"
+                    lines.append(
+                        f"| **{r['name']}** (`{r['code']}`) | `{r['sample_start']}~{r['sample_end']}` ({r['months']}月) | "
+                        f"`{r['bh_cagr_pct']:+.2f}%` / `{r['bh_mdd_pct']:.2f}%` | "
+                        f"`{r['strat_cagr_pct']:+.2f}%` / `{r['strat_mdd_pct']:.2f}%` | "
+                        f"**`{r['excess_cagr_pct']:+.2f}%`** | `{whip_s}` | {sig_s} |"
+                    )
+            else:
+                lines.append("| 标的 | 共同实测区间 | 累计收益 | 年化收益 | 最大回撤 | 年化波动率 |")
+                lines.append("| :--- | :--- | ---: | ---: | ---: | ---: |")
+                for r in cf_rows:
+                    lines.append(
+                        f"| **{r['name']}** | `{r['sample_start']}~{r['sample_end']}` | "
+                        f"`{r['total_return_pct']:+.2f}%` | `{r['cagr_pct']:+.2f}%` | "
+                        f"`{r['mdd_pct']:.2f}%` | `{r['ann_vol_pct']:.2f}%` |"
+                    )
+            if cf.get("takeaway"):
+                lines.extend(["", f"> **实测核心发现**：{cf['takeaway']}"])
+
+        # ── 4.2 11 大中港美主流指数横评发现（含候选适配指数高亮） ──
+        if bench_rows:
+            lines.extend(["", "### 4.2 11 大中港美主流指数横评发现（全市场策略适配度对照）", ""])
+            if cf.get("mode") == "trend_10m":
+                lines.append(
+                    "| 指数 (代码) | 市场 | 样本区间 (月数) | 买入持有 年化/MDD | 10M策略 年化/MDD | 年化超额 | 回撤压缩 | 切仓/鞭打 | 当前比值 | 持仓状态 | 适配度评级 |"
+                )
+                lines.append("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |")
+                for br in bench_rows:
+                    star = "★ " if br.get("in_holdings") else ""
+                    ptag = _escape_md_cell(br.get("portfolio_tag") or ("现持仓" if br.get("in_holdings") else "未持仓"))
+                    if br.get("status") != "OK":
+                        reason_s = _escape_md_cell(br.get("reason") or "DATA_UNAVAILABLE")
+                        lines.append(
+                            f"| {star}**{br['name']}** (`{br['code']}`) | {br.get('market', '-')} | `DATA_UNAVAILABLE` | "
+                            f"`-` | `-` | `-` | `-` | `-` | `-` | {ptag} | `DATA_UNAVAILABLE` ({reason_s}) |"
+                        )
+                        continue
+                    whip_s = f"{br['switch_count']}/{br['whipsaw_count']}"
+                    rating_s = str(br.get("fit_rating") or "-")
+                    rating_md = f"**`{rating_s}`**" if "高度适配" in rating_s else f"`{rating_s}`"
+                    lines.append(
+                        f"| {star}**{br['name']}** (`{br['code']}`) | {br.get('market', '-')} | "
+                        f"`{br['sample_start']}~{br['sample_end']}` ({br['months']}月) | "
+                        f"`{br['bh_cagr_pct']:+.2f}%` / `{br['bh_mdd_pct']:.1f}%` | "
+                        f"`{br['strat_cagr_pct']:+.2f}%` / `{br['strat_mdd_pct']:.1f}%` | "
+                        f"**`{br['excess_cagr_pct']:+.2f}%`** | `{br['mdd_reduction_pp']:+.1f}pp` | "
+                        f"`{whip_s}` | `{br['latest_ma_ratio']:.2f}x` | {ptag} | {rating_md} |"
+                    )
+                if discoveries:
+                    lines.extend([
+                        "",
+                        "> **🔍 候选适配指数发现（未持仓 / 非卫星池，但 10M 策略高度适配）**：",
+                    ])
+                    for cand in discoveries[:5]:
+                        lines.append(
+                            f"> - **{cand['name']} (`{cand['code']}`，{cand.get('market', '')})**：{cand['reason']}"
+                        )
+                if cf.get("benchmark_takeaway"):
+                    lines.extend(["", f"> **11 指数横评总览**：{cf['benchmark_takeaway']}"])
+            else:
+                lines.append(
+                    "| 指数 (代码) | 市场 | 样本区间 (月数) | 近1Y 全收益 / MDD | 近5Y 全收益 / MDD | 持仓状态 | 口径说明 |"
+                )
+                lines.append("| :--- | :--- | :--- | ---: | ---: | :--- | :--- |")
+                for br in bench_rows:
+                    star = "★ " if br.get("in_holdings") else ""
+                    ptag = _escape_md_cell(br.get("portfolio_tag") or ("现持仓" if br.get("in_holdings") else "未持仓"))
+                    if br.get("status") != "OK":
+                        reason_s = _escape_md_cell(br.get("reason") or "DATA_UNAVAILABLE")
+                        lines.append(
+                            f"| {star}**{br['name']}** (`{br['code']}`) | {br.get('market', '-')} | `DATA_UNAVAILABLE` | "
+                            f"`DATA_UNAVAILABLE` | `DATA_UNAVAILABLE` | {ptag} | {reason_s} |"
+                        )
+                        continue
+                    r1_s = (
+                        f"`{br['return_1y_pct']:+.2f}%` / `{br['mdd_1y_pct']:.1f}%`"
+                        if br.get("return_1y_pct") is not None and br.get("mdd_1y_pct") is not None
+                        else "`DATA_UNAVAILABLE`"
+                    )
+                    r5_s = (
+                        f"`{br['return_5y_pct']:+.2f}%` / `{br['mdd_5y_pct']:.1f}%`"
+                        if br.get("return_5y_pct") is not None and br.get("mdd_5y_pct") is not None
+                        else f"`DATA_UNAVAILABLE` ({_escape_md_cell(br.get('note_5y') or '样本不足5年')})"
+                    )
+                    note_s = _escape_md_cell(br.get("source") or "hfq")
+                    lines.append(
+                        f"| {star}**{br['name']}** (`{br['code']}`) | {br.get('market', '-')} | "
+                        f"`{br['sample_start']}~{br['sample_end']}` ({br['months']}月) | "
+                        f"{r1_s} | {r5_s} | {ptag} | {note_s} |"
+                    )
+                if cf.get("benchmark_takeaway"):
+                    lines.extend(["", f"> **11 指数基准总览**：{cf['benchmark_takeaway']}"])
+
+        # ── 4.3 对比图 ──
         if chart_rel:
-            lines.extend(["", f"![反方实测对比图]({chart_rel})"])
+            lines.extend(["", "### 4.3 对比图", "", f"![反方实测对比图]({chart_rel})"])
 
     if rt is not None:
         lines.extend(["", "### 历史基准率检验（Base Rate Check）", ""])

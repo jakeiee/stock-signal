@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-30",
+  "selection_policy": {
+    "mode": "classic_book_dissection_first",
+    "rating_gate": {
+      "douban_min": 8.0,
+      "goodreads_min": 4.0,
+      "rule": "每本入选书必须经真实核验满足 豆瓣 >= 8.0 或 Goodreads >= 4.0，严禁虚构评分或降格收录未达标畅销书。"
+    },
+    "min_cycle_years": 10,
+    "min_bull_bear_cycles": 2,
+    "benchmark_validation": "每拆解一个章节策略模块，必须输出清晰可执行的 executable_rules，并在 research_loop/brief_charts.py 定义的 11 大中港美主流指数（MAINSTREAM_BENCHMARK_POOL，后复权 hfq）上完成本土实证横评。",
+    "dual_track_isolation": "表 1 聚焦高分经典书籍策略/通识拆解（进修轨），与后台 L0 持仓公告/估值/溢价/10M 监控（持仓风控轨）物理隔离。",
+    "rating_audit_notes": [
+      "《全球资产配置》（Global Asset Allocation，Mebane T. Faber）经 2026-12-30 实查：豆瓣 6.4 分、Goodreads 3.90 分，两项均未达到 豆瓣>=8.0 或 Goodreads>=4.0 硬门禁，按零虚构纪律不予直接入池，替换为跨两百年股债金实证经典《股市长线法宝》（Jeremy J. Siegel，豆瓣 8.4 / Goodreads 4.16）。",
+      "《周期》（Mastering the Market Cycle，Howard Marks）经 2026-12-30 实查：豆瓣 7.9 分，但 Goodreads 4.04 分（6,100+ 评价）满足 Goodreads >= 4.0 门禁，按 Goodreads 口径入选。"
+    ]
+  },
+  "books": [
+    {
+      "book_id": "book_stocks_for_the_long_run",
+      "title": "股市长线法宝",
+      "original_title": "Stocks for the Long Run",
+      "author": "杰里米·J·西格尔 (Jeremy J. Siegel)",
+      "rating_source": "豆瓣",
+      "rating": 8.4,
+      "alt_rating": "Goodreads 4.16",
+      "reference_url": "https://book.douban.com/subject/26369128/",
+      "min_cycle_years": 30,
+      "domains": ["指数基金", "资产配置", "债券", "通识实证"],
+      "testable_modules": [
+        "跨200年股票/长期国债/短期国库券/黄金实际总回报与持有期风险衰减（1Y/5Y/10Y/20Y 滚动胜率）",
+        "股息再投资（全收益 vs 价格指数）在长期复利中的真实贡献拆解（直接对应 R-001）",
+        "200日均线趋势择时 vs 买入持有在宽基上的百年实证与交易损耗检验",
+        "通胀冲击下股票、债券与黄金的实际购买力保护边界"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_asset_allocation_handbook",
+      "title": "资产配置手册",
+      "original_title": "The Asset Allocation Handbook",
+      "author": "尤拉姆·卢斯蒂格 (Yoram Lustig)",
+      "rating_source": "豆瓣",
+      "rating": 8.0,
+      "alt_rating": "Goodreads 4.00",
+      "reference_url": "https://book.douban.com/subject/26956058/",
+      "min_cycle_years": 20,
+      "domains": ["资产配置", "债券", "风险平价"],
+      "testable_modules": [
+        "战略资产配置（SAA）与战术偏离带宽（TAA）对组合波动与夏普比率的边际影响",
+        "传统资产（宽基股票/国债/短融现金）与另类资产（黄金/商品）的相关性矩阵与分散化极限",
+        "固定比例再平衡（如 5% 偏离带宽 vs 季度/年度定期再平衡）的换手率与回撤控制实证"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_intelligent_asset_allocator",
+      "title": "有效资产管理",
+      "original_title": "The Intelligent Asset Allocator",
+      "author": "威廉·J·伯恩斯坦 (William J. Bernstein)",
+      "rating_source": "豆瓣",
+      "rating": 8.3,
+      "alt_rating": "Goodreads 4.19",
+      "reference_url": "https://book.douban.com/subject/25711675/",
+      "min_cycle_years": 25,
+      "domains": ["资产配置", "指数基金", "再平衡"],
+      "testable_modules": [
+        "低相关性大类组合的“再平衡红利”（Rebalancing Bonus）定量测算与适用条件",
+        "大盘/小盘、价值/成长与跨区域（中/港/美）多元配置对 11 大指数最大回撤的收敛效果",
+        "无风险短债底仓比例与投资者最大痛感回撤（-30% 痛感线）的映射模型"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_common_sense_investing",
+      "title": "投资的常识",
+      "original_title": "The Little Book of Common Sense Investing",
+      "author": "约翰·C·博格 (John C. Bogle)",
+      "rating_source": "Goodreads",
+      "rating": 4.23,
+      "alt_rating": "豆瓣 8.0",
+      "reference_url": "https://www.goodreads.com/book/show/171127.The_Little_Book_of_Common_Sense_Investing",
+      "min_cycle_years": 20,
+      "domains": ["指数基金", "费率与成本", "行为纪律"],
+      "testable_modules": [
+        "博格长期收益分解公式：初始股息率 + 盈利增速 + 估值倍数变化（投机回报）在沪深300/红利低波/标普500上的实证拆解",
+        "费率、场内折溢价与频繁申赎摩擦对 10 年复利的侵蚀测算（对应 R-002）",
+        "全市场低费率宽基 ETF 买入持有 vs 高换手轮动的长期净收益对比"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_random_walk_wall_street",
+      "title": "漫步华尔街",
+      "original_title": "A Random Walk Down Wall Street",
+      "author": "伯顿·G·马尔基尔 (Burton G. Malkiel)",
+      "rating_source": "豆瓣",
+      "rating": 8.4,
+      "alt_rating": "Goodreads 4.10",
+      "reference_url": "https://book.douban.com/subject/30240202/",
+      "min_cycle_years": 20,
+      "domains": ["指数基金", "资产配置", "市场有效性"],
+      "testable_modules": [
+        "生命周期股债配比与动态再平衡在跨牛熊周期中的风险调整收益",
+        "动量/价值/低波 Smart Beta 因子（如红利低波 512890）相对市值加权宽基的超额稳定性与失效期",
+        "历史泡沫期估值极值与均线/纪律化退出规则的反叙事检验"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_bond_markets_analysis_strategies",
+      "title": "债券市场分析与策略",
+      "original_title": "Bond Markets, Analysis, and Strategies",
+      "author": "弗兰克·J·法博齐 (Frank J. Fabozzi)",
+      "rating_source": "豆瓣",
+      "rating": 8.8,
+      "alt_rating": "Goodreads 4.15",
+      "reference_url": "https://book.douban.com/subject/27051587/",
+      "min_cycle_years": 15,
+      "domains": ["债券", "久期管理", "利率曲线"],
+      "testable_modules": [
+        "修正久期与凸性测算：短融(511360)、5年国债(511010)与30年国债(511090)在利率 ±50bp 冲击下的损益不对称性",
+        "收益率曲线陡峭化/平坦化下的子弹型、杠铃型与阶梯型（Ladder）债券配置对比",
+        "利率低位区间（如 CN10Y < 2.0%）拉长久期的赔率陷阱与短端现金停泊纪律（对应 R-009）"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_most_important_thing",
+      "title": "投资最重要的事",
+      "original_title": "The Most Important Thing Illuminated",
+      "author": "霍华德·马克斯 (Howard Marks)",
+      "rating_source": "豆瓣",
+      "rating": 8.7,
+      "alt_rating": "Goodreads 4.30",
+      "reference_url": "https://book.douban.com/subject/11524204/",
+      "min_cycle_years": 20,
+      "domains": ["风控通识", "估值安全边际", "行为纪律"],
+      "testable_modules": [
+        "永久资本损失风险 vs 价格波动率：高估值买入宽基与高溢价买 QDII 的非对称下行风险（对应 R-002/R-008）",
+        "防守型投资的复利优势：熊市少亏 50% 与牛市小幅跑输在跨周期总收益中的数学权衡",
+        "第二层次思维与逆向估值安全边际在 A/港宽基 5 年滚动分位（R-007）上的实证映射"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_mastering_market_cycle",
+      "title": "周期",
+      "original_title": "Mastering the Market Cycle",
+      "author": "霍华德·马克斯 (Howard Marks)",
+      "rating_source": "Goodreads",
+      "rating": 4.04,
+      "alt_rating": "豆瓣 7.9",
+      "reference_url": "https://www.goodreads.com/book/show/37570460-mastering-the-market-cycle",
+      "min_cycle_years": 20,
+      "domains": ["周期", "风控通识", "仓位管理"],
+      "testable_modules": [
+        "钟摆定位温度计：利用 5 年滚动 PB/ERP 与股息率利差识别周期位置并分级调节进攻/防守权重（对应 R-007/R-010）",
+        "信贷周期与无风险利率变动对高波成长（科创50/创业板/恒生科技）与红利价值风格轮动的影响",
+        "反极端泡沫幻想纪律：在结构性顶部而非全面疯牛极值区执行减仓（对应 R-010）"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_pioneering_portfolio_management",
+      "title": "机构投资的创新之路",
+      "original_title": "Pioneering Portfolio Management",
+      "author": "大卫·F·斯文森 (David F. Swensen)",
+      "rating_source": "豆瓣",
+      "rating": 8.8,
+      "alt_rating": "Goodreads 4.21",
+      "reference_url": "https://book.douban.com/subject/26819091/",
+      "min_cycle_years": 20,
+      "domains": ["资产配置", "机构框架", "再平衡"],
+      "testable_modules": [
+        "耶鲁捐赠基金核心三支柱（资产配置、逆向再平衡、成本控制）向个人 ETF 组合（75/25 双轨）的本土化拆解",
+        "权益偏置 + 真国债避险垫（拒绝信用下沉假固收）在危机期的流动性保护实证（对应 R-008）",
+        "严格逆向再平衡纪律：暴跌后不情绪割肉、暴涨后机械兑现超额权重"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_antifragile",
+      "title": "反脆弱",
+      "original_title": "Antifragile: Things That Gain from Disorder",
+      "author": "纳西姆·尼古拉斯·塔勒布 (Nassim Nicholas Taleb)",
+      "rating_source": "豆瓣",
+      "rating": 8.6,
+      "alt_rating": "Goodreads 4.08",
+      "reference_url": "https://book.douban.com/subject/25814346/",
+      "min_cycle_years": 15,
+      "domains": ["风控通识", "杠铃策略", "尾部保护"],
+      "testable_modules": [
+        "杠铃策略（极安全真固收短融/国债 + 小仓位高凸性趋势卫星）vs 中等风险脆弱资产的极端尾部压测",
+        "负凸性（有限收益、无限回撤）资产识别：高溢价 QDII 与高估值主题 ETF 的脆弱性量化",
+        "通过截断左尾（如月频 10M 均线止损切短融）保留右尾弹性的损益偏度检验"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_intelligent_investor",
+      "title": "聪明的投资者",
+      "original_title": "The Intelligent Investor",
+      "author": "本杰明·格雷厄姆 (Benjamin Graham)",
+      "rating_source": "豆瓣",
+      "rating": 8.9,
+      "alt_rating": "Goodreads 4.24",
+      "reference_url": "https://book.douban.com/subject/5243775/",
+      "min_cycle_years": 30,
+      "domains": ["资产配置", "估值安全边际", "行为纪律"],
+      "testable_modules": [
+        "防御型投资者 25%~75% 动态股债配比底线与“永不低于 25% 债/股”纪律在跨周期中的实证回测",
+        "市场先生框架与定期定额/估值分批建仓纪律（反追高与反情绪割肉）",
+        "盈利率（E/P）与无风险国债收益率（ERP）比较在永续宽基核心（沪深300/标普500）上的适用边界（对应 R-006/R-007）"
+      ],
+      "status": "pending"
+    },
+    {
+      "book_id": "book_index_fund_guide_cn",
+      "title": "指数基金投资指南",
+      "original_title": "指数基金投资指南",
+      "author": "银行螺丝钉",
+      "rating_source": "豆瓣",
+      "rating": 8.1,
+      "alt_rating": "豆瓣 8.1",
+      "reference_url": "https://book.douban.com/subject/27182534/",
+      "min_cycle_years": 10,
+      "domains": ["指数基金", "红利", "A股宽基实证"],
+      "testable_modules": [
+        "盈利收益率法（适用低波价值/红利宽基）vs 博格公式法（适用成长宽基）的分资产估值边界核验（对应 R-006）",
+        "红利类指数（红利低波 512890 / 中证红利）高股息定投与中枢下移/编制修订风险核查（对应 R-003/R-004/R-007）",
+        "A 股宽基（沪深300/中证500/创业板/中证1000）全收益定投 vs 低估加倍定投的 10 年实盘回测"
+      ],
+      "status": "pending"
+    }
+  ]
+}

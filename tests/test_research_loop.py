@@ -3542,6 +3542,221 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("破位切短融可压降回撤", updated_md)
         self.assertIn("AGENT_NATIVE_REDTEAM", updated_md)
 
+    def test_mainstream_11_benchmark_pool_discovery_and_classic_books_gate(self) -> None:
+        """离线单测：校验 11 大主流指数横评、候选适配指数发现、短样本/缺数诚实标注、双模式画图及经典书单评分门禁。"""
+        import numpy as np
+        import pandas as pd
+        from research_loop.brief_charts import (
+            MAINSTREAM_BENCHMARK_POOL,
+            MIN_FULL_SAMPLE_MONTHS,
+            run_counterfactual_backtest_and_chart,
+        )
+        from research_loop.stage2_verify import (
+            EvidenceItem,
+            ResearchBrief,
+            render_research_brief_markdown,
+        )
+
+        # 1) 校验 MAINSTREAM_BENCHMARK_POOL 11 只中港美主流指数完整性
+        self.assertEqual(11, len(MAINSTREAM_BENCHMARK_POOL))
+        sids = [item["series_id"] for item in MAINSTREAM_BENCHMARK_POOL]
+        codes = [item["code"] for item in MAINSTREAM_BENCHMARK_POOL]
+        self.assertEqual(11, len(set(sids)))
+        self.assertEqual(11, len(set(codes)))
+        self.assertTrue(all(s.startswith("etf:") for s in sids))
+        mkt_counts: Dict[str, int] = {}
+        for item in MAINSTREAM_BENCHMARK_POOL:
+            mkt_counts[item["market"]] = mkt_counts.get(item["market"], 0) + 1
+        self.assertEqual({"A股": 7, "港股": 2, "美股": 2}, mkt_counts)
+        self.assertTrue(
+            {"510300", "512890", "159915", "588000", "510500", "512100", "563300", "159920", "513180", "513500", "513100"}
+            == set(codes)
+        )
+
+        # 2) 校验 config/classic_books.json 评分门禁（豆瓣 >= 8.0 或 Goodreads >= 4.0）与跨周期硬约束
+        books_path = PROJECT_ROOT / "config" / "classic_books.json"
+        self.assertTrue(books_path.is_file())
+        books_cfg = json.loads(books_path.read_text(encoding="utf-8"))
+        books = books_cfg.get("books") or []
+        self.assertEqual(12, len(books))
+        seen_book_ids = set()
+        for b in books:
+            for req_key in ("book_id", "title", "author", "rating_source", "rating", "min_cycle_years", "domains", "testable_modules", "status"):
+                self.assertIn(req_key, b)
+            self.assertNotIn(b["book_id"], seen_book_ids)
+            seen_book_ids.add(b["book_id"])
+            src = str(b["rating_source"])
+            rating = float(b["rating"])
+            if src == "豆瓣":
+                self.assertGreaterEqual(rating, 8.0, f"{b['title']} 豆瓣评分低于 8.0")
+            elif src == "Goodreads":
+                self.assertGreaterEqual(rating, 4.0, f"{b['title']} Goodreads 评分低于 4.0")
+            else:
+                self.fail(f"{b['title']} 使用了未受支持的评分源: {src}")
+            self.assertGreaterEqual(int(b["min_cycle_years"]), 10, f"{b['title']} 周期不足 10 年")
+            self.assertGreaterEqual(len(b["testable_modules"]), 2)
+
+        # 3) 构造 100% 离线 11 指数 + 短融供给器（含短样本 563300 与缺失 510500 验证 fail-closed）
+        full_dates = pd.bdate_range("2020-01-02", "2026-12-30")
+        n_full = len(full_dates)
+        t_full = np.linspace(0, 1, n_full)
+        short_dates = pd.bdate_range("2024-06-03", "2026-12-30")
+        t_short = np.linspace(0, 1, len(short_dates))
+
+        # 典型深度熊市+反弹波形：10M 均线显著增厚并压回撤（触发 高度适配(增厚+降波)）
+        def _bear_wave(scale: float = 1.0) -> np.ndarray:
+            return scale * np.piecewise(
+                t_full,
+                [t_full < 0.25, (t_full >= 0.25) & (t_full < 0.70), t_full >= 0.70],
+                [
+                    lambda x: 1.0 + 1.6 * x,
+                    lambda x: 1.4 * np.exp(-2.1 * (x - 0.25)),
+                    lambda x: 1.4 * np.exp(-2.1 * 0.45) * np.exp(1.4 * (x - 0.70)),
+                ],
+            )
+
+        # 典型单边慢牛带微幅锯齿：10M 均线反跑输
+        slow_bull = 2.0 * np.exp(0.85 * t_full + 0.05 * np.sin(24 * np.pi * t_full))
+        cash_vals = 100.0 * np.exp(0.02 * (n_full / 252.0) * t_full)
+
+        frames: Dict[str, pd.DataFrame] = {
+            "etf:511360": pd.DataFrame({"date": full_dates, "value": cash_vals}),
+            "etf:513500": pd.DataFrame({"date": full_dates, "value": slow_bull}),
+            "etf:513100": pd.DataFrame({"date": full_dates, "value": slow_bull * 1.1}),
+            "etf:512890": pd.DataFrame({"date": full_dates, "value": 1.0 * np.exp(0.55 * t_full + 0.04 * np.sin(22 * np.pi * t_full))}),
+            "etf:513180": pd.DataFrame({"date": full_dates, "value": _bear_wave(1.0)}),
+            "etf:159915": pd.DataFrame({"date": full_dates, "value": _bear_wave(1.2)}),
+            "etf:588000": pd.DataFrame({"date": full_dates, "value": _bear_wave(0.95)}),
+            "etf:159920": pd.DataFrame({"date": full_dates, "value": _bear_wave(1.1)}),
+            "etf:512100": pd.DataFrame({"date": full_dates, "value": _bear_wave(1.05)}),
+            "etf:510300": pd.DataFrame({"date": full_dates, "value": 3.0 * np.exp(0.15 * t_full + 0.12 * np.sin(10 * np.pi * t_full))}),
+            "etf:563300": pd.DataFrame({"date": short_dates, "value": 1.0 * np.exp(0.25 * t_short + 0.15 * np.sin(6 * np.pi * t_short))}),
+            # 故意省略 etf:510500 验证 fail-closed 标记 DATA_UNAVAILABLE
+            "etf:562500": pd.DataFrame({"date": full_dates, "value": _bear_wave(0.85)}),
+            "etf:560860": pd.DataFrame({"date": full_dates, "value": _bear_wave(1.3)}),
+        }
+
+        class _PoolOfflineProvider(FakeSeriesProvider):
+            def load_series(self, series_id: str, adjust: str = "hfq") -> DataResult:
+                df = frames.get(series_id)
+                if df is None:
+                    return DataResult.failed("DATA_UNAVAILABLE", source="offline_pool_mock")
+                return DataResult.ok({"df": df.copy(), "currency": "CNY"}, source="offline_pool_mock(hfq)")
+
+        pool_provider = _PoolOfflineProvider()
+        sample_brief = ResearchBrief(
+            brief_id="br_pool_10m",
+            article_id="art_pool_10m_01",
+            thesis_id="th_pool_10m_01",
+            as_of="2026-12-30",
+            title="10个月均线趋势跟踪跨市场测试",
+            source_key="classic_book_study",
+            direction="HEDGE",
+            horizon="EVERGREEN",
+            primary_asset="etf:513180",
+            verdict="WARN",
+            evidence=[
+                EvidenceItem("etf:513180", "latest", 0.9, "2026-12-30", "offline_pool_mock", "CNY", "OK"),
+                EvidenceItem("etf:513500", "latest", 4.5, "2026-12-30", "offline_pool_mock", "CNY", "OK"),
+            ],
+        )
+
+        out_dir = self.tmp_dir / "pool_11_briefs"
+        study = run_counterfactual_backtest_and_chart(
+            sample_brief,
+            pool_provider,
+            as_of="2026-12-30",
+            output_dir=out_dir,
+            chart_mode="trend_10m",
+            generate_chart=True,
+            held_codes=("513180", "562500"),
+            satellite_codes=("513180", "562500", "560860", "159217"),
+            core_codes=("510300", "512890", "513500"),
+        )
+        self.assertEqual("OK", study["status"])
+        self.assertEqual(11, study["benchmark_total_count"])
+        self.assertEqual(10, study["benchmark_ok_count"])
+        self.assertEqual(11, len(study["benchmark_pool_rows"]))
+
+        by_code = {r["code"]: r for r in study["benchmark_pool_rows"]}
+        # 缺数指数严格 fail-closed
+        self.assertEqual("DATA_UNAVAILABLE", by_code["510500"]["status"])
+        # 短样本指数严格标注 样本偏短(参考) 且月数 < 36
+        self.assertEqual("OK", by_code["563300"]["status"])
+        self.assertLess(by_code["563300"]["months"], MIN_FULL_SAMPLE_MONTHS)
+        self.assertEqual("样本偏短(参考)", by_code["563300"]["fit_rating"])
+        # 未持仓高适配候选指数（如 588000 / 159920 / 159915）必须进入 discovery_candidates
+        cand_codes = {c["code"] for c in study["discovery_candidates"]}
+        self.assertTrue({"588000", "159920"}.issubset(cand_codes))
+        self.assertNotIn("513180", cand_codes)  # 已在卫星池，不重复作为候选发现
+
+        # PNG 图非空落盘
+        png_path = Path(study["chart_abs_path"])
+        self.assertTrue(png_path.is_file())
+        self.assertGreater(png_path.stat().st_size, 20_000)
+
+        # Markdown 渲染包含 4.1 / 4.2 / 4.3 与候选适配指数高亮块
+        sample_brief.counterfactual_study = study
+        thesis = extract_thesis_card(
+            CanonicalArticle(
+                article_id="art_pool_10m_01",
+                source_key="classic_book_study",
+                channel_type="ai_scout",
+                source_tier="A",
+                title=sample_brief.title,
+                plain_text="月频10个月均线趋势跟踪测试。",
+            ),
+            entity_dict=self.entity_dict,
+        )
+        md = render_research_brief_markdown(sample_brief, thesis)
+        self.assertIn("### 4.1 我的关联标的实测", md)
+        self.assertIn("### 4.2 11 大中港美主流指数横评发现", md)
+        self.assertIn("候选适配指数发现", md)
+        self.assertIn("DATA_UNAVAILABLE", md)
+        self.assertIn("### 4.3 对比图", md)
+        self.assertIn("![反方实测对比图](charts/art_pool_10m_01_counterfactual.png)", md)
+
+        # 4) 通用 asset_compare 模式也生成 11 大主流指数近 1Y/5Y 全收益与回撤对照（短样本 5Y 标 None / 缺数标 DATA_UNAVAILABLE）
+        gen_brief = ResearchBrief(
+            brief_id="br_pool_gen",
+            article_id="art_pool_gen_01",
+            thesis_id="th_pool_gen_01",
+            as_of="2026-12-30",
+            title="宽基股债配置长期复利对照",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="LONG",
+            primary_asset="etf:513500",
+            verdict="VERIFIED_PASS",
+            evidence=[
+                EvidenceItem("etf:513500", "latest", 4.5, "2026-12-30", "offline_pool_mock", "CNY", "OK"),
+                EvidenceItem("etf:511360", "latest", 114.0, "2026-12-30", "offline_pool_mock", "CNY", "OK"),
+            ],
+        )
+        gen_study = run_counterfactual_backtest_and_chart(
+            gen_brief,
+            pool_provider,
+            as_of="2026-12-30",
+            output_dir=out_dir,
+            chart_mode="asset_compare",
+            generate_chart=False,
+            held_codes=("513180",),
+            satellite_codes=("513180",),
+            core_codes=("510300", "512890", "513500"),
+        )
+        self.assertEqual("OK", gen_study["status"])
+        self.assertEqual(11, len(gen_study["benchmark_pool_rows"]))
+        gen_by_code = {r["code"]: r for r in gen_study["benchmark_pool_rows"]}
+        self.assertEqual("DATA_UNAVAILABLE", gen_by_code["510500"]["status"])
+        # 563300 仅 2024-06 起，不足 5Y，必须 fail-closed 标 None 而非造假
+        self.assertIsNotNone(gen_by_code["563300"]["return_1y_pct"])
+        self.assertIsNone(gen_by_code["563300"]["return_5y_pct"])
+        self.assertIsNotNone(gen_by_code["513500"]["return_5y_pct"])
+        gen_brief.counterfactual_study = gen_study
+        gen_md = render_research_brief_markdown(gen_brief, thesis)
+        self.assertIn("### 4.2 11 大中港美主流指数横评发现", gen_md)
+        self.assertIn("近5Y 全收益 / MDD", gen_md)
+
 
 if __name__ == "__main__":
     unittest.main()

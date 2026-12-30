@@ -16,6 +16,7 @@
 """
 
 from research_loop.brief_charts import (
+    MAINSTREAM_BENCHMARK_POOL,
     configure_matplotlib_cjk_font,
     run_counterfactual_backtest_and_chart,
 )
@@ -128,6 +129,7 @@ __all__ = [
     "GateResult",
     "GuardrailCheck",
     "HALF_LIFE_DAYS",
+    "MAINSTREAM_BENCHMARK_POOL",
     "MIN_GLOBAL_SETTLED_FOR_TUNING",
     "MIN_SETTLED_FOR_OUTCOME_CERT",
     "MIN_STATISTICAL_SAMPLE_SIZE",
