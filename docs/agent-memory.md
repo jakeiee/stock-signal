@@ -6,7 +6,7 @@
 - **核心能力圈**：75% 核心底仓（短融/5Y国债、沪深300、红利低波、低溢价标普500 QDII）+ 25% 月频 10M 均线卫星 + 黄金/QDII 套利（`source_of_truth`: `config/target_portfolio.json`，`last_verified_at`: `2026-12-27`）。
 - **文章信源偏好**：聚焦 **指数基金 + 债券** 的**投资策略、配置框架、感悟与干货**；法定格式文件（基金合同/托管协议/招募说明书）必须拦截，L0 官方公告只服务于持仓 Drift 事件监测，不进入表 1 阅读收件箱（`source_of_truth`: `config/content_sources.json`，`last_verified_at`: `2026-12-27`）。
 - **上游发现与下游核验分工（路径 1）**：上游文章全网发现、高信噪筛选与中文结构化精读采用路径 1（Workspace Skill `.agents/skills/daily-research-scout/SKILL.md` + 安全桥接器 `scripts/scout_ingest_to_feishu.py`，强制经写防火墙写入飞书表 1，严禁裸调 `lark-cli` 绕过）；下游定量事实核验（Stage 2）、行动提案/监测（Stage 3~4）与结算复盘进化（Stage 5 / SRS）由 `research_loop/` 确定性程序承接（`source_of_truth`: `scripts/scout_ingest_to_feishu.py`，`last_verified_at`: `2026-12-27`）。
-- **LLM 策略**：MVP/V1/V2 默认纯确定性零外部 LLM Key 运行；本机 `~/.zshrc` 已配阿里云百炼 `DASHSCOPE_API_KEY`（未写入仓库），未来如需自动精读翻译可启用百炼或 Google AI Studio 官方 `GEMINI_API_KEY`（不可尝试绕过消费端 Gemini App 网页鉴权）。
+- **LLM 策略与原生脱敏红队**：MVP/V1/V2 默认纯确定性零外部 LLM Key 运行；Stage 2 红队已原生支持 `AGENT_NATIVE_REDTEAM`（Antigravity 内置模型直接输出结构化脱敏红队审校，支持单步 JSON 传入与 `--attach-redteam` 两步真数据注入，无需配置外部 LLM Key；未传入时向后兼容回退为 `LLM_DISABLED_BY_CONFIG`，`source_of_truth`: `research_loop/stage2_verify.py` & `scripts/scout_ingest_to_feishu.py`，`last_verified_at`: `2026-12-30`）。本机 `~/.zshrc` 已配阿里云百炼 `DASHSCOPE_API_KEY`（未写入仓库），未来如需无人值守自动精读翻译可启用百炼或 Google AI Studio 官方 `GEMINI_API_KEY`（不可尝试绕过消费端 Gemini App 网页鉴权）。
 
 ## 2. 仓库拓扑与敏感文件边界
 - **分支约定**：本地开发分支为 `main`，GitHub 远端默认分支（GHA `schedule` 生效分支）为 `origin/master`（通过隔离 worktree cherry-pick 同步，严禁 `--force`）。

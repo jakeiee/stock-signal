@@ -1886,7 +1886,13 @@ class ResearchLoopTest(unittest.TestCase):
                 }
             )
             srs_store.upsert_research_brief(
-                {"brief_id": f"br_hq_{i:02d}", "article_id": aid, "thesis_id": f"th_hq_{i:02d}", "verdict": "VERIFIED_PASS"}
+                {
+                    "brief_id": f"br_hq_{i:02d}",
+                    "article_id": aid,
+                    "thesis_id": f"th_hq_{i:02d}",
+                    "verdict": "VERIFIED_PASS",
+                    "created_at": "2026-12-20T08:00:00Z",
+                }
             )
         for k in range(3):
             srs_store.record_source_run(
@@ -1925,7 +1931,13 @@ class ResearchLoopTest(unittest.TestCase):
                     }
                 )
                 srs_store.upsert_research_brief(
-                    {"brief_id": f"br_{sk}_{i:02d}", "article_id": aid, "thesis_id": f"th_{sk}_{i:02d}", "verdict": "VERIFIED_PASS"}
+                    {
+                        "brief_id": f"br_{sk}_{i:02d}",
+                        "article_id": aid,
+                        "thesis_id": f"th_{sk}_{i:02d}",
+                        "verdict": "VERIFIED_PASS",
+                        "created_at": "2026-12-20T08:00:00Z",
+                    }
                 )
 
         # 构造 noisy_spam：20 篇近 30 天 REJECT/软文（触发 >40% 归档提案 + 进入 Canary 5% 盲抽池）
@@ -2809,6 +2821,286 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertTrue(dry_item["brief_path"])
         self.assertTrue(Path(dry_item["brief_path"]).is_file())
         self.assertIn(dry_item["verdict"], {"VERIFIED_PASS", "WARN", "VETO", "DATA_UNAVAILABLE"})
+        # --dry-run 严格 0 污染生产 DB：不存在的 db_path 不会被新建
+        self.assertFalse((self.tmp_dir / "scout_dry.db").exists())
+        self.assertFalse(dry_payload["db_written"])
+
+    # ── 18. AGENT_NATIVE_REDTEAM：原生脱敏红队渲染、两步刷新、dry-run 零污染、嵌套 record_id 与 Stage 3 衔接 ──
+
+    def test_agent_native_redteam_render_attach_dryrun_db_safety_record_id_and_stage3(self) -> None:
+        from decision_ops.sync_service import extract_record_id_from_response
+        from research_loop.stage2_verify import verify_theses
+        from scripts import scout_ingest_to_feishu
+
+        # 1) 嵌套 lark-cli 响应 record_id 提取（sibling record_id、camelCase、list、跳过 fields 内关联 ID）
+        self.assertEqual(
+            "recSib01",
+            extract_record_id_from_response(
+                {"ok": True, "data": {"created": True, "record_id": "recSib01", "record": {"文章标题": "demo"}}}
+            ),
+        )
+        self.assertEqual(
+            "recCamel02",
+            extract_record_id_from_response(
+                {"ok": True, "data": {"records": [{"recordId": "recCamel02", "fields": {"来源文章": [{"id": "recWrong"}]}}]}}
+            ),
+        )
+        self.assertEqual(
+            "recList03",
+            extract_record_id_from_response({"ok": True, "data": {"record_id_list": ["recList03"]}}),
+        )
+        self.assertIsNone(
+            extract_record_id_from_response({"ok": True, "data": {"fields": {"来源文章": [{"id": "recOnlyInFields"}]}}})
+        )
+
+        # 2) Stage 2 verify_thesis / verify_theses 支持 AGENT_NATIVE_REDTEAM 与无红队回退
+        rich = _make_rich_dividend_article("art_rt_native_01")
+        self.store.upsert_article(rich)
+        g = evaluate_article_gate(rich, entity_dict=self.entity_dict)
+        thesis = extract_thesis_card(rich, gate_result=g, entity_dict=self.entity_dict)
+        self.store.upsert_thesis(thesis.to_store_record())
+
+        provider = FakeSeriesProvider(
+            points={
+                "etf:512890": PointObservation(True, "OK", 2.546, "2026-12-30", "CNY", "mock_etf"),
+                "dy:csindex:H30269": PointObservation(True, "OK", 4.59, "2026-12-30", "PCT", "mock_csindex"),
+                "val:csindex:H30269:pe2": PointObservation(True, "OK", 7.73, "2026-12-30", "RATIO", "mock_csindex"),
+                "macro:CN10Y": PointObservation(True, "OK", 1.56, "2026-12-30", "PCT", "mock_bond"),
+            },
+            windows={
+                "etf:512890": WindowObservation(
+                    True, "OK", 2.35, "2025-12-30", 2.546, "2026-12-30", 2.68, -0.05, -0.1182, "CNY", "mock_etf"
+                ),
+            },
+        )
+        sample_rt = {
+            "steelman_bear_case": "当前 512890 调和 PE2=7.73 已高于 7.20 建仓线，且股息率 4.59% 低于 5.1% 阈值，强行追高容易在风格切换时遭遇 -12%~-15% 回撤。",
+            "base_rate_check": "512890 近 5Y 累计收益 +60.13% 但 1Y 最大回撤仍达 -11.82%，显著高于 511010 的 -0.25%，历史基准率不支持把红利当固收。",
+            "blind_spots": [
+                "跨指数口径差异：原文引用标普大盘红利低波50（2019年才实盘），与组合标的 H30269 编制规则不同",
+                "未扣除红利税与年化费率损耗，且 H30269 在 2026-12 发生编制修订（R-003）",
+            ],
+            "spot_check_targets": [
+                "中证官网核对 H30269 最新 PE2(7.73) 与股息率2(4.59%) 是否均未触发 target_portfolio 建仓阈值",
+                "复核 2026-12 修订前后银行/能源行业权重上限变化",
+            ],
+            "confidence_grade": "中高",
+            "summary": "框架扎实但当前实盘 PE2=7.73/股息率=4.59% 尚未触发建仓线，严禁追高或替代真固收。",
+        }
+
+        # (a) 传入 redteam_reviews_by_article -> AGENT_NATIVE_REDTEAM 完整渲染且零 LLM_DISABLED_BY_CONFIG
+        v_res = verify_theses(
+            self.store,
+            [(thesis, rich)],
+            as_of="2026-12-30",
+            provider=provider,
+            entity_dict=self.entity_dict,
+            outputs_dir=self.briefs_dir,
+            write_markdown=True,
+            force_all=True,
+            redteam_reviews_by_article={"art_rt_native_01": sample_rt},
+        )
+        self.assertEqual(1, v_res["verified_count"])
+        b_dict = v_res["briefs"][0]
+        self.assertEqual("AGENT_NATIVE_REDTEAM", b_dict["llm_redteam_status"])
+        self.assertTrue(b_dict["redteam_review"]["blind_author"])
+        md_rt = Path(b_dict["markdown_path"]).read_text(encoding="utf-8")
+        self.assertIn("AGENT_NATIVE_REDTEAM", md_rt)
+        self.assertNotIn("LLM_DISABLED_BY_CONFIG", md_rt)
+        self.assertIn("## 5. 脱敏红队反方审查", md_rt)
+        self.assertIn("## 6. 候选 SpecV1 编译与干跑探活", md_rt)
+        self.assertIn("最强反方论证（Steelman Bear Case）", md_rt)
+        self.assertIn("历史基准率检验（Base Rate Check）", md_rt)
+        self.assertIn("核心盲区与口径陷阱", md_rt)
+        self.assertIn("一手源抽检靶点（1~2 项）", md_rt)
+        self.assertIn("blind_author=True", md_rt)
+        self.assertIn("中高", md_rt)
+
+        # (b) 无 redteam_review 回退验证 -> LLM_DISABLED_BY_CONFIG
+        fallback_brief = verify_thesis(
+            thesis,
+            article=rich,
+            as_of="2026-12-30",
+            provider=provider,
+            outputs_dir=self.briefs_dir / "fallback",
+            write_markdown=True,
+        )
+        self.assertEqual("LLM_DISABLED_BY_CONFIG", fallback_brief.llm_redteam_status)
+        self.assertIsNone(fallback_brief.redteam_review)
+        self.assertIn("LLM_DISABLED_BY_CONFIG", fallback_brief.summary_md)
+        self.assertIn("## 5. 脱敏红队反方审查", fallback_brief.summary_md)
+        self.assertIn("## 6. 候选 SpecV1 编译与干跑探活", fallback_brief.summary_md)
+
+        # 3) Stage 3 build_action_proposal 优先拼接 redteam_review + 严格走表 2 写防火墙
+        prop = build_action_proposal(
+            b_dict,
+            as_of="2026-12-30",
+            article_text=rich.plain_text,
+            trade_journal_db_path=self.tmp_dir / "missing_journal.db",
+        )
+        self.assertIsNotNone(prop)
+        assert prop is not None
+        self.assertIn("AGENT_NATIVE_REDTEAM", prop.ai_redteam_summary)
+        self.assertIn("框架扎实但当前实盘", prop.ai_redteam_summary)
+        self.assertIn("中证官网核对", prop.ai_redteam_summary)
+        self.assertNotIn("LLM_DISABLED_BY_CONFIG", prop.ai_redteam_summary)
+
+        decisions_tid = self.sync_config["tables"]["decisions"]["table_id"]
+        t2_bitable = FakeBitableAdapter(records_by_table={decisions_tid: []})
+        t2_svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=t2_bitable,
+            series_provider=provider,
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "t2_rt_audit.db"),
+        )
+        t2_res = sync_proposal_to_feishu_table2(prop, t2_svc, dry_run=False)
+        self.assertTrue(t2_res["written"])
+        t2_fields = t2_bitable.writes[0]["fields"]
+        self.assertIn("AGENT_NATIVE_REDTEAM", t2_fields["AI红队摘要与抽检靶点"])
+        for human_t2_col in ("我的结论", "最终结论", "实际交易记录", "纪律执行状态", "复盘归因"):
+            self.assertNotIn(human_t2_col, t2_fields)
+
+        # 4) scout_ingest_to_feishu：单步 redteam + 两步 --attach-redteam + 已有 DB 下 --dry-run 零污染 + 嵌套 lark-cli record_id
+        class _SiblingRecordIdBitable(FakeBitableAdapter):
+            def upsert_record(self, base_token, table_id, fields, *, record_id=None):
+                res = super().upsert_record(base_token, table_id, fields, record_id=record_id)
+                rid = res["data"]["record"]["record_id"]
+                return {"ok": True, "data": {"created": record_id is None, "record_id": rid, "record": dict(fields)}}
+
+        articles_tid = self.sync_config["tables"]["articles"]["table_id"]
+        sib_bitable = _SiblingRecordIdBitable(records_by_table={articles_tid: []})
+        sib_svc = DecisionSyncService(
+            config=self.sync_config,
+            bitable=sib_bitable,
+            series_provider=provider,
+            audit_ledger=SyncAuditLedger(self.tmp_dir / "sib_audit.db"),
+        )
+        prod_db = self.tmp_dir / "prod_scout.db"
+        prod_cache = self.tmp_dir / "prod_cache"
+        prod_briefs = self.tmp_dir / "prod_briefs"
+
+        step1_item = {
+            "title": "红利低波512890全收益归因测试稿",
+            "author": "测试研究组",
+            "published_at": "2026-12-30",
+            "external_url": "https://example.com/redteam-two-step-article",
+            "source_key": "ai_scout_test",
+            "topic": "红利",
+            "stance": "FRAMEWORK",
+            "horizon": "LONG",
+            "ai_gate_score": 4.4,
+            "core_thesis": "红利低波 512890 长期超额收益来自股息再投资与低估值轮换。",
+            "retained_evidence": "512890 股息率 4.59%，PE2 7.73，CN10Y 1.56%。",
+            "counterexamples_limits": "短期受风格轮动干扰，本质仍是股票。",
+            "falsification_condition": "若股息率与 CN10Y 利差收窄至 2.2% 以下则失效。",
+            "next_check": "核对 Stage 2 简报。",
+            "body_excerpt": "红利低波(512890/H30269)当前股息率约4.59%，PE2为7.73，CN10Y为1.56%。",
+        }
+        r_live = scout_ingest_to_feishu.ingest_scout_batch(
+            [step1_item],
+            db_path=prod_db,
+            content_cache_dir=prod_cache,
+            briefs_output_dir=prod_briefs,
+            dry_run=False,
+            no_feishu=False,
+            run_verify=True,
+            as_of="2026-12-30",
+            sync_service=sib_svc,
+            series_provider=provider,
+            entity_dict=self.entity_dict,
+        )
+        self.assertTrue(r_live["ok"])
+        self.assertEqual("recMock001", r_live["items"][0]["record_id"])  # 嵌套 sibling record_id 正确提取
+        self.assertEqual("LLM_DISABLED_BY_CONFIG", r_live["items"][0]["llm_redteam_status"])
+        aid_step1 = r_live["items"][0]["article_id"]
+        writes_before_attach = len(sib_bitable.writes)
+
+        # (a) 已有生产 DB 上运行 --dry-run：不同信源同 URL 触发 L1 去重，且绝不向生产 DB 写入新文章
+        dup_dry_item = dict(step1_item, source_key="ai_scout_mirror")
+        new_dry_item = dict(
+            step1_item,
+            title="仅干跑试探的债券骑乘文章",
+            external_url="https://example.com/dryrun-only-bond-rolldown",
+            core_thesis="3-5年国债511010在向上倾斜曲线具备骑乘优势。",
+            body_excerpt="5年期国债ETF(511010)与CN10Y 1.56%期限利差分析。",
+        )
+        r_dry_existing = scout_ingest_to_feishu.ingest_scout_batch(
+            [dup_dry_item, new_dry_item],
+            db_path=prod_db,
+            content_cache_dir=prod_cache,
+            briefs_output_dir=self.tmp_dir / "dry_preview_briefs",
+            dry_run=True,
+            no_feishu=True,
+            run_verify=True,
+            as_of="2026-12-30",
+            series_provider=provider,
+            entity_dict=self.entity_dict,
+        )
+        self.assertEqual(1, r_dry_existing["counts"]["dedup_skipped"])
+        self.assertEqual(1, r_dry_existing["counts"]["accepted"])
+        self.assertFalse(r_dry_existing["db_written"])
+        # 核验 prod_db 仍只有 1 篇文章、1 份简报（0 污染）
+        prod_store = ResearchLoopStore(db_path=prod_db, content_cache_dir=prod_cache)
+        self.assertEqual(1, len(prod_store.list_articles(limit=50)))
+        self.assertEqual(1, len(prod_store.list_research_briefs(limit=50)))
+
+        # (b) 两步 --attach-redteam CLI：更新 DB + 重渲染 Markdown，严格 0 写飞书表 1
+        rt_json_path = self.tmp_dir / "attach_rt.json"
+        rt_json_path.write_text(
+            json.dumps({aid_step1: sample_rt}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        buf_rt = io.StringIO()
+        with redirect_stdout(buf_rt):
+            rc_rt = scout_ingest_to_feishu.main(
+                [
+                    "--attach-redteam",
+                    str(rt_json_path),
+                    "--db-path",
+                    str(prod_db),
+                    "--briefs-dir",
+                    str(prod_briefs),
+                    "--json",
+                ],
+                content_cache_dir=prod_cache,
+            )
+        self.assertEqual(0, rc_rt)
+        att_payload = json.loads(buf_rt.getvalue())
+        self.assertTrue(att_payload["ok"])
+        self.assertEqual("attach_redteam", att_payload["mode"])
+        self.assertEqual(1, att_payload["counts"]["updated"])
+        self.assertEqual(0, att_payload["counts"]["feishu_written"])
+        self.assertEqual(writes_before_attach, len(sib_bitable.writes))  # 0 重复写飞书表 1
+        self.assertEqual("AGENT_NATIVE_REDTEAM", att_payload["items"][0]["llm_redteam_status"])
+
+        refreshed_md = Path(att_payload["items"][0]["brief_path"]).read_text(encoding="utf-8")
+        self.assertIn("AGENT_NATIVE_REDTEAM", refreshed_md)
+        self.assertNotIn("LLM_DISABLED_BY_CONFIG", refreshed_md)
+        self.assertIn("最强反方论证（Steelman Bear Case）", refreshed_md)
+
+        refreshed_db_briefs = prod_store.list_research_briefs(article_id=aid_step1)
+        self.assertEqual("AGENT_NATIVE_REDTEAM", refreshed_db_briefs[0]["metrics"]["llm_redteam_status"])
+        self.assertEqual("中高", refreshed_db_briefs[0]["metrics"]["redteam_review"]["confidence_grade"])
+
+        # (c) 单步模式：输入 JSON 直接携带 redteam_review
+        single_step_item = dict(new_dry_item, redteam_review=sample_rt)
+        r_single = scout_ingest_to_feishu.ingest_scout_batch(
+            [single_step_item],
+            db_path=prod_db,
+            content_cache_dir=prod_cache,
+            briefs_output_dir=prod_briefs,
+            dry_run=False,
+            no_feishu=True,
+            run_verify=True,
+            as_of="2026-12-30",
+            series_provider=provider,
+            entity_dict=self.entity_dict,
+        )
+        self.assertTrue(r_single["ok"])
+        self.assertEqual("AGENT_NATIVE_REDTEAM", r_single["items"][0]["llm_redteam_status"])
+        single_md = Path(r_single["items"][0]["brief_path"]).read_text(encoding="utf-8")
+        self.assertIn("AGENT_NATIVE_REDTEAM", single_md)
+        self.assertNotIn("LLM_DISABLED_BY_CONFIG", single_md)
 
 
 if __name__ == "__main__":

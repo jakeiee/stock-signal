@@ -532,6 +532,57 @@ class SyncAuditLedger:
             conn.commit()
 
 
+def extract_record_id_from_response(response: Any, *, _depth: int = 0) -> Optional[str]:
+    """稳健提取 Feishu OpenAPI / lark-cli 建行或更新响应中的 record_id（兼容多层嵌套、列表与 camelCase）。"""
+    if response is None or _depth > 6:
+        return None
+    if isinstance(response, Mapping):
+        for key in ("record_id", "recordId"):
+            val = response.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        for list_key in ("record_id_list", "record_ids", "recordIds"):
+            seq = response.get(list_key)
+            if isinstance(seq, (list, tuple)):
+                for elem in seq:
+                    if isinstance(elem, str) and elem.strip():
+                        return elem.strip()
+                    found = extract_record_id_from_response(elem, _depth=_depth + 1)
+                    if found:
+                        return found
+        for container_key in ("record", "data", "result", "records", "items"):
+            if container_key in response:
+                found = extract_record_id_from_response(response.get(container_key), _depth=_depth + 1)
+                if found:
+                    return found
+        raw_id = response.get("id")
+        if isinstance(raw_id, str) and raw_id.strip():
+            return raw_id.strip()
+        skip_keys = {
+            "fields",
+            "ignored_fields",
+            "error",
+            "errors",
+            "record",
+            "data",
+            "result",
+            "records",
+            "items",
+        }
+        for k, v in response.items():
+            if k in skip_keys or not isinstance(v, (Mapping, list, tuple)):
+                continue
+            found = extract_record_id_from_response(v, _depth=_depth + 1)
+            if found:
+                return found
+    elif isinstance(response, (list, tuple)):
+        for elem in response:
+            found = extract_record_id_from_response(elem, _depth=_depth + 1)
+            if found:
+                return found
+    return None
+
+
 class DecisionSyncService:
     """大类资产决策同步、失效监控、到期结算与月度 KPI 编排服务。"""
 
@@ -613,11 +664,9 @@ class DecisionSyncService:
             response = self.bitable.upsert_record(self.base_token, tid, patch, record_id=record_id)
             written = True
             if resolved_record_id is None and isinstance(response, Mapping):
-                data_obj = response.get("data") if isinstance(response.get("data"), Mapping) else response
-                rec_obj = data_obj.get("record") if isinstance(data_obj.get("record"), Mapping) else data_obj
-                cand = rec_obj.get("record_id") or rec_obj.get("id")
+                cand = extract_record_id_from_response(response)
                 if cand:
-                    resolved_record_id = str(cand)
+                    resolved_record_id = cand
 
         return {
             "ok": True,

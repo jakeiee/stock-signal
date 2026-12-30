@@ -8,7 +8,8 @@
 4. 逐条核对 `config/position_config.json` R-001~R-009 实证铁律，给出 `PASS` / `WARN` / `VETO`；
 5. 对具备明确可度量标的与方向的论点，确定性编译候选 `SpecV1`（`eval_spec_json` / `kill_spec_json`），
    并用 `decision_ops.spec_schema.validate_spec_json()` 强校验 + `SettlementSeriesProvider` 干跑探活；
-6. 显式标注 `llm_redteam_status = "LLM_DISABLED_BY_CONFIG"`，预留未来接入 DashScope 的扩展口；
+6. 原生支持 Agent 脱敏红队（`AGENT_NATIVE_REDTEAM`）：当调用方传入 `redteam_review`（或 `article.raw_meta["redteam_review"]`）
+   时在简报 `## 5.` 完整渲染结构化脱敏红队审校；未传时 100% 向后兼容回退为 `LLM_DISABLED_BY_CONFIG`；
 7. 落盘 `var/research_loop.db`（`research_briefs` 表）并输出可读 Markdown 至 `outputs/research_briefs/<article_id>.md`。
 """
 
@@ -109,6 +110,73 @@ class SpecProbeResult:
         return asdict(self)
 
 
+DEFAULT_REDTEAM_MODEL_SOURCE = "AGENT_NATIVE_REDTEAM"
+
+
+def _normalize_str_list(raw: Any) -> List[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = [p.strip(" \t\r\n-•*") for p in re.split(r"[\r\n]+", raw) if p.strip()]
+        return [p for p in parts if p]
+    if isinstance(raw, Sequence):
+        out: List[str] = []
+        for item in raw:
+            txt = str(item or "").strip()
+            if txt:
+                out.append(txt)
+        return out
+    txt = str(raw).strip()
+    return [txt] if txt else []
+
+
+def normalize_redteam_review(raw: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """校验并归一化结构化脱敏红队审校对象；内容全空时返回 None（保持向后兼容）。"""
+    if not isinstance(raw, Mapping):
+        return None
+    steelman_bear_case = str(raw.get("steelman_bear_case") or "").strip()
+    base_rate_check = str(raw.get("base_rate_check") or "").strip()
+    blind_spots = _normalize_str_list(raw.get("blind_spots"))
+    spot_check_targets = _normalize_str_list(raw.get("spot_check_targets"))
+    confidence_grade = str(raw.get("confidence_grade") or "").strip()
+    summary = str(raw.get("summary") or "").strip()
+
+    if not any((steelman_bear_case, base_rate_check, blind_spots, spot_check_targets, summary)):
+        return None
+
+    model_source = str(raw.get("model_source") or DEFAULT_REDTEAM_MODEL_SOURCE).strip() or DEFAULT_REDTEAM_MODEL_SOURCE
+    blind_author = True if raw.get("blind_author") is None else bool(raw.get("blind_author"))
+    return {
+        "steelman_bear_case": steelman_bear_case,
+        "base_rate_check": base_rate_check,
+        "blind_spots": blind_spots,
+        "spot_check_targets": spot_check_targets,
+        "confidence_grade": confidence_grade,
+        "summary": summary,
+        "model_source": model_source,
+        "blind_author": blind_author,
+    }
+
+
+def apply_redteam_review_to_brief(
+    brief: ResearchBrief,
+    redteam_review: Optional[Mapping[str, Any]],
+) -> ResearchBrief:
+    """将归一化后的脱敏红队审校应用到 `ResearchBrief`；未提供时保持 `LLM_DISABLED_BY_CONFIG`。"""
+    norm = normalize_redteam_review(redteam_review)
+    if norm is None:
+        return brief
+    brief.redteam_review = norm
+    brief.llm_redteam_status = norm["model_source"]
+    if norm["summary"]:
+        brief.llm_redteam_notes = norm["summary"]
+    else:
+        grade_s = norm["confidence_grade"] or "未评级"
+        blind_s = "已脱敏" if norm["blind_author"] else "未脱敏"
+        brief.llm_redteam_notes = f"Agent 原生脱敏红队已完成审校（{blind_s}，置信度={grade_s}）。"
+    return brief
+
+
 @dataclass
 class ResearchBrief:
     """Stage 2 定量事实核验简报。"""
@@ -129,6 +197,7 @@ class ResearchBrief:
     spec_probe: SpecProbeResult = field(default_factory=lambda: SpecProbeResult(applicable=False))
     llm_redteam_status: str = "LLM_DISABLED_BY_CONFIG"
     llm_redteam_notes: str = "未配置外部 LLM API Key，仅执行确定性定量核验与护栏审计。"
+    redteam_review: Optional[Dict[str, Any]] = None
     markdown_path: str = ""
     summary_md: str = ""
     created_at: str = field(default_factory=utc_now_iso)
@@ -151,11 +220,12 @@ class ResearchBrief:
             "spec_probe": self.spec_probe.to_dict(),
             "llm_redteam_status": self.llm_redteam_status,
             "llm_redteam_notes": self.llm_redteam_notes,
+            "redteam_review": self.redteam_review,
             "markdown_path": self.markdown_path,
             "created_at": self.created_at,
         }
 
-    def to_store_record(self) -> Dict[str, Any]:
+    def to_store_record(self, *, feishu_record_id: str = "") -> Dict[str, Any]:
         return {
             "brief_id": self.brief_id,
             "article_id": self.article_id,
@@ -178,11 +248,13 @@ class ResearchBrief:
                     "probe_note": self.spec_probe.probe_note,
                 },
                 "llm_redteam_status": self.llm_redteam_status,
+                "llm_redteam_notes": self.llm_redteam_notes,
+                "redteam_review": self.redteam_review,
                 "markdown_path": self.markdown_path,
             },
             "eval_spec": self.spec_probe.eval_spec,
             "kill_spec": self.spec_probe.kill_spec,
-            "feishu_record_id": "",
+            "feishu_record_id": feishu_record_id,
             "created_at": self.created_at,
         }
 
@@ -816,7 +888,42 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
     for g in brief.guardrails:
         lines.append(f"| `{g.rule_id}` | {g.name} | **`{g.verdict}`** | {g.detail.replace('|', '/')} |")
 
-    lines.extend(["", "## 5. 候选 SpecV1 编译与干跑探活", ""])
+    lines.extend(["", "## 5. 脱敏红队反方审查", ""])
+    rt = normalize_redteam_review(brief.redteam_review)
+    if rt is not None:
+        blind_label = (
+            "已脱敏（blind_author=True，不因作者名/机构背书）"
+            if rt["blind_author"]
+            else "未脱敏（blind_author=False）"
+        )
+        grade_label = rt["confidence_grade"] or "未评级"
+        lines.append(
+            f"- **红队模式**: `{rt['model_source']}` | **脱敏标识**: {blind_label} | **置信度评级**: **`{grade_label}`**"
+        )
+        if rt["summary"]:
+            lines.append(f"- **红队综合结论**: {rt['summary']}")
+        lines.extend(["", "### 最强反方论证（Steelman Bear Case）", ""])
+        lines.append(rt["steelman_bear_case"] or "_未提供反方论证。_")
+        lines.extend(["", "### 历史基准率检验（Base Rate Check）", ""])
+        lines.append(rt["base_rate_check"] or "_未提供历史基准率检验。_")
+        lines.extend(["", "### 核心盲区与口径陷阱", ""])
+        if rt["blind_spots"]:
+            for i, spot in enumerate(rt["blind_spots"], 1):
+                lines.append(f"{i}. {spot}")
+        else:
+            lines.append("_未列示额外盲区。_")
+        lines.extend(["", "### 一手源抽检靶点（1~2 项）", ""])
+        if rt["spot_check_targets"]:
+            for i, target in enumerate(rt["spot_check_targets"], 1):
+                lines.append(f"{i}. {target}")
+        else:
+            lines.append("_未列示一手源抽检靶点。_")
+    else:
+        lines.append(
+            f"- **红队模式**: `{brief.llm_redteam_status}`（{brief.llm_redteam_notes}）"
+        )
+
+    lines.extend(["", "## 6. 候选 SpecV1 编译与干跑探活", ""])
     sp = brief.spec_probe
     lines.append(
         f"- 适用性: `{sp.applicable}` | eval 校验: `{sp.eval_validation_status}` (探活 `{sp.eval_probe_status}`) | "
@@ -847,9 +954,10 @@ def verify_thesis(
     store: Optional[ResearchLoopStore] = None,
     outputs_dir: Path = DEFAULT_BRIEFS_OUTPUT_DIR,
     write_markdown: bool = True,
+    redteam_review: Optional[Mapping[str, Any]] = None,
     llm_redteam_hook: Optional[Callable[[ThesisCard, ResearchBrief], Optional[Dict[str, Any]]]] = None,
 ) -> ResearchBrief:
-    """对单张 `ThesisCard` 执行 Stage 2 纯确定性定量核验、护栏检查与 SpecV1 探活。"""
+    """对单张 `ThesisCard` 执行 Stage 2 纯确定性定量核验、护栏检查、原生脱敏红队注入与 SpecV1 探活。"""
     as_of_date = (as_of or date.today().isoformat())[:10]
     series_provider: SeriesProviderProtocol = provider or SettlementSeriesProvider()
     pos_cfg = position_config if position_config is not None else _safe_load_json(DEFAULT_POSITION_CONFIG_PATH)
@@ -914,12 +1022,24 @@ def verify_thesis(
         llm_redteam_status="LLM_DISABLED_BY_CONFIG",
     )
 
+    effective_redteam = redteam_review
+    if effective_redteam is None and article is not None and isinstance(article.raw_meta, Mapping):
+        cand_rt = article.raw_meta.get("redteam_review")
+        if isinstance(cand_rt, Mapping):
+            effective_redteam = cand_rt
+    if effective_redteam is not None:
+        apply_redteam_review_to_brief(brief, effective_redteam)
+
     if llm_redteam_hook is not None:
         hook_out = llm_redteam_hook(thesis, brief)
         if isinstance(hook_out, dict):
-            brief.llm_redteam_status = str(hook_out.get("status") or "LLM_HOOK_APPLIED")
-            if hook_out.get("notes"):
-                brief.llm_redteam_notes = str(hook_out["notes"])
+            nested_rt = hook_out.get("redteam_review") if isinstance(hook_out.get("redteam_review"), Mapping) else hook_out
+            if normalize_redteam_review(nested_rt) is not None:
+                apply_redteam_review_to_brief(brief, nested_rt)
+            else:
+                brief.llm_redteam_status = str(hook_out.get("status") or "LLM_HOOK_APPLIED")
+                if hook_out.get("notes"):
+                    brief.llm_redteam_notes = str(hook_out["notes"])
 
     safe_aid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", thesis.article_id).strip("_") or brief.brief_id
     md_path = Path(outputs_dir) / f"{safe_aid}.md"
@@ -932,6 +1052,167 @@ def verify_thesis(
 
     if store is not None:
         store.upsert_research_brief(brief.to_store_record())
+
+    return brief
+
+
+def _reconstruct_thesis_from_store(
+    stored_thesis: Optional[Mapping[str, Any]],
+    stored_brief: Mapping[str, Any],
+    article: Optional[CanonicalArticle],
+) -> ThesisCard:
+    metrics = stored_brief.get("metrics") if isinstance(stored_brief.get("metrics"), Mapping) else {}
+    ev_meta = (
+        stored_thesis.get("evidence")
+        if isinstance(stored_thesis, Mapping) and isinstance(stored_thesis.get("evidence"), Mapping)
+        else {}
+    )
+    article_id = str(stored_brief.get("article_id") or (article.article_id if article else ""))
+    thesis_id = str(
+        (stored_thesis.get("thesis_id") if isinstance(stored_thesis, Mapping) else "")
+        or stored_brief.get("thesis_id")
+        or ""
+    )
+    assets_raw = ev_meta.get("assets")
+    if isinstance(assets_raw, list):
+        assets = [str(x) for x in assets_raw if str(x).strip()]
+    else:
+        scope_s = str(stored_thesis.get("asset_scope") or "") if isinstance(stored_thesis, Mapping) else ""
+        assets = [s.strip() for s in scope_s.split(",") if s.strip()]
+    primary_asset = str(ev_meta.get("primary_asset") or metrics.get("primary_asset") or (assets[0] if assets else ""))
+    return ThesisCard(
+        thesis_id=thesis_id,
+        article_id=article_id,
+        source_key=str(ev_meta.get("source_key") or (article.source_key if article else "")),
+        source_tier=str(ev_meta.get("source_tier") or (article.source_tier if article else "A")),
+        author_name=str(article.author_name if article else ""),
+        title=str(ev_meta.get("title") or (article.title if article else article_id)),
+        published_at=str(article.published_at if article else ""),
+        canonical_url=str(article.canonical_url if article else ""),
+        topic=str(ev_meta.get("topic") or "其他"),
+        core_summary=str((stored_thesis.get("claim_text") if isinstance(stored_thesis, Mapping) else "") or ""),
+        direction=str((stored_thesis.get("direction") if isinstance(stored_thesis, Mapping) else "") or "NEUTRAL"),
+        horizon=str((stored_thesis.get("horizon") if isinstance(stored_thesis, Mapping) else "") or "MEDIUM"),
+        primary_asset=primary_asset,
+        assets=assets,
+        related_etf_sectors=str(ev_meta.get("related_etf_sectors") or ""),
+        numeric_claims=list(ev_meta.get("numeric_claims") or []),
+        confidence=float((stored_thesis.get("confidence") if isinstance(stored_thesis, Mapping) else None) or 0.5),
+        priority_tier=str(ev_meta.get("priority_tier") or "MEDIUM"),
+        ai_gate_status=str(ev_meta.get("ai_gate_status") or "PASS"),
+        gate_score=float(ev_meta.get("gate_score") or 0.0),
+        gate_verdict=str(ev_meta.get("gate_verdict") or "PASS_DEEP"),
+        conflict_flag=bool(stored_thesis.get("conflict_flag")) if isinstance(stored_thesis, Mapping) else False,
+        conflicts=list(stored_thesis.get("conflict_with") or []) if isinstance(stored_thesis, Mapping) else [],
+    )
+
+
+def attach_redteam_review_to_stored_brief(
+    store: ResearchLoopStore,
+    article_id: str,
+    redteam_review: Mapping[str, Any],
+    *,
+    outputs_dir: Path = DEFAULT_BRIEFS_OUTPUT_DIR,
+    write_markdown: bool = True,
+    persist_db: bool = True,
+) -> ResearchBrief:
+    """从 SQLite 读取已有 Stage 2 简报，注入原生脱敏红队审校，更新 DB 并重新渲染 Markdown（零网络、零写飞书）。"""
+    norm = normalize_redteam_review(redteam_review)
+    if norm is None:
+        raise ValueError(f"article_id={article_id} 的 redteam_review 内容为空或格式无效")
+
+    brief_rows = store.list_research_briefs(article_id=article_id, limit=1)
+    if not brief_rows:
+        raise LookupError(f"research_briefs 表中未找到 article_id={article_id!r} 的 Stage 2 简报")
+    stored_brief = brief_rows[0]
+    metrics = stored_brief.get("metrics") if isinstance(stored_brief.get("metrics"), Mapping) else {}
+
+    article = store.load_article(article_id, include_body=False)
+    theses_rows = store.list_theses(article_id=article_id, limit=5)
+    target_tid = str(stored_brief.get("thesis_id") or "")
+    matched_thesis = next((t for t in theses_rows if str(t.get("thesis_id") or "") == target_tid), None)
+    if matched_thesis is None and theses_rows:
+        matched_thesis = theses_rows[0]
+
+    thesis = _reconstruct_thesis_from_store(matched_thesis, stored_brief, article)
+
+    evidence_items: List[EvidenceItem] = []
+    for raw_ev in metrics.get("evidence") or []:
+        if not isinstance(raw_ev, Mapping):
+            continue
+        val = raw_ev.get("value")
+        evidence_items.append(
+            EvidenceItem(
+                series_id=str(raw_ev.get("series_id") or ""),
+                metric=str(raw_ev.get("metric") or "latest"),
+                value=float(val) if val is not None else None,
+                as_of_date=str(raw_ev["as_of_date"]) if raw_ev.get("as_of_date") is not None else None,
+                source=str(raw_ev.get("source") or ""),
+                currency=str(raw_ev.get("currency") or "UNKNOWN"),
+                status=str(raw_ev.get("status") or "DATA_UNAVAILABLE"),
+                reason=str(raw_ev.get("reason") or ""),
+            )
+        )
+
+    guardrail_items: List[GuardrailCheck] = []
+    for raw_g in metrics.get("guardrails") or []:
+        if not isinstance(raw_g, Mapping):
+            continue
+        guardrail_items.append(
+            GuardrailCheck(
+                rule_id=str(raw_g.get("rule_id") or ""),
+                name=str(raw_g.get("name") or ""),
+                verdict=str(raw_g.get("verdict") or "PASS"),
+                detail=str(raw_g.get("detail") or ""),
+            )
+        )
+
+    sp_meta = metrics.get("spec_probe") if isinstance(metrics.get("spec_probe"), Mapping) else {}
+    spec_probe = SpecProbeResult(
+        applicable=bool(sp_meta.get("applicable")),
+        eval_spec=dict(stored_brief.get("eval_spec") or {}),
+        kill_spec=dict(stored_brief.get("kill_spec") or {}),
+        eval_validation_status=str(sp_meta.get("eval_validation_status") or "EMPTY"),
+        kill_validation_status=str(sp_meta.get("kill_validation_status") or "EMPTY"),
+        eval_validation_errors=list(sp_meta.get("eval_validation_errors") or []),
+        kill_validation_errors=list(sp_meta.get("kill_validation_errors") or []),
+        eval_probe_status=str(sp_meta.get("eval_probe_status") or "SKIPPED"),
+        kill_probe_status=str(sp_meta.get("kill_probe_status") or "SKIPPED"),
+        probe_note=str(sp_meta.get("probe_note") or ""),
+    )
+
+    brief = ResearchBrief(
+        brief_id=str(stored_brief["brief_id"]),
+        article_id=article_id,
+        thesis_id=thesis.thesis_id,
+        as_of=str(metrics.get("as_of") or date.today().isoformat()),
+        title=thesis.title,
+        source_key=thesis.source_key,
+        direction=thesis.direction,
+        horizon=thesis.horizon,
+        primary_asset=str(metrics.get("primary_asset") or thesis.primary_asset),
+        verdict=str(stored_brief.get("verdict") or "WARN"),
+        evidence=evidence_items,
+        qdii_check=dict(metrics.get("qdii_check") or {}),
+        guardrails=guardrail_items,
+        spec_probe=spec_probe,
+        created_at=str(stored_brief.get("created_at") or utc_now_iso()),
+    )
+    apply_redteam_review_to_brief(brief, norm)
+
+    safe_aid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", article_id).strip("_") or brief.brief_id
+    md_path = Path(outputs_dir) / f"{safe_aid}.md"
+    brief.markdown_path = str(md_path)
+    brief.summary_md = render_research_brief_markdown(brief, thesis)
+
+    if write_markdown:
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(brief.summary_md, encoding="utf-8")
+
+    if persist_db:
+        store.upsert_research_brief(
+            brief.to_store_record(feishu_record_id=str(stored_brief.get("feishu_record_id") or ""))
+        )
 
     return brief
 
@@ -964,6 +1245,7 @@ def verify_theses(
     outputs_dir: Path = DEFAULT_BRIEFS_OUTPUT_DIR,
     write_markdown: bool = True,
     force_all: bool = False,
+    redteam_reviews_by_article: Optional[Mapping[str, Mapping[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """批量执行 Stage 2 定量核验，落盘 SQLite 与 `outputs/research_briefs/<article_id>.md`。"""
     dic = entity_dict or load_entity_dictionary()
@@ -976,6 +1258,11 @@ def verify_theses(
         if not force_all and not _should_verify_thesis(thesis, dic):
             skipped += 1
             continue
+        rt_override = (
+            redteam_reviews_by_article.get(thesis.article_id)
+            if isinstance(redteam_reviews_by_article, Mapping)
+            else None
+        )
         brief = verify_thesis(
             thesis,
             article=article,
@@ -986,6 +1273,7 @@ def verify_theses(
             store=store,
             outputs_dir=outputs_dir,
             write_markdown=write_markdown,
+            redteam_review=rt_override,
         )
         briefs.append(brief)
 

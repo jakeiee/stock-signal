@@ -60,6 +60,28 @@ description: 每日搜寻指数基金/债券优质投资策略、配置框架、
 | `falsification_condition` | 是 | 中文改判/证伪条件（给出可观测的定量阈值或逻辑失效条件） |
 | `next_check` | 是 | 中文下一步核查动作（对照组合目标桶、核查 Stage 2 简报、完成 R0 分诊） |
 | `body_excerpt` | 推荐 | 供下游确定性标的映射（`pretag_article`）、护栏冲突检测与 Stage 2 定量核验使用的摘要与硬数字段落（建议显式带上关联 ETF 代码/指标名，如 `510300`、`512890`、`511010`、`513500`、`US10Y`、`CN10Y`、股息率/PE2/CAPE/溢价率/最大回撤） |
+| `redteam_review` | 可选（单步模式） | Agent 原生脱敏红队（`AGENT_NATIVE_REDTEAM`）结构化审校对象；支持在 Step 3 单步内联传入，或**优先在 Step 4 拿到 Stage 2 真实定量数据后**用 `--attach-redteam` 两步注入，无需外部 LLM API Key |
+
+#### 原生脱敏红队 `redteam_review` JSON Schema
+执行 Agent 须亲自扮演「脱敏红队」（`blind_author=true`，**严禁因作者名/机构背书而放水**），结合 Stage 2 实盘一手数据对论点做反方压力测试：
+```json
+{
+  "model_source": "AGENT_NATIVE_REDTEAM",
+  "blind_author": true,
+  "confidence_grade": "中高",
+  "summary": "一句话脱敏红队结论（直接点破核心边界与是否满足实盘触发条件）",
+  "steelman_bear_case": "站在最强反方视角构造严密的反驳论证，挑战原文隐含假设与外推前提",
+  "base_rate_check": "结合历史长周期基准率与 Stage 2 实盘数据（PE2/股息率/CN10Y/US10Y/1Y与5Y收益回撤）校准胜率与赔率",
+  "blind_spots": [
+    "核心盲区与口径陷阱 1（例如回测含幸存者/改规偏差、跨市场币种/利率错配、费用税负漏算）",
+    "核心盲区与口径陷阱 2"
+  ],
+  "spot_check_targets": [
+    "一手源抽检靶点 1（可复核的官方指数口径、实盘指标或具体历史极值）",
+    "一手源抽检靶点 2"
+  ]
+}
+```
 
 #### JSON 输出模板（示例）
 ```json
@@ -90,7 +112,7 @@ description: 每日搜寻指数基金/债券优质投资策略、配置框架、
 > - **严禁触碰任何人类不可写列**：`R0分诊动作`、`分诊完成`、`评估进度`、`评估日期`、`我的初判`、`我的结论`、`AI 参考评读`；
 > - 存量非空的人工单元格 100% 保护不覆写。
 
-1. （可选）先干跑预演确认 0 异常：
+1. （可选）先干跑预演确认 0 异常（`--dry-run` 严格 0 写飞书表 1 且采用只读临时快照，0 污染生产 `var/research_loop.db`）：
    ```bash
    PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --input /tmp/scout_batch.json --dry-run --run-verify --json
    ```
@@ -99,14 +121,22 @@ description: 每日搜寻指数基金/债券优质投资策略、配置框架、
    PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --input /tmp/scout_batch.json --run-verify --json
    ```
    - 桥接器会自动完成：必填校验 → `gating.py` 法定文件/营销软文黑名单硬拦截 → L1/L2/L3 三层去重 → 落库 `var/research_loop.db` → `stage1_triage` 标的映射与护栏冲突检测 → 保留 Skill 中文 5 列（并确保 `可保留的证据` 含 `原文链接: <url>`）经写防火墙写入飞书表 1 → 仅对本批通过的文章触发 Stage 2 `verify_theses` 产出 `outputs/research_briefs/<article_id>.md`。
+3. **两步真数据脱敏红队注入（强烈推荐，零重复写飞书表 1）**：
+   - 若 Step 3 未内联 `redteam_review`，读取刚生成的 `outputs/research_briefs/<article_id>.md` 中的真实定量核验表（`latest`、`return_1y`/`5y`、`mdd_1y`/`5y`、PE2/股息率/CN10Y/US10Y、R-001~R-009 护栏结论与 `DATA_UNAVAILABLE` 缺失项）；
+   - 由当前 Agent 亲自扮演脱敏红队（`blind_author: true`），输出 `{ "<article_id>": { ...redteam_review... } }`（或 `[{"article_id": "...", "redteam_review": {...}}]`）至 `/tmp/today_redteam.json`；
+   - 执行两步注入命令刷新本地 `var/research_loop.db` 与 Markdown 简报 `## 5. 脱敏红队反方审查`（**绝不重复写入飞书表 1**）：
+     ```bash
+     PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --attach-redteam /tmp/today_redteam.json --json
+     ```
+   - 核实简报中已显示 `AGENT_NATIVE_REDTEAM` 且无 `LLM_DISABLED_BY_CONFIG`，随后清理 `/tmp/today_redteam.json`。
 
 ### 第 5 步：用户视角抽检与极简汇报
 1. 核对桥接器返回的 JSON 结果：
    - 确认每篇入库文章均返回有效 `record_id`（或明确标注 `DUPLICATE` / `REJECTED` 原因）；
    - 确认 5 个表 1 可见中文列（`核心主张`、`可保留的证据`、`反例与局限`、`改判条件`、`下一步核查`）均非空，0 人类列覆写；
-   - 确认 `brief_path` 与 Stage 2 定量核验 `verdict`（`VERIFIED_PASS` / `WARN` / `VETO` / `DATA_UNAVAILABLE`）。
-2. 向用户输出**极简精选卡片**（每篇包含：标题、主题与方向、中文核心主张、Stage 2 定量核验结论及简报链接、原文链接）。
+   - 确认 `brief_path`、Stage 2 定量核验 `verdict`（`VERIFIED_PASS` / `WARN` / `VETO` / `DATA_UNAVAILABLE`）及 `llm_redteam_status` 为 `AGENT_NATIVE_REDTEAM`。
+2. 向用户输出**极简精选卡片**（每篇包含：标题、主题与方向、中文核心主张、Stage 2 定量核验结论 + 脱敏红队核心反方/抽检靶点及简报链接、原文链接）。
 3. 清理临时批处理文件：
    ```bash
-   rm -f /tmp/scout_batch.json
+   rm -f /tmp/scout_batch.json /tmp/today_redteam.json
    ```

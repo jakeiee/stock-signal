@@ -794,20 +794,66 @@ def build_action_proposal(
         if isinstance(g, Mapping) and str(g.get("verdict") or "").upper() in ("WARN", "VETO")
     ]
     viol_tags = [str(v.get("code") or "") for v in violations if v.get("code")]
-    redteam_parts = [
-        f"动作:{action_type}({status})",
-        f"核验:{verdict}",
-        f"标的:{primary_asset or '-'}({direction}/{horizon})",
-    ]
-    if spec_version:
-        redteam_parts.append(f"Spec:v{spec_version}")
-    if warn_rules:
-        redteam_parts.append(f"护栏提醒:{','.join(warn_rules[:4])}")
-    if viol_tags:
-        redteam_parts.append(f"硬约束:{','.join(viol_tags[:4])}")
-    if cooling_until:
-        redteam_parts.append(f"冷静期至:{cooling_until}")
-    redteam_parts.append("红队LLM:LLM_DISABLED_BY_CONFIG")
+
+    metrics_obj = brief.get("metrics") if isinstance(brief.get("metrics"), Mapping) else {}
+    raw_redteam = brief.get("redteam_review")
+    if not isinstance(raw_redteam, Mapping):
+        cand_rt = metrics_obj.get("redteam_review")
+        raw_redteam = cand_rt if isinstance(cand_rt, Mapping) else None
+
+    redteam_status = str(
+        brief.get("llm_redteam_status")
+        or metrics_obj.get("llm_redteam_status")
+        or (raw_redteam.get("model_source") if isinstance(raw_redteam, Mapping) else "")
+        or "LLM_DISABLED_BY_CONFIG"
+    ).strip() or "LLM_DISABLED_BY_CONFIG"
+
+    rt_summary = ""
+    rt_bear = ""
+    rt_grade = ""
+    rt_targets: List[str] = []
+    if isinstance(raw_redteam, Mapping):
+        rt_summary = str(raw_redteam.get("summary") or "").strip()
+        rt_bear = str(raw_redteam.get("steelman_bear_case") or "").strip()
+        rt_grade = str(raw_redteam.get("confidence_grade") or "").strip()
+        raw_t = raw_redteam.get("spot_check_targets")
+        if isinstance(raw_t, str) and raw_t.strip():
+            rt_targets = [x.strip() for x in re.split(r"[\n;；]+", raw_t) if x.strip()]
+        elif isinstance(raw_t, Sequence):
+            rt_targets = [str(x).strip() for x in raw_t if str(x).strip()]
+
+    if rt_summary or rt_bear or rt_targets:
+        rt_lead = f"红队:{redteam_status}" + (f"({rt_grade})" if rt_grade else "")
+        redteam_parts: List[str] = [rt_lead]
+        if rt_summary:
+            redteam_parts.append(f"摘要:{rt_summary[:140]}")
+        if rt_bear and (not rt_summary or rt_bear[:36] not in rt_summary):
+            redteam_parts.append(f"反方:{rt_bear[:140]}")
+        if rt_targets:
+            redteam_parts.append(f"抽检:{'; '.join(rt_targets[:2])[:120]}")
+        redteam_parts.append(f"动作:{action_type}({status})")
+        redteam_parts.append(f"核验:{verdict}")
+        if warn_rules:
+            redteam_parts.append(f"护栏:{','.join(warn_rules[:4])}")
+        if viol_tags:
+            redteam_parts.append(f"硬约束:{','.join(viol_tags[:4])}")
+        if cooling_until:
+            redteam_parts.append(f"冷静期至:{cooling_until}")
+    else:
+        redteam_parts = [
+            f"动作:{action_type}({status})",
+            f"核验:{verdict}",
+            f"标的:{primary_asset or '-'}({direction}/{horizon})",
+        ]
+        if spec_version:
+            redteam_parts.append(f"Spec:v{spec_version}")
+        if warn_rules:
+            redteam_parts.append(f"护栏提醒:{','.join(warn_rules[:4])}")
+        if viol_tags:
+            redteam_parts.append(f"硬约束:{','.join(viol_tags[:4])}")
+        if cooling_until:
+            redteam_parts.append(f"冷静期至:{cooling_until}")
+        redteam_parts.append(f"红队LLM:{redteam_status}")
     ai_redteam_summary = " | ".join(redteam_parts)[:480]
 
     return ActionProposal(
