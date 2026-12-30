@@ -3102,6 +3102,169 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("AGENT_NATIVE_REDTEAM", single_md)
         self.assertNotIn("LLM_DISABLED_BY_CONFIG", single_md)
 
+    def test_stage2_qdii_shadow_csv_staleness_live_refresh_and_cli_passthrough(self) -> None:
+        from research_loop.stage2_verify import _check_qdii_r002
+        from scripts import scout_ingest_to_feishu
+
+        art = CanonicalArticle(
+            article_id="art_qdii_shadow_test",
+            source_key="ai_scout_test",
+            channel_type="ai_scout",
+            source_tier="A",
+            title="标普500 513500 配置框架与溢价纪律",
+            canonical_url="https://example.com/spx-513500-framework",
+            published_at="2026-12-30",
+            plain_text="长期配置标普500 ETF(513500)前必须核验场内溢价率。",
+            clean_markdown="长期配置标普500 ETF(513500)前必须核验场内溢价率。",
+        )
+        enrich_article_fingerprints(art)
+        thesis = extract_thesis_card(art, entity_dict=self.entity_dict)
+
+        shadow_csv = self.tmp_dir / "qdii_iopv_shadow.csv"
+        shadow_csv.write_text(
+            "\n".join(
+                [
+                    "run_date,code,index,price,nav_ref_date,nav_ref,fut_ret,fx_ret,iopv_est,static_premium,iopv_premium,actual_nav_date,actual_nav,iopv_error_pct,static_error_pct",
+                    "2026-12-10,513500,SPX,2.40,2026-12-09,2.30,0.0,0.0,2.30,4.35,3.80,,,,",
+                    "2026-12-22,513500,SPX,2.572,2026-12-21,2.3315,0.0,0.0,2.32,10.32,10.89,,,,",
+                    "2026-12-29,513500,SPX,2.45,2026-12-28,2.42,0.0,0.0,2.42,1.24,,",
+                    "2027-01-05,513500,SPX,2.99,2027-01-04,2.40,0.0,0.0,2.40,24.58,24.58,,,,",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        # 1) 防未来函数 + 优先 iopv_premium：as_of=2026-12-25 应命中 2026-12-22 (10.89% -> VETO)，忽略 12-29 与 01-05
+        chk_1225, ev_1225 = _check_qdii_r002(
+            thesis,
+            art.plain_text,
+            as_of="2026-12-25",
+            allow_live_qdii=False,
+            cache_search_dirs=(),
+            shadow_path=shadow_csv,
+        )
+        self.assertEqual("VETO", chk_1225["status"])
+        self.assertAlmostEqual(10.89, chk_1225["items"][0]["static_premium_pct"], places=2)
+        self.assertEqual("iopv", chk_1225["items"][0]["premium_type"])
+        self.assertEqual("2026-12-22", chk_1225["items"][0]["as_of_date"])
+        self.assertEqual("qdii_iopv_premium", ev_1225[0].metric)
+
+        # 2) iopv_premium 缺失时回退 static_premium：as_of=2026-12-30 命中 2026-12-29 (1.24% -> PASS)
+        chk_1230, ev_1230 = _check_qdii_r002(
+            thesis,
+            art.plain_text,
+            as_of="2026-12-30",
+            allow_live_qdii=False,
+            cache_search_dirs=(),
+            shadow_path=shadow_csv,
+        )
+        self.assertEqual("PASS", chk_1230["status"])
+        self.assertAlmostEqual(1.24, chk_1230["items"][0]["static_premium_pct"], places=2)
+        self.assertEqual("static", chk_1230["items"][0]["premium_type"])
+        self.assertEqual("2026-12-29", chk_1230["items"][0]["as_of_date"])
+
+        # 3) 陈旧度门禁拒收：as_of=2026-12-21 时最新有效行是 2026-12-10（间隔 11 天 > 10 天）-> DATA_UNAVAILABLE
+        chk_stale, ev_stale = _check_qdii_r002(
+            thesis,
+            art.plain_text,
+            as_of="2026-12-21",
+            allow_live_qdii=False,
+            cache_search_dirs=(),
+            shadow_path=shadow_csv,
+            max_staleness_days=10,
+        )
+        self.assertEqual("DATA_UNAVAILABLE", chk_stale["status"])
+        self.assertEqual("DATA_UNAVAILABLE", ev_stale[0].status)
+        self.assertIn("过期", ev_stale[0].reason)
+
+        # 4) allow_live_qdii=True：影子超过 3 天（2026-12-22 距 2026-12-28 为 6 天）触发实时拉取并覆盖为实时静态溢价
+        mock_quotes = DataResult.ok(
+            {"quotes": {"513500": {"name": "标普500ETF博时", "price": 2.45, "prev_close": 2.44, "time": "20261228150000"}}},
+            source="Tencent qt.gtimg.cn",
+        )
+        mock_nav = DataResult.ok(
+            {"nav": {"513500": {"nav_date": "2026-12-25", "nav": 2.36}}},
+            source="Eastmoney f10/lsjz",
+        )
+        with mock.patch("research_loop.stage2_verify.qdii_screen.fetch_onshore_quotes", return_value=mock_quotes) as m_q, mock.patch(
+            "research_loop.stage2_verify.qdii_screen.fetch_nav", return_value=mock_nav
+        ) as m_n:
+            chk_live, ev_live = _check_qdii_r002(
+                thesis,
+                art.plain_text,
+                as_of="2026-12-28",
+                allow_live_qdii=True,
+                cache_search_dirs=(),
+                shadow_path=shadow_csv,
+                live_refresh_staleness_days=3,
+            )
+            self.assertEqual(1, m_q.call_count)
+            self.assertEqual(1, m_n.call_count)
+            # (2.45 / 2.36 - 1) * 100 = +3.81% -> WARN (>2% and <=5%)
+            self.assertEqual("WARN", chk_live["status"])
+            self.assertAlmostEqual(3.81, chk_live["items"][0]["static_premium_pct"], places=2)
+            self.assertEqual("2026-12-25", chk_live["items"][0]["as_of_date"])
+            self.assertIn("Tencent qt.gtimg.cn", ev_live[0].source)
+
+        # 5) scripts/scout_ingest_to_feishu.py CLI `--live-qdii` 透传至 verify_theses(allow_live_qdii=True)
+        in_json = self.tmp_dir / "live_qdii_batch.json"
+        in_json.write_text(
+            json.dumps(
+                [
+                    {
+                        "title": "标普500 513500 定投溢价观察",
+                        "author": "TestAuthor",
+                        "published_at": "2026-12-30",
+                        "external_url": "https://example.com/cli-live-qdii-test",
+                        "topic": "海外投资",
+                        "stance": "HEDGE",
+                        "horizon": "LONG",
+                        "core_thesis": "配置标普500 ETF(513500)需严守 R-002 溢价红线。",
+                        "retained_evidence": "实盘跟踪 513500 场内溢价。",
+                        "counterexamples_limits": "高溢价存在均值回归风险。",
+                        "falsification_condition": "溢价超过 5% 一票否决。",
+                        "next_check": "核对 Stage 2 溢价结果。",
+                        "body_excerpt": "标普500 ETF(513500) 溢价监控测试。",
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        captured_kwargs: Dict[str, Any] = {}
+
+        def _fake_verify_theses(*args, **kwargs):
+            captured_kwargs.update(kwargs)
+            return {"verified_count": 1, "skipped_count": 0, "verdict_counts": {"VETO": 1}, "briefs": []}
+
+        buf_cli = io.StringIO()
+        with mock.patch.object(scout_ingest_to_feishu, "verify_theses", side_effect=_fake_verify_theses), redirect_stdout(
+            buf_cli
+        ):
+            rc = scout_ingest_to_feishu.main(
+                [
+                    "--input",
+                    str(in_json),
+                    "--no-feishu",
+                    "--run-verify",
+                    "--live-qdii",
+                    "--db-path",
+                    str(self.tmp_dir / "cli_qdii.db"),
+                    "--briefs-dir",
+                    str(self.tmp_dir / "cli_qdii_briefs"),
+                    "--as-of",
+                    "2026-12-30",
+                    "--json",
+                ],
+                series_provider=FakeSeriesProvider(),
+                content_cache_dir=self.tmp_dir / "cli_qdii_cache",
+            )
+        self.assertEqual(0, rc)
+        self.assertTrue(captured_kwargs.get("allow_live_qdii"))
+        cli_out = json.loads(buf_cli.getvalue())
+        self.assertTrue(cli_out["allow_live_qdii"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -493,18 +493,30 @@ class SettlementSeriesProvider:
                 source_label = f"{hist.source}({adjust})"
                 from_cache = hist.from_cache
                 stale_cache = hist.stale_cache
-            except Exception:
-                # 东财接口偶发断连时，仅对不复权价位(none)安全回退至新浪公开日线，不冒充后复权(hfq)
-                if adj != "":
-                    raise
-                import akshare as ak
+            except Exception as primary_exc:
+                if adj == "hfq":
+                    # 场内后复权日线源全部不可达时，仅对 hfq 安全降级至天天基金累计净值（R-001 含息口径，如实标注来源）
+                    try:
+                        nav_fetcher = PublicFundTotalValue(CACHE_DIR / "etf_cumulative_nav")
+                        nav_hist = nav_fetcher.fetch(code)
+                        df = _validate_date_value_frame(nav_hist.frame.rename(columns={"close": "value"}))
+                        source_label = f"{nav_hist.source}(hfq_fallback_cumulative_nav)"
+                        from_cache = nav_hist.from_cache
+                        stale_cache = nav_hist.stale_cache
+                    except Exception:
+                        raise primary_exc
+                elif adj == "":
+                    # 东财/腾讯接口均不可用时，仅对不复权价位(none)安全回退至新浪公开日线，绝不冒充后复权(hfq)
+                    import akshare as ak
 
-                prefix = "sh" if str(code).startswith(("5", "6")) else "sz"
-                raw = ak.fund_etf_hist_sina(symbol=f"{prefix}{code}")
-                if raw is None or raw.empty:
+                    prefix = "sh" if str(code).startswith(("5", "6")) else "sz"
+                    raw = ak.fund_etf_hist_sina(symbol=f"{prefix}{code}")
+                    if raw is None or raw.empty:
+                        raise primary_exc
+                    df = _validate_date_value_frame(raw[["date", "close"]].rename(columns={"close": "value"}))
+                    source_label = f"akshare.fund_etf_hist_sina({adjust})"
+                else:
                     raise
-                df = _validate_date_value_frame(raw[["date", "close"]].rename(columns={"close": "value"}))
-                source_label = f"akshare.fund_etf_hist_sina({adjust})"
         return DataResult.ok(
             {
                 "df": df,

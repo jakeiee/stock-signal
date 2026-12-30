@@ -112,13 +112,13 @@ description: 每日搜寻指数基金/债券优质投资策略、配置框架、
 > - **严禁触碰任何人类不可写列**：`R0分诊动作`、`分诊完成`、`评估进度`、`评估日期`、`我的初判`、`我的结论`、`AI 参考评读`；
 > - 存量非空的人工单元格 100% 保护不覆写。
 
-1. （可选）先干跑预演确认 0 异常（`--dry-run` 严格 0 写飞书表 1 且采用只读临时快照，0 污染生产 `var/research_loop.db`）：
+1. （可选）先干跑预演确认 0 异常（`--dry-run` 严格 0 写飞书表 1 且采用只读临时快照，0 污染生产 `var/research_loop.db`；推荐附带 `--live-qdii` 以在本地 QDII 影子日志缺数或超过 3 天陈旧时自动实时校验 R-002 溢价）：
    ```bash
-   PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --input /tmp/scout_batch.json --dry-run --run-verify --json
+   PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --input /tmp/scout_batch.json --dry-run --run-verify --live-qdii --json
    ```
-2. 正式安全入表并触发本批新文 Stage 2 定量核验：
+2. 正式安全入表并触发本批新文 Stage 2 定量核验（推荐附带 `--live-qdii`）：
    ```bash
-   PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --input /tmp/scout_batch.json --run-verify --json
+   PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --input /tmp/scout_batch.json --run-verify --live-qdii --json
    ```
    - 桥接器会自动完成：必填校验 → `gating.py` 法定文件/营销软文黑名单硬拦截 → L1/L2/L3 三层去重 → 落库 `var/research_loop.db` → `stage1_triage` 标的映射与护栏冲突检测 → 保留 Skill 中文 5 列（并确保 `可保留的证据` 含 `原文链接: <url>`）经写防火墙写入飞书表 1 → 仅对本批通过的文章触发 Stage 2 `verify_theses` 产出 `outputs/research_briefs/<article_id>.md`。
 3. **两步真数据脱敏红队注入（强烈推荐，零重复写飞书表 1）**：

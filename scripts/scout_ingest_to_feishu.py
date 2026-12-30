@@ -893,6 +893,7 @@ def ingest_scout_batch(
         "dry_run": dry_run,
         "no_feishu": no_feishu,
         "run_verify": run_verify,
+        "allow_live_qdii": allow_live_qdii,
         "db_path": str(db_path),
         "db_written": not dry_run,
         "counts": counts,

@@ -30,13 +30,16 @@ from data_access.market.settlement_series import (
     SeriesProviderProtocol,
     SettlementSeriesProvider,
 )
-from data_access.paths import CACHE_DIR, OUTPUTS_DIR, PROJECT_ROOT
+from data_access.paths import CACHE_DIR, DATA_DIR, OUTPUTS_DIR, PROJECT_ROOT
 from decision_ops.evaluator import evaluate_spec
 from decision_ops.spec_schema import validate_spec_json
 from research_loop.gating import EntityDictionary, load_entity_dictionary
 from research_loop.stage1_triage import DEFAULT_POSITION_CONFIG_PATH, ThesisCard
 
 DEFAULT_BRIEFS_OUTPUT_DIR: Path = OUTPUTS_DIR / "research_briefs"
+DEFAULT_QDII_SHADOW_PATH: Path = DATA_DIR / "qdii_iopv_shadow.csv"
+DEFAULT_QDII_MAX_STALENESS_DAYS: int = 10
+DEFAULT_QDII_LIVE_REFRESH_DAYS: int = 3
 
 # 标的 -> 伴随核验序列映射（用于补齐估值、股息率、宏观无风险利率上下文）
 COMPANION_SERIES_MAP: Dict[str, Tuple[str, ...]] = {
@@ -412,14 +415,48 @@ def _probe_series_evidence(
     return items
 
 
+def _parse_iso_date_safe(value: Any) -> Optional[date]:
+    text = str(value or "").strip()
+    if len(text) < 10:
+        return None
+    try:
+        return datetime.strptime(text[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _pick_shadow_premium(row: Mapping[str, Any]) -> Tuple[Optional[float], str]:
+    """从影子 CSV 行提取溢价：优先 IOPV 溢价，回退静态溢价。"""
+    for col, ptype in (
+        ("iopv_premium", "iopv"),
+        ("iopv_premium_pct", "iopv"),
+        ("static_premium", "static"),
+        ("static_premium_pct", "static"),
+    ):
+        val = row.get(col)
+        if val is None or val == "":
+            continue
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            continue
+        if fval == fval:  # 排除 NaN
+            return fval, ptype
+    return None, "static"
+
+
 def _check_qdii_r002(
     thesis: ThesisCard,
     article_text: str,
     *,
+    as_of: Optional[str] = None,
     allow_live_qdii: bool = False,
     cache_search_dirs: Sequence[Path] = (OUTPUTS_DIR, CACHE_DIR),
+    shadow_path: Optional[Path] = DEFAULT_QDII_SHADOW_PATH,
+    max_staleness_days: int = DEFAULT_QDII_MAX_STALENESS_DAYS,
+    live_refresh_staleness_days: int = DEFAULT_QDII_LIVE_REFRESH_DAYS,
 ) -> Tuple[Dict[str, Any], List[EvidenceItem]]:
-    """当论点涉及美股/QDII 标的时核查 R-002 溢价红线（非阻塞，失败标 DATA_UNAVAILABLE）。"""
+    """当论点涉及美股/QDII 标的时核查 R-002 溢价红线（严格 as-of 防前视，失败标 DATA_UNAVAILABLE）。"""
     codes = [
         sid.split(":", 1)[1]
         for sid in thesis.assets
@@ -430,12 +467,56 @@ def _check_qdii_r002(
     if not mentions_qdii:
         return {"triggered": False, "status": "NOT_APPLICABLE", "items": []}, []
 
+    as_of_dt = _parse_iso_date_safe(as_of) or date.today()
+    as_of_iso = as_of_dt.isoformat()
+
     target_codes = codes or ["513500", "513100"]
     evidence_items: List[EvidenceItem] = []
     results: List[Dict[str, Any]] = []
 
-    # 1) 优先尝试读取本地最新 qdii 缓存 JSON（无网络依赖、不阻塞）
     cached_premiums: Dict[str, Dict[str, Any]] = {}
+    stale_reasons: Dict[str, str] = {}
+
+    # 1) 优先读取本地影子日志 data/qdii_iopv_shadow.csv（严格 date <= as_of 防未来函数，带陈旧度门禁）
+    if shadow_path is not None:
+        shadow_file = Path(shadow_path)
+        if shadow_file.is_file():
+            try:
+                shadow_df = qdii_screen._read_shadow(shadow_file)
+            except Exception:  # noqa: BLE001 - fail-closed
+                shadow_df = None
+            if shadow_df is not None and not shadow_df.empty:
+                for c in target_codes:
+                    sub = shadow_df[shadow_df["code"].astype(str).str.zfill(6) == c]
+                    best_row: Optional[Tuple[date, float, str]] = None
+                    for _, row in sub.iterrows():
+                        obs_dt = _parse_iso_date_safe(row.get("run_date"))
+                        if obs_dt is None or obs_dt > as_of_dt:
+                            continue
+                        prem_val, ptype = _pick_shadow_premium(row)
+                        if prem_val is None:
+                            continue
+                        if best_row is None or obs_dt >= best_row[0]:
+                            best_row = (obs_dt, prem_val, ptype)
+                    if best_row is not None:
+                        obs_dt, prem_val, ptype = best_row
+                        gap_days = (as_of_dt - obs_dt).days
+                        if gap_days <= max_staleness_days:
+                            cached_premiums[c] = {
+                                "code": c,
+                                "premium_pct": float(prem_val),
+                                "premium_type": ptype,
+                                "as_of_date": obs_dt.isoformat(),
+                                "gap_days": gap_days,
+                                "source": f"qdii_shadow:{shadow_file.name}({ptype})",
+                            }
+                        else:
+                            stale_reasons[c] = (
+                                f"影子日志过期: 最新 {obs_dt.isoformat()} 距 as_of={as_of_iso} 已 {gap_days} 天"
+                                f" (上限 {max_staleness_days} 天)"
+                            )
+
+    # 2) 读取本地 *qdii*.json 缓存（若影子缺失，或缓存观测日更新且 <= as_of 且未过期）
     for base in cache_search_dirs:
         if not base.is_dir():
             continue
@@ -452,53 +533,100 @@ def _check_qdii_r002(
                     if not isinstance(row, Mapping):
                         continue
                     c = str(row.get("code") or "").zfill(6)
-                    prem = row.get("static_premium_pct")
-                    if prem is None:
-                        prem = row.get("premium_pct")
-                    if c in target_codes and prem is not None and c not in cached_premiums:
-                        try:
-                            cached_premiums[c] = {
-                                "code": c,
-                                "premium_pct": float(prem),
-                                "as_of_date": str(row.get("nav_date") or data.get("as_of") or ""),
-                                "source": f"local_cache:{path.name}",
-                            }
-                        except (TypeError, ValueError):
-                            pass
+                    if c not in target_codes:
+                        continue
+                    prem_val = None
+                    ptype = "static"
+                    for key, kind in (
+                        ("iopv_premium_pct", "iopv"),
+                        ("iopv_premium", "iopv"),
+                        ("static_premium_pct", "static"),
+                        ("static_premium", "static"),
+                        ("premium_pct", "static"),
+                    ):
+                        raw_v = row.get(key)
+                        if raw_v is not None and raw_v != "":
+                            try:
+                                fv = float(raw_v)
+                                if fv == fv:
+                                    prem_val = fv
+                                    ptype = kind
+                                    break
+                            except (TypeError, ValueError):
+                                continue
+                    if prem_val is None:
+                        continue
+                    raw_dt_str = str(row.get("run_date") or row.get("as_of") or row.get("nav_date") or data.get("as_of") or "")
+                    obs_dt = _parse_iso_date_safe(raw_dt_str)
+                    if obs_dt is not None:
+                        if obs_dt > as_of_dt:
+                            continue
+                        gap_days = (as_of_dt - obs_dt).days
+                        if gap_days > max_staleness_days:
+                            stale_reasons.setdefault(
+                                c,
+                                f"本地QDII缓存过期: {obs_dt.isoformat()} 距 as_of={as_of_iso} 已 {gap_days} 天 (上限 {max_staleness_days} 天)",
+                            )
+                            continue
+                        obs_iso = obs_dt.isoformat()
+                    else:
+                        gap_days = 0
+                        obs_iso = raw_dt_str
 
-    # 2) 若缓存缺失且允许联网，安全调用 data_access.market.qdii_screen（失败不抛异常）
-    if allow_live_qdii and len(cached_premiums) < len(target_codes):
-        missing_codes = [c for c in target_codes if c not in cached_premiums]
-        try:
-            q_res = qdii_screen.fetch_onshore_quotes(missing_codes)
-            n_res = qdii_screen.fetch_nav(missing_codes, page_size=5)
-            if q_res.available and n_res.available:
-                quotes = q_res.get("quotes") or {}
-                navs = n_res.get("nav") or {}
-                for c in missing_codes:
-                    q = quotes.get(c)
-                    n = navs.get(c)
-                    if q and n and float(n["nav"]) > 0:
-                        prem_pct = (float(q["price"]) / float(n["nav"]) - 1.0) * 100.0
+                    prev = cached_premiums.get(c)
+                    if prev is None or (obs_iso and str(prev.get("as_of_date") or "") < obs_iso):
                         cached_premiums[c] = {
                             "code": c,
-                            "premium_pct": round(prem_pct, 2),
-                            "as_of_date": str(n.get("nav_date") or ""),
-                            "source": f"{q_res.source} / {n_res.source}",
+                            "premium_pct": float(prem_val),
+                            "premium_type": ptype,
+                            "as_of_date": obs_iso,
+                            "gap_days": gap_days,
+                            "source": f"local_cache:{path.name}",
                         }
-        except Exception:
-            pass
+
+    # 3) 若允许联网且本地缓存/影子缺失或超过 live_refresh_staleness_days（默认 3 天），实时拉取最新静态溢价
+    if allow_live_qdii:
+        need_live_codes = [
+            c
+            for c in target_codes
+            if (c not in cached_premiums) or (int(cached_premiums[c].get("gap_days", 0)) > live_refresh_staleness_days)
+        ]
+        if need_live_codes:
+            try:
+                q_res = qdii_screen.fetch_onshore_quotes(need_live_codes)
+                n_res = qdii_screen.fetch_nav(need_live_codes, page_size=5)
+                if q_res.available and n_res.available:
+                    quotes = q_res.get("quotes") or {}
+                    navs = n_res.get("nav") or {}
+                    for c in need_live_codes:
+                        q = quotes.get(c)
+                        n = navs.get(c)
+                        if q and n and float(n["nav"]) > 0:
+                            prem_pct = (float(q["price"]) / float(n["nav"]) - 1.0) * 100.0
+                            cached_premiums[c] = {
+                                "code": c,
+                                "premium_pct": round(prem_pct, 2),
+                                "premium_type": "static",
+                                "as_of_date": str(n.get("nav_date") or as_of_iso),
+                                "gap_days": 0,
+                                "source": f"{q_res.source} / {n_res.source}",
+                            }
+            except Exception:
+                pass
 
     worst_verdict = "DATA_UNAVAILABLE"
     for c in target_codes:
         hit = cached_premiums.get(c)
         if hit is not None:
             prem_val = round(float(hit["premium_pct"]), 2)
+            ptype = str(hit.get("premium_type") or "static")
             v = "VETO" if prem_val > 5.0 else ("WARN" if prem_val > 2.0 else "PASS")
             results.append(
                 {
                     "code": c,
                     "static_premium_pct": prem_val,
+                    "premium_pct": prem_val,
+                    "premium_type": ptype,
                     "as_of_date": hit.get("as_of_date") or None,
                     "source": hit.get("source") or "qdii_screen",
                     "verdict": v,
@@ -507,7 +635,7 @@ def _check_qdii_r002(
             evidence_items.append(
                 EvidenceItem(
                     series_id=f"etf:{c}",
-                    metric="qdii_static_premium",
+                    metric="qdii_iopv_premium" if ptype == "iopv" else "qdii_static_premium",
                     value=prem_val,
                     as_of_date=hit.get("as_of_date") or None,
                     source=str(hit.get("source") or "qdii_screen"),
@@ -519,10 +647,13 @@ def _check_qdii_r002(
             if worst_verdict == "DATA_UNAVAILABLE" or (v == "VETO") or (v == "WARN" and worst_verdict == "PASS"):
                 worst_verdict = v
         else:
+            fail_reason = stale_reasons.get(c) or "未命中本地QDII溢价缓存/影子且未启用或不可达实时行情"
             results.append(
                 {
                     "code": c,
                     "static_premium_pct": None,
+                    "premium_pct": None,
+                    "premium_type": "static",
                     "as_of_date": None,
                     "source": "qdii_screen",
                     "verdict": "DATA_UNAVAILABLE",
@@ -537,7 +668,7 @@ def _check_qdii_r002(
                     source="qdii_screen",
                     currency="PCT",
                     status="DATA_UNAVAILABLE",
-                    reason="未命中本地QDII溢价缓存且未启用/不可达实时行情",
+                    reason=fail_reason,
                 )
             )
 
@@ -876,8 +1007,11 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
         for item in brief.qdii_check.get("items") or []:
             prem = item.get("static_premium_pct")
             prem_s = f"{prem:+.2f}%" if prem is not None else "DATA_UNAVAILABLE"
+            ptype = item.get("premium_type") or "static"
+            label = "IOPV溢价" if ptype == "iopv" else "静态溢价"
+            src_s = f" / 来源 `{item.get('source')}`" if item.get("source") else ""
             lines.append(
-                f"- `{item.get('code')}`: 静态溢价 `{prem_s}` (净值日 `{item.get('as_of_date') or '-'}` / `{item.get('verdict')}`)"
+                f"- `{item.get('code')}`: {label} `{prem_s}` (基准日 `{item.get('as_of_date') or '-'}` / `{item.get('verdict')}`{src_s})"
             )
     else:
         lines.append("_未命中美股/QDII 标的，未触发 R-002 溢价检查。_")
@@ -951,6 +1085,7 @@ def verify_thesis(
     provider: Optional[SeriesProviderProtocol] = None,
     position_config: Optional[Mapping[str, Any]] = None,
     allow_live_qdii: bool = False,
+    qdii_shadow_path: Optional[Path] = None,
     store: Optional[ResearchLoopStore] = None,
     outputs_dir: Path = DEFAULT_BRIEFS_OUTPUT_DIR,
     write_markdown: bool = True,
@@ -966,10 +1101,21 @@ def verify_thesis(
     series_ids = _collect_series_to_probe(thesis)
     evidence = _probe_series_evidence(series_ids, as_of=as_of_date, provider=series_provider)
 
+    # 离线单测注入 FakeSeriesProvider 且未显式指定影子路径/联网时，不隐式泄漏仓库磁盘 CSV
+    effective_shadow_path: Optional[Path]
+    if qdii_shadow_path is not None:
+        effective_shadow_path = Path(qdii_shadow_path)
+    elif allow_live_qdii or isinstance(series_provider, SettlementSeriesProvider):
+        effective_shadow_path = DEFAULT_QDII_SHADOW_PATH
+    else:
+        effective_shadow_path = None
+
     qdii_check, qdii_evidence = _check_qdii_r002(
         thesis,
         article_text,
+        as_of=as_of_date,
         allow_live_qdii=allow_live_qdii,
+        shadow_path=effective_shadow_path,
     )
     evidence.extend(qdii_evidence)
 
