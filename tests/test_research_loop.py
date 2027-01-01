@@ -3439,7 +3439,7 @@ class ResearchLoopTest(unittest.TestCase):
             article_id="art_generic_cmp_01",
             thesis_id="th_gen_01",
             as_of="2026-12-30",
-            title="红利与短融资产配置对照测试",
+            title="红利与短融标的走势对照测试",
             source_key="ai_scout_test",
             direction="FRAMEWORK",
             horizon="LONG",
@@ -3756,6 +3756,182 @@ class ResearchLoopTest(unittest.TestCase):
         gen_md = render_research_brief_markdown(gen_brief, thesis)
         self.assertIn("### 4.2 11 大中港美主流指数横评发现", gen_md)
         self.assertIn("近5Y 全收益 / MDD", gen_md)
+
+    def test_rebalance_portfolio_mode_and_multi_asset_cross_market_offline(self) -> None:
+        """离线单测：校验 rebalance_portfolio 路由、买入持有/年度/±5%阈值再平衡计算、11指数+6跨市场组合横评、PNG落盘与Markdown渲染。"""
+        import numpy as np
+        import pandas as pd
+        from research_loop.brief_charts import (
+            MIN_FULL_SAMPLE_MONTHS,
+            _detect_chart_mode,
+            _simulate_rebalance_portfolio,
+            _to_monthly_last,
+            run_counterfactual_backtest_and_chart,
+        )
+        from research_loop.stage2_verify import (
+            EvidenceItem,
+            ResearchBrief,
+            render_research_brief_markdown,
+        )
+
+        # 1) 路由关键字测试
+        for kw_title in (
+            "《有效资产管理》拆解：股债固定比例与再平衡",
+            "风险平价与跨市场分散实证",
+            "资产配置核心框架",
+            "固定比例股债比例长期研究",
+        ):
+            self.assertEqual("rebalance_portfolio", _detect_chart_mode({"title": kw_title}), msg=kw_title)
+        self.assertEqual("trend_10m", _detect_chart_mode({"title": "10个月均线趋势跟踪策略"}))
+        self.assertEqual("asset_compare", _detect_chart_mode({"title": "红利与黄金走势观察"}))
+
+        # 2) 确定性合成数据（67+ 月）验证买入持有 vs 年度 vs ±5% 阈值再平衡数学行为
+        full_dates = pd.bdate_range("2020-09-01", "2026-12-30")
+        n_full = len(full_dates)
+        t_full = np.linspace(0, 1, n_full)
+        hk_dates = pd.bdate_range("2021-05-03", "2026-12-30")
+        t_hk = np.linspace(0, 1, len(hk_dates))
+        short_dates = pd.bdate_range("2024-06-03", "2026-12-30")
+        t_short = np.linspace(0, 1, len(short_dates))
+
+        bond_vals = 100.0 * np.exp(0.02 * (n_full / 252.0) * t_full)
+        # 强烈均值回归震荡波（±5% 阈值再平衡应产生正向超额红利）
+        osc_vals = 1.0 * np.exp(0.05 * t_full + 0.42 * np.sin(8 * np.pi * t_full))
+        # 单边慢牛（买入持有收益高于再平衡，但再平衡稳定控制仓位）
+        bull_vals = 2.0 * np.exp(0.72 * t_full + 0.05 * np.sin(10 * np.pi * t_full))
+        # 单边深熊（恒生科技反例：机械再平衡频繁逆向补仓导致收益更差、回撤恶化）
+        crash_vals = 1.0 * np.exp(-0.95 * t_hk + 0.14 * np.sin(12 * np.pi * t_hk))
+
+        # 直接核验 _simulate_rebalance_portfolio：震荡市产生正红利，单边深熊产生负超额且触发多次再平衡
+        m_bond = _to_monthly_last(pd.DataFrame({"date": full_dates, "value": bond_vals}))
+        m_osc = _to_monthly_last(pd.DataFrame({"date": full_dates, "value": osc_vals}))
+        s_bond = pd.Series(m_bond["value"].to_numpy(dtype=float), index=m_bond["ym"])
+        d_bond = pd.Series(m_bond["date"].to_numpy(), index=m_bond["ym"])
+        s_osc = pd.Series(m_osc["value"].to_numpy(dtype=float), index=m_osc["ym"])
+        d_osc = pd.Series(m_osc["date"].to_numpy(), index=m_osc["ym"])
+
+        sim_osc = _simulate_rebalance_portfolio(
+            [("etf:511360", s_bond, d_bond), ("etf:588000", s_osc, d_osc)],
+            [0.45, 0.55],
+            band=0.05,
+        )
+        self.assertIsNotNone(sim_osc)
+        assert sim_osc is not None
+        self.assertEqual(0, sim_osc["buy_hold"]["rebalance_count"])
+        self.assertGreaterEqual(sim_osc["annual"]["rebalance_count"], 5)
+        self.assertGreater(sim_osc["threshold_5pct"]["rebalance_count"], 0)
+        self.assertGreater(sim_osc["threshold_5pct"]["cagr_pct"], sim_osc["buy_hold"]["cagr_pct"])
+
+        # 3) 完整离线供给器（11 指数 + 短融 + 欧日/黄金，故意省略 513030 验证部分可达优雅降级）
+        frames: Dict[str, pd.DataFrame] = {
+            "etf:511360": pd.DataFrame({"date": full_dates, "value": bond_vals}),
+            "etf:510300": pd.DataFrame({"date": full_dates, "value": 3.0 * np.exp(0.08 * t_full + 0.15 * np.sin(6 * np.pi * t_full))}),
+            "etf:512890": pd.DataFrame({"date": full_dates, "value": 1.5 * np.exp(0.55 * t_full + 0.04 * np.cos(8 * np.pi * t_full))}),
+            "etf:159915": pd.DataFrame({"date": full_dates, "value": osc_vals * 1.1}),
+            "etf:588000": pd.DataFrame({"date": full_dates, "value": osc_vals}),
+            "etf:510500": pd.DataFrame({"date": full_dates, "value": 2.0 * np.exp(0.18 * t_full + 0.22 * np.sin(7 * np.pi * t_full))}),
+            "etf:512100": pd.DataFrame({"date": full_dates, "value": 1.8 * np.exp(0.12 * t_full + 0.28 * np.cos(7 * np.pi * t_full))}),
+            "etf:563300": pd.DataFrame({"date": short_dates, "value": 1.0 * np.exp(0.20 * t_short + 0.18 * np.sin(5 * np.pi * t_short))}),
+            "etf:159920": pd.DataFrame({"date": full_dates, "value": 1.2 * np.exp(0.06 * t_full + 0.19 * np.sin(6 * np.pi * t_full + 0.3))}),
+            "etf:513180": pd.DataFrame({"date": hk_dates, "value": crash_vals}),
+            "etf:513500": pd.DataFrame({"date": full_dates, "value": bull_vals}),
+            "etf:513100": pd.DataFrame({"date": full_dates, "value": 2.0 * np.exp(0.85 * t_full + 0.10 * np.sin(10 * np.pi * t_full))}),
+            "etf:518880": pd.DataFrame({"date": full_dates, "value": 3.5 * np.exp(0.65 * t_full + 0.08 * np.cos(5 * np.pi * t_full))}),
+            "etf:513520": pd.DataFrame({"date": full_dates, "value": 1.1 * np.exp(0.50 * t_full + 0.09 * np.sin(9 * np.pi * t_full))}),
+            # 故意省略 etf:513030 验证全球扩展组自动用可达的 513520+518880 并如实标注 513030 DATA_UNAVAILABLE
+        }
+
+        class _RebOfflineProvider(FakeSeriesProvider):
+            def load_series(self, series_id: str, adjust: str = "hfq") -> DataResult:
+                df = frames.get(series_id)
+                if df is None:
+                    return DataResult.failed("DATA_UNAVAILABLE", source="offline_reb_mock")
+                return DataResult.ok({"df": df.copy(), "currency": "CNY"}, source="offline_reb_mock(hfq)")
+
+        reb_brief = ResearchBrief(
+            brief_id="br_reb_01",
+            article_id="art_reb_portfolio_01",
+            thesis_id="th_reb_01",
+            as_of="2026-12-30",
+            title="《有效资产管理》拆解：股债固定比例底仓与阈值再平衡策略",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            primary_asset="etf:513500",
+            verdict="VETO",
+            evidence=[
+                EvidenceItem("etf:513500", "latest", 4.5, "2026-12-30", "offline_reb_mock", "CNY", "OK"),
+                EvidenceItem("etf:511360", "latest", 114.0, "2026-12-30", "offline_reb_mock", "CNY", "OK"),
+            ],
+        )
+
+        out_dir = self.tmp_dir / "reb_briefs"
+        study = run_counterfactual_backtest_and_chart(
+            reb_brief,
+            _RebOfflineProvider(),
+            as_of="2026-12-30",
+            output_dir=out_dir,
+            chart_mode="auto",
+            generate_chart=True,
+            held_codes=("513180", "159915"),
+            satellite_codes=("513180",),
+            core_codes=("510300", "512890", "513500"),
+        )
+        self.assertEqual("OK", study["status"])
+        self.assertEqual("rebalance_portfolio", study["mode"])
+
+        # 实验 A：11 只 mainstream 指数全部融入 45/55 股债组合
+        single_rows = study["portfolio_single_index_rows"]
+        self.assertEqual(11, len(single_rows))
+        single_by_code = {r["code"]: r for r in single_rows}
+        self.assertEqual("样本偏短(参考)", single_by_code["563300"]["fit_rating"])
+        self.assertLess(single_by_code["563300"]["months"], MIN_FULL_SAMPLE_MONTHS)
+        self.assertGreater(single_by_code["588000"]["excess_cagr_pct"], 0.0)
+        self.assertIn("单边失血", single_by_code["513180"]["fit_rating"])
+        self.assertLess(single_by_code["513180"]["band_cagr_pct"], 0.0)
+
+        # 实验 B：6 大跨市场多资产组合严格同窗对齐
+        multi_rows = study["multi_asset_portfolio_rows"]
+        self.assertEqual(6, len(multi_rows))
+        ok_multi = [r for r in multi_rows if r["status"] == "OK"]
+        self.assertEqual(6, len(ok_multi))
+        windows = {(r["sample_start"], r["sample_end"], r["months"]) for r in ok_multi}
+        self.assertEqual(1, len(windows))  # 全部 6 组严格同窗！
+        multi_by_id = {r["portfolio_id"]: r for r in ok_multi}
+        self.assertIn("159920", multi_by_id["add_hsi"]["equity_codes"])
+        self.assertIn("518880", multi_by_id["global_diversified"]["equity_codes"])
+        self.assertIn("513520", multi_by_id["global_diversified"]["equity_codes"])
+        self.assertNotIn("513030", multi_by_id["global_diversified"]["equity_codes"])
+        # global_assets_probe 如实标注 513030 DATA_UNAVAILABLE
+        probe_by_code = {p["code"]: p for p in study["global_assets_probe"]}
+        self.assertEqual("OK", probe_by_code["518880"]["status"])
+        self.assertEqual("OK", probe_by_code["513520"]["status"])
+        self.assertEqual("DATA_UNAVAILABLE", probe_by_code["513030"]["status"])
+
+        # PNG 落盘非空
+        png_path = Path(study["chart_abs_path"])
+        self.assertTrue(png_path.is_file())
+        self.assertGreater(png_path.stat().st_size, 20_000)
+
+        # Stage 2 Markdown 渲染验证 4.1 / 4.2 / 4.3
+        reb_brief.counterfactual_study = study
+        thesis = extract_thesis_card(
+            CanonicalArticle(
+                article_id="art_reb_portfolio_01",
+                source_key="classic_book_study",
+                channel_type="ai_scout",
+                source_tier="A",
+                title=reb_brief.title,
+                plain_text="股债固定比例底仓与阈值再平衡策略实测。",
+            ),
+            entity_dict=self.entity_dict,
+        )
+        md = render_research_brief_markdown(reb_brief, thesis)
+        self.assertIn("### 4.1 11 大主流指数融入「45%固收+55%权益」再平衡策略实测", md)
+        self.assertIn("### 4.2 跨市场多资产组合横评（含恒生指数 159920、恒生科技与欧日/黄金全球扩展组）", md)
+        self.assertIn("### 4.3 组合策略实测对比图", md)
+        self.assertIn("![组合策略实测对比图](charts/art_reb_portfolio_01_counterfactual.png)", md)
+        self.assertIn("`513030` 德国DAX(`DATA_UNAVAILABLE`)", md)
 
 
 if __name__ == "__main__":
