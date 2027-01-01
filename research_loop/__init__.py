@@ -16,9 +16,18 @@
 """
 
 from research_loop.brief_charts import (
+    DEFAULT_LONG_HORIZON_BOND_SERIES_ID,
+    FRONTIER_BOND_WEIGHTS,
+    LONG_HORIZON_CORE_EQUITY_POOL,
     MAINSTREAM_BENCHMARK_POOL,
+    MIN_LONG_HORIZON_MONTHS,
     configure_matplotlib_cjk_font,
     run_counterfactual_backtest_and_chart,
+)
+from research_loop.brief_linter import (
+    BriefLintReport,
+    LintCheckItem,
+    lint_research_brief,
 )
 from research_loop.gating import (
     FEISHU_AI_GATE_STATUS_OPTIONS,
@@ -115,7 +124,9 @@ __all__ = [
     "ACTION_TYPES",
     "APPROVED_RULE_LIFECYCLE_STATUSES",
     "ActionProposal",
+    "BriefLintReport",
     "DEFAULT_ACTIVE_GUARDRAILS_PATH",
+    "DEFAULT_LONG_HORIZON_BOND_SERIES_ID",
     "DIM_PARAMS",
     "DriftAlert",
     "EntityDictionary",
@@ -126,11 +137,15 @@ __all__ = [
     "FEISHU_ROOT_CAUSE_OPTIONS",
     "FEISHU_TOPICS",
     "FORBIDDEN_WRITE_LIFECYCLE_STATUSES",
+    "FRONTIER_BOND_WEIGHTS",
     "GateResult",
     "GuardrailCheck",
     "HALF_LIFE_DAYS",
+    "LONG_HORIZON_CORE_EQUITY_POOL",
+    "LintCheckItem",
     "MAINSTREAM_BENCHMARK_POOL",
     "MIN_GLOBAL_SETTLED_FOR_TUNING",
+    "MIN_LONG_HORIZON_MONTHS",
     "MIN_SETTLED_FOR_OUTCOME_CERT",
     "MIN_STATISTICAL_SAMPLE_SIZE",
     "PRIMARY_CAUSE_MAPPING",
@@ -164,6 +179,7 @@ __all__ = [
     "extract_thesis_card",
     "generate_action_proposals",
     "is_in_observation_window",
+    "lint_research_brief",
     "load_active_guardrails",
     "load_entity_dictionary",
     "load_settled_decisions",

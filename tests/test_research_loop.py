@@ -3927,11 +3927,443 @@ class ResearchLoopTest(unittest.TestCase):
             entity_dict=self.entity_dict,
         )
         md = render_research_brief_markdown(reb_brief, thesis)
-        self.assertIn("### 4.1 11 大主流指数融入「45%固收+55%权益」再平衡策略实测", md)
-        self.assertIn("### 4.2 跨市场多资产组合横评（含恒生指数 159920、恒生科技与欧日/黄金全球扩展组）", md)
-        self.assertIn("### 4.3 组合策略实测对比图", md)
+        self.assertIn("### 4.1 12+ 年长周期股债配比效率前沿扫描", md)
+        self.assertIn("### 4.2 12+ 年长周期原书模型本土复刻 PK", md)
+        self.assertIn("### 4.3 11 大主流指数融入「45%", md)
+        self.assertIn("### 4.4 短上市标的补充对比窗（含红利低波/日经/恒生科技，SHORT_SAMPLE_WARN 隔离）", md)
+        self.assertIn("### 4.5 组合策略实测对比图", md)
         self.assertIn("![组合策略实测对比图](charts/art_reb_portfolio_01_counterfactual.png)", md)
         self.assertIn("`513030` 德国DAX(`DATA_UNAVAILABLE`)", md)
+
+    def test_long_horizon_allocation_frontier_and_book_model_portfolios_offline(self) -> None:
+        """离线单测：校验 511010 长周期锚、>=120 月效率前沿(0%~80%债+极端熊市压力)、5 大原书模型复刻与短样本隔离。"""
+        import numpy as np
+        import pandas as pd
+        from research_loop.brief_charts import (
+            DEFAULT_LONG_HORIZON_BOND_SERIES_ID,
+            FRONTIER_BOND_WEIGHTS,
+            MIN_LONG_HORIZON_MONTHS,
+            run_counterfactual_backtest_and_chart,
+        )
+        from research_loop.stage2_verify import (
+            EvidenceItem,
+            ResearchBrief,
+            render_research_brief_markdown,
+        )
+
+        # 构造 13.8 年（2013-03 ~ 2026-12）长周期合成序列 + 晚上市短样本标的（511360/512890/513180/513520/563300）
+        long_dates = pd.bdate_range("2013-03-25", "2026-12-30")
+        t_long = np.linspace(0, 1, len(long_dates))
+        dax_dates = pd.bdate_range("2014-09-05", "2026-12-30")
+        t_dax = np.linspace(0, 1, len(dax_dates))
+        hlv_dates = pd.bdate_range("2019-01-18", "2026-12-30")
+        t_hlv = np.linspace(0, 1, len(hlv_dates))
+        nky_dates = pd.bdate_range("2019-06-25", "2026-12-30")
+        t_nky = np.linspace(0, 1, len(nky_dates))
+        cash_dates = pd.bdate_range("2020-09-25", "2026-12-30")
+        t_cash = np.linspace(0, 1, len(cash_dates))
+        hk_dates = pd.bdate_range("2021-05-25", "2026-12-30")
+        t_hk = np.linspace(0, 1, len(hk_dates))
+        c2000_dates = pd.bdate_range("2023-09-14", "2026-12-30")
+        t_c2000 = np.linspace(0, 1, len(c2000_dates))
+
+        # 模拟跨越 2015 / 2018 / 2022 波动的长周期走势
+        bond_5y = 100.0 * np.exp(0.032 * (len(long_dates) / 252.0) * t_long + 0.008 * np.sin(8 * np.pi * t_long))
+        cash_short = 100.0 * np.exp(0.018 * (len(cash_dates) / 252.0) * t_cash)
+        cn300 = 3.0 * np.exp(0.45 * t_long + 0.25 * np.sin(6 * np.pi * t_long))
+        cn500 = 2.0 * np.exp(0.55 * t_long + 0.32 * np.sin(7 * np.pi * t_long))
+        cyb = 1.5 * np.exp(0.65 * t_long + 0.38 * np.sin(7 * np.pi * t_long))
+        hsi = 1.2 * np.exp(0.25 * t_long + 0.22 * np.cos(6 * np.pi * t_long))
+        spx = 2.0 * np.exp(1.15 * t_long + 0.09 * np.sin(10 * np.pi * t_long))
+        ndx = 2.0 * np.exp(1.45 * t_long + 0.14 * np.sin(10 * np.pi * t_long))
+        gold = 2.5 * np.exp(0.95 * t_long + 0.10 * np.cos(5 * np.pi * t_long))
+        dax = 1.0 * np.exp(0.70 * t_dax + 0.14 * np.sin(8 * np.pi * t_dax))
+
+        frames: Dict[str, pd.DataFrame] = {
+            "etf:511010": pd.DataFrame({"date": long_dates, "value": bond_5y}),
+            "etf:511360": pd.DataFrame({"date": cash_dates, "value": cash_short}),
+            "etf:510300": pd.DataFrame({"date": long_dates, "value": cn300}),
+            "etf:510500": pd.DataFrame({"date": long_dates, "value": cn500}),
+            "etf:159915": pd.DataFrame({"date": long_dates, "value": cyb}),
+            "etf:512100": pd.DataFrame({"date": dax_dates, "value": 1.8 * np.exp(0.30 * t_dax + 0.28 * np.cos(7 * np.pi * t_dax))}),
+            "etf:159920": pd.DataFrame({"date": long_dates, "value": hsi}),
+            "etf:513500": pd.DataFrame({"date": long_dates, "value": spx}),
+            "etf:513100": pd.DataFrame({"date": long_dates, "value": ndx}),
+            "etf:513030": pd.DataFrame({"date": dax_dates, "value": dax}),
+            "etf:518880": pd.DataFrame({"date": long_dates, "value": gold}),
+            "etf:512890": pd.DataFrame({"date": hlv_dates, "value": 1.5 * np.exp(0.60 * t_hlv + 0.05 * np.sin(8 * np.pi * t_hlv))}),
+            "etf:588000": pd.DataFrame({"date": cash_dates, "value": 1.0 * np.exp(0.08 * t_cash + 0.35 * np.sin(6 * np.pi * t_cash))}),
+            "etf:513180": pd.DataFrame({"date": hk_dates, "value": 1.0 * np.exp(-0.85 * t_hk + 0.12 * np.sin(10 * np.pi * t_hk))}),
+            "etf:513520": pd.DataFrame({"date": nky_dates, "value": 1.0 * np.exp(0.55 * t_nky + 0.08 * np.sin(8 * np.pi * t_nky))}),
+            "etf:563300": pd.DataFrame({"date": c2000_dates, "value": 1.0 * np.exp(0.25 * t_c2000 + 0.18 * np.sin(5 * np.pi * t_c2000))}),
+        }
+
+        class _LongHorizonProvider(FakeSeriesProvider):
+            def load_series(self, series_id: str, adjust: str = "hfq") -> DataResult:
+                df = frames.get(series_id)
+                if df is None:
+                    return DataResult.failed("DATA_UNAVAILABLE", source="offline_long_mock")
+                return DataResult.ok({"df": df.copy(), "currency": "CNY"}, source="offline_long_mock(hfq)")
+
+        brief = ResearchBrief(
+            brief_id="br_long_12y",
+            article_id="art_long_12y_01",
+            thesis_id="th_long_12y_01",
+            as_of="2026-12-30",
+            title="《有效资产管理》长周期效率前沿与原书模型复刻离线测试",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            primary_asset="etf:513500",
+            verdict="WARN",
+            executable_rules=[
+                "【原书核心策略规则】按痛感线确定固定股债配比并执行 ±5% 阈值再平衡。",
+                "【中国本土化移植约束】美股 QDII 触发 R-002 >5% 严禁场内追高，CN10Y 低位以短融停泊。",
+            ],
+            evidence=[
+                EvidenceItem("etf:511010", "latest", 145.0, "2026-12-30", "offline_long_mock", "CNY", "OK"),
+                EvidenceItem("etf:513500", "latest", 5.1, "2026-12-30", "offline_long_mock", "CNY", "OK"),
+            ],
+        )
+
+        out_dir = self.tmp_dir / "long_12y_briefs"
+        study = run_counterfactual_backtest_and_chart(
+            brief,
+            _LongHorizonProvider(),
+            as_of="2026-12-30",
+            output_dir=out_dir,
+            chart_mode="rebalance_portfolio",
+            generate_chart=True,
+            held_codes=("513180",),
+            satellite_codes=("513180",),
+            core_codes=("510300", "512890", "513500"),
+        )
+        self.assertEqual("OK", study["status"])
+        self.assertEqual(DEFAULT_LONG_HORIZON_BOND_SERIES_ID, study["bond_series_id"])
+        self.assertGreaterEqual(study["primary_window_months"], MIN_LONG_HORIZON_MONTHS)
+
+        # 1) 补测 A：效率前沿 6 档（0%/20%/40%/45%/60%/80%）全部 >=120 月且压力回撤精确匹配 -50%*(1-bw)
+        frontier = study["allocation_frontier_rows"]
+        self.assertEqual(len(FRONTIER_BOND_WEIGHTS), len(frontier))
+        self.assertEqual([0, 20, 40, 45, 60, 80], [r["bond_weight_pct"] for r in frontier])
+        for r in frontier:
+            self.assertGreaterEqual(r["months"], MIN_LONG_HORIZON_MONTHS)
+            self.assertFalse(r["short_sample_warn"])
+            expected_stress = round(-50.0 * (1.0 - r["bond_weight_pct"] / 100.0), 1)
+            self.assertAlmostEqual(expected_stress, r["stress_bear_mdd_pct"], places=1)
+        # 固收比例从 0% 提到 80%，组合实测回撤幅度显著收敛
+        self.assertLess(abs(frontier[-1]["band_mdd_pct"]), abs(frontier[0]["band_mdd_pct"]))
+
+        # 2) 补测 B：5 大原书模型严格同窗且 >=120 月（绝不被 511360/513180 截断成 67 月！）
+        book_models = study["book_model_portfolios"]
+        self.assertEqual(5, len(book_models))
+        self.assertTrue(all(r["status"] == "OK" for r in book_models))
+        bm_ids = [r["portfolio_id"] for r in book_models]
+        self.assertEqual(
+            ["bernstein_coward", "bernstein_lazy4", "simple_cn_us_45_55", "pure_cn_45_55", "pure_us_45_55"],
+            bm_ids,
+        )
+        bm_windows = {(r["sample_start"], r["sample_end"], r["months"]) for r in book_models}
+        self.assertEqual(1, len(bm_windows))
+        self.assertGreaterEqual(book_models[0]["months"], 140)
+        self.assertFalse(book_models[0]["short_sample_warn"])
+
+        # 3) 实验 C：11 大指数在 511010 锚下，长历史标的 >=120 月，晚上市标的显式标 SHORT_SAMPLE_WARN
+        single_by_code = {r["code"]: r for r in study["portfolio_single_index_rows"]}
+        for long_code in ("510300", "159915", "510500", "159920", "513500", "513100", "512100"):
+            self.assertGreaterEqual(single_by_code[long_code]["months"], MIN_LONG_HORIZON_MONTHS, msg=long_code)
+            self.assertFalse(single_by_code[long_code]["short_sample_warn"], msg=long_code)
+        for short_code in ("512890", "588000", "513180", "563300"):
+            self.assertLess(single_by_code[short_code]["months"], MIN_LONG_HORIZON_MONTHS, msg=short_code)
+            self.assertTrue(single_by_code[short_code]["short_sample_warn"], msg=short_code)
+
+        # 4) 短上市补充窗严格隔离
+        supp_rows = study["short_window_supplement_rows"]
+        self.assertEqual(6, len(supp_rows))
+        self.assertTrue(all(r["window_role"] == "SHORT_SAMPLE_SUPPLEMENT" for r in supp_rows))
+        self.assertTrue(all(r["short_sample_warn"] for r in supp_rows))
+
+        # 5) 双联高清对比图真实生成且非空
+        png_path = Path(study["chart_abs_path"])
+        self.assertTrue(png_path.is_file())
+        self.assertGreater(png_path.stat().st_size, 20_000)
+
+        # 6) Markdown 渲染 4.1 ~ 4.5 齐全
+        brief.counterfactual_study = study
+        thesis = extract_thesis_card(
+            CanonicalArticle(
+                article_id="art_long_12y_01",
+                source_key="classic_book_study",
+                channel_type="ai_scout",
+                source_tier="A",
+                title=brief.title,
+                plain_text="股债效率前沿与胆小鬼、懒人四资产组合 12 年长周期实证。",
+            ),
+            entity_dict=self.entity_dict,
+        )
+        md = render_research_brief_markdown(brief, thesis)
+        self.assertIn("4.1 12+ 年长周期股债配比效率前沿扫描", md)
+        self.assertIn("4.2 12+ 年长周期原书模型本土复刻 PK", md)
+        self.assertIn("4.3 11 大主流指数融入「45%5年国债(511010)+55%单指数」", md)
+        self.assertIn("4.4 短上市标的补充对比窗", md)
+        self.assertIn("SHORT_SAMPLE_WARN", md)
+
+    def test_brief_linter_all_six_rules_pass_fail_and_strict_cli(self) -> None:
+        """离线单测：覆盖 brief_linter.py LINT-01~LINT-06 全部 6 条门禁的 PASS/FAIL 分支与 --strict-lint CLI。"""
+        from research_loop.brief_linter import lint_research_brief
+        from research_loop.stage2_verify import (
+            EvidenceItem,
+            GuardrailCheck,
+            ResearchBrief,
+            SpecProbeResult,
+        )
+        from scripts import scout_ingest_to_feishu
+
+        # 准备一个合法 PNG 占位文件供 LINT-05 require_chart=True 校验
+        valid_png = self.tmp_dir / "valid_chart.png"
+        valid_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 1024)
+
+        good_brief = ResearchBrief(
+            brief_id="br_lint_ok",
+            article_id="art_lint_ok",
+            thesis_id="th_lint_ok",
+            as_of="2026-12-31",
+            title="《有效资产管理》拆解：股债固定比例底仓与阈值再平衡策略",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            primary_asset="etf:513500",
+            verdict="VETO",
+            llm_redteam_status="AGENT_NATIVE_REDTEAM",
+            executable_rules=[
+                "【原书核心策略规则】按最大可承受回撤痛感线确定 40%~45% 固收比例并执行 ±5% 阈值再平衡。",
+                "【中国本土化移植约束】美股 QDII(513500) 溢价 >5% 触发 R-002 严禁追高，低利率下默认停泊短融 511360。",
+            ],
+            evidence=[
+                EvidenceItem("etf:511010", "latest", 147.4, "2026-12-30", "mock", "CNY", "OK"),
+                EvidenceItem("etf:513030", "return_5y", None, None, "mock", "CNY", "DATA_UNAVAILABLE", "missing"),
+            ],
+            qdii_check={
+                "triggered": True,
+                "status": "VETO",
+                "items": [{"code": "513500", "premium_pct": 10.19, "static_premium_pct": 10.19, "verdict": "VETO"}],
+            },
+            guardrails=[GuardrailCheck("R-002", "QDII溢价铁律", "VETO", "溢价 >5%")],
+            spec_probe=SpecProbeResult(applicable=False),
+            counterfactual_study={
+                "status": "OK",
+                "mode": "rebalance_portfolio",
+                "allocation_frontier_rows": [
+                    {"status": "OK", "bond_weight_pct": 45, "months": 147, "short_sample_warn": False, "band_cagr_pct": 5.66}
+                ],
+                "book_model_portfolios": [
+                    {"status": "OK", "portfolio_id": "bernstein_coward", "months": 147, "short_sample_warn": False, "band_cagr_pct": 6.58}
+                ],
+                "chart_rel_path": "charts/valid_chart.png",
+                "chart_abs_path": str(valid_png),
+            },
+        )
+        good_md = (
+            "# 投研核验简报：有效资产管理\n\n"
+            "> **TL;DR 决策卡**\n"
+            "> - **一句话结论**：12.25 年长周期实测验证 45/55 痛感线与胆小鬼内部权重。\n\n"
+            "## 1. 这篇文章到底讲了什么？\n\n"
+            "**核心理念**：以短中期国债锁住痛感线，跨市场分散。\n\n"
+            "原书痛感线与胆小鬼组合内部权重表：40% 511010 + 20% 513500 + 15% 510300 + 25% 其他。\n\n"
+            "## 3. 撞上我的风控红线了吗？（R-001 ~ R-009 合并体检）\n\n"
+            "## 4. 反方红队实测\n\n"
+            "![组合策略实测对比图](charts/valid_chart.png)\n\n"
+            "<details>\n"
+            "<summary>附录</summary>\n"
+            "| `etf:513030` | `return_5y` | `DATA_UNAVAILABLE` | `-` | `CNY` | `mock` | `DATA_UNAVAILABLE` | missing |\n"
+            "```json\n{\"eval_spec\": {}, \"kill_spec\": {}}\n```\n"
+            "</details>\n"
+        )
+
+        # 基准全绿：6/6 PASS
+        rep_ok = lint_research_brief(good_brief, good_md, require_native_redteam=True, require_chart=True)
+        self.assertTrue(rep_ok.passed, msg=rep_ok.to_dict())
+        self.assertEqual(6, rep_ok.passed_count)
+        self.assertEqual([], rep_ok.failed_rule_ids)
+
+        # LINT-01 FAIL：(a) executable_rules 为空；(b) 未区分原书规则与本土化约束
+        b_no_rules = ResearchBrief(**{**good_brief.__dict__, "executable_rules": []})
+        r01a = lint_research_brief(b_no_rules, good_md)
+        self.assertIn("LINT-01", r01a.failed_rule_ids)
+        b_mixed_rules = ResearchBrief(**{**good_brief.__dict__, "executable_rules": ["每月定投并保持固定比例。"]})
+        r01b = lint_research_brief(b_mixed_rules, good_md)
+        self.assertIn("LINT-01", r01b.failed_rule_ids)
+
+        # LINT-02 FAIL：主回测窗口仅 67 月且未声明客观上市受限/短样本隔离
+        b_short_silent = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "counterfactual_study": {
+                    "status": "OK",
+                    "mode": "rebalance_portfolio",
+                    "multi_asset_portfolio_rows": [
+                        {"status": "OK", "portfolio_id": "core_cn_us", "months": 67, "short_sample_warn": False}
+                    ],
+                },
+            }
+        )
+        r02_fail = lint_research_brief(b_short_silent, good_md)
+        self.assertIn("LINT-02", r02_fail.failed_rule_ids)
+
+        # LINT-02 PASS（显式声明客观上市受限 + 短样本隔离）
+        b_short_declared = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "counterfactual_study": {
+                    "status": "OK",
+                    "mode": "rebalance_portfolio",
+                    "short_sample_limitation_declared": True,
+                    "multi_asset_portfolio_rows": [
+                        {"status": "OK", "portfolio_id": "core_cn_us", "months": 67, "short_sample_warn": True}
+                    ],
+                },
+            }
+        )
+        r02_pass = lint_research_brief(b_short_declared, good_md + "\n注：受客观上市受限影响，本窗标 SHORT_SAMPLE_WARN。\n")
+        self.assertNotIn("LINT-02", r02_pass.failed_rule_ids)
+
+        # LINT-03 FAIL：策略类简报停留在 asset_compare 单资产表
+        b_asset_cmp = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "counterfactual_study": {
+                    "status": "OK",
+                    "mode": "asset_compare",
+                    "rows": [{"status": "OK", "months": 140}],
+                },
+            }
+        )
+        r03_fail = lint_research_brief(b_asset_cmp, good_md)
+        self.assertIn("LINT-03", r03_fail.failed_rule_ids)
+
+        # LINT-04 FAIL：配置/再平衡类简报缺少内部权重与痛感线说明
+        b_no_frontier = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "counterfactual_study": {
+                    "status": "OK",
+                    "mode": "rebalance_portfolio",
+                    "rows": [{"status": "OK", "months": 140}],
+                },
+            }
+        )
+        md_no_weights = "# 投研核验简报：资产配置与再平衡\n\n**核心理念**：长期持有。\n"
+        r04_fail = lint_research_brief(b_no_frontier, md_no_weights)
+        self.assertIn("LINT-04", r04_fail.failed_rule_ids)
+
+        # LINT-05 FAIL：逐项测试独立重复 R-002 节 / SpecV1 暴露 / 摘要裸 URL / LLM_DISABLED_BY_CONFIG / 缺失 PNG
+        md_dup_r002 = good_md + "\n## 3. R-002 QDII 溢价核查\n"
+        self.assertIn("LINT-05", lint_research_brief(good_brief, md_dup_r002).failed_rule_ids)
+        md_exposed_spec = good_md.replace("<details>", "").replace("</details>", "")
+        self.assertIn("LINT-05", lint_research_brief(good_brief, md_exposed_spec).failed_rule_ids)
+        md_bare_url = good_md.replace("12.25 年长周期实测", "见 https://example.com/raw 实测")
+        self.assertIn("LINT-05", lint_research_brief(good_brief, md_bare_url).failed_rule_ids)
+        b_no_rt = ResearchBrief(**{**good_brief.__dict__, "llm_redteam_status": "LLM_DISABLED_BY_CONFIG"})
+        self.assertIn("LINT-05", lint_research_brief(b_no_rt, good_md, require_native_redteam=True).failed_rule_ids)
+        b_missing_png = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "counterfactual_study": {**good_brief.counterfactual_study, "chart_abs_path": str(self.tmp_dir / "nope.png")},
+            }
+        )
+        self.assertIn("LINT-05", lint_research_brief(b_missing_png, good_md, require_chart=True).failed_rule_ids)
+
+        # LINT-06 FAIL：(a) evidence DATA_UNAVAILABLE 填 0；(b) counterfactual 行填 0；(c) Markdown 表格填 0.0000
+        b_zero_ev = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "evidence": [EvidenceItem("etf:513030", "latest", 0.0, None, "mock", "CNY", "DATA_UNAVAILABLE")],
+            }
+        )
+        self.assertIn("LINT-06", lint_research_brief(b_zero_ev, good_md).failed_rule_ids)
+        b_zero_cf = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "counterfactual_study": {
+                    **good_brief.counterfactual_study,
+                    "portfolio_single_index_rows": [
+                        {"status": "DATA_UNAVAILABLE", "code": "563300", "band_cagr_pct": 0.0}
+                    ],
+                },
+            }
+        )
+        self.assertIn("LINT-06", lint_research_brief(b_zero_cf, good_md).failed_rule_ids)
+        md_zero_tbl = good_md.replace("`DATA_UNAVAILABLE` | `-`", "`0.0000` | `-`")
+        self.assertIn("LINT-06", lint_research_brief(good_brief, md_zero_tbl).failed_rule_ids)
+
+        # CLI `--strict-lint`：当简报未通过 6 项机检时返回非零退出码且输出 lint_report
+        bad_art = CanonicalArticle(
+            article_id="art_strict_lint_fail_01",
+            source_key="classic_book_study",
+            channel_type="ai_scout",
+            source_tier="A",
+            title="资产配置再平衡短窗口测试",
+            canonical_url="https://example.com/strict-lint-test",
+            published_at="2026-12-30",
+            plain_text="固定比例股债再平衡策略测试。",
+        )
+        enrich_article_fingerprints(bad_art)
+        self.store.upsert_article(bad_art, write_markdown=False)
+        bad_th = extract_thesis_card(bad_art, entity_dict=self.entity_dict)
+        self.store.upsert_thesis(bad_th.to_store_record())
+        verify_thesis(
+            bad_th,
+            article=bad_art,
+            as_of="2026-12-30",
+            provider=FakeSeriesProvider(),
+            store=self.store,
+            outputs_dir=self.briefs_dir,
+            write_markdown=True,
+            with_chart=False,
+        )
+        rt_bad_path = self.tmp_dir / "strict_lint_rt.json"
+        rt_bad_path.write_text(
+            json.dumps(
+                {
+                    "art_strict_lint_fail_01": {
+                        "executable_rules": ["固定比例45%债55%股，每年年末复位一次。"],
+                        "redteam_review": {
+                            "summary": "红队测试",
+                            "steelman_bear_case": "反方",
+                            "base_rate_check": "基准率",
+                            "blind_spots": ["盲区"],
+                            "spot_check_targets": ["抽检"],
+                            "confidence_grade": "中",
+                        },
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        buf_strict = io.StringIO()
+        with redirect_stdout(buf_strict):
+            rc_strict = scout_ingest_to_feishu.main(
+                [
+                    "--attach-redteam",
+                    str(rt_bad_path),
+                    "--db-path",
+                    str(self.store.db_path),
+                    "--briefs-dir",
+                    str(self.briefs_dir),
+                    "--no-chart",
+                    "--strict-lint",
+                    "--json",
+                ],
+                series_provider=FakeSeriesProvider(),
+                content_cache_dir=self.store.content_cache_dir,
+            )
+        self.assertEqual(1, rc_strict)
+        strict_payload = json.loads(buf_strict.getvalue())
+        self.assertFalse(strict_payload["ok"])
+        self.assertTrue(strict_payload["strict_lint"])
+        self.assertFalse(strict_payload["lint_summary"]["all_passed"])
+        self.assertIn("LINT-01", strict_payload["items"][0]["lint_report"]["failed_rule_ids"])
 
 
 if __name__ == "__main__":

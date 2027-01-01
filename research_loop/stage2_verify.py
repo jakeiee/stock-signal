@@ -290,6 +290,7 @@ class ResearchBrief:
     redteam_review: Optional[Dict[str, Any]] = None
     executable_rules: List[str] = field(default_factory=list)
     claim_comparisons: List[Dict[str, Any]] = field(default_factory=list)
+    book_reference_md: str = ""
     counterfactual_study: Optional[Dict[str, Any]] = None
     markdown_path: str = ""
     summary_md: str = ""
@@ -316,6 +317,7 @@ class ResearchBrief:
             "redteam_review": self.redteam_review,
             "executable_rules": list(self.executable_rules),
             "claim_comparisons": list(self.claim_comparisons),
+            "book_reference_md": self.book_reference_md,
             "counterfactual_study": self.counterfactual_study,
             "markdown_path": self.markdown_path,
             "created_at": self.created_at,
@@ -348,6 +350,7 @@ class ResearchBrief:
                 "redteam_review": self.redteam_review,
                 "executable_rules": list(self.executable_rules),
                 "claim_comparisons": list(self.claim_comparisons),
+                "book_reference_md": self.book_reference_md,
                 "counterfactual_study": self.counterfactual_study,
                 "markdown_path": self.markdown_path,
             },
@@ -1407,6 +1410,10 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                 lines.append(f"- `{raw_v}`（{metric_k}）")
         lines.append("")
 
+    if str(brief.book_reference_md or "").strip():
+        lines.append(str(brief.book_reference_md).strip())
+        lines.append("")
+
     # ── 第 2 节：套到我的组合上，实盘数据支持吗？（原文观点 vs 一手实盘逐条核对） ──
     lines.extend([
         "## 2. 套到我的组合上，实盘数据支持吗？（原文观点 vs 一手实盘逐条核对）",
@@ -1487,19 +1494,79 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
         chart_rel = str(cf.get("chart_rel_path") or "").strip()
 
         if cf_mode == "rebalance_portfolio":
+            frontier_rows = cf.get("allocation_frontier_rows") or []
+            book_rows = cf.get("book_model_portfolios") or []
             single_rows = cf.get("portfolio_single_index_rows") or bench_rows
-            multi_rows = cf.get("multi_asset_portfolio_rows") or cf_rows
+            multi_rows = cf.get("short_window_supplement_rows") or cf.get("multi_asset_portfolio_rows") or cf_rows
             global_probe = cf.get("global_assets_probe") or []
             bond_lbl = str(cf.get("bond_label") or "固收")
 
-            # ── 4.1 11 大主流指数融入「45%固收+55%权益」再平衡策略实测 ──
-            if single_rows:
-                lines.extend(["", "### 4.1 11 大主流指数融入「45%固收+55%权益」再平衡策略实测", ""])
-                if cf.get("rule_description"):
-                    lines.append(f"- **实测口径**：{cf['rule_description']}")
-                    lines.append("")
+            if cf.get("rule_description"):
+                lines.extend(["", f"- **实测口径**：{cf['rule_description']}"])
+
+            # ── 4.1 12+ 年长周期股债配比效率前沿扫描（痛感线与极端熊市压力映射） ──
+            if frontier_rows:
+                lines.extend(["", "### 4.1 12+ 年长周期股债配比效率前沿扫描（痛感线与极端熊市压力映射）", ""])
                 lines.append(
-                    "| 指数 (代码) | 市场 | 样本区间 (月数) | 买入持有 年化/MDD | 年度再平衡 年化/MDD(次) | ±5%再平衡 年化/MDD(次) | Calmar / 夏普 | ±5%超额 / 回撤变化 | 与固收相关 | 持仓状态 | 适配判定 |"
+                    "| 固收 / 权益配比 | 样本区间 (月数) | 买入持有 年化/MDD | ±5%再平衡 年化/MDD(次) | 伯恩斯坦压力MDD(权益-50%) | 波动率 / 夏普 / Calmar | 痛感线定位 |"
+                )
+                lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | :--- |")
+                for fr in frontier_rows:
+                    if fr.get("status") != "OK":
+                        continue
+                    warn_tag = " `SHORT_SAMPLE_WARN`" if fr.get("short_sample_warn") else ""
+                    bw_p = int(fr["bond_weight_pct"])
+                    eq_p = int(fr["equity_weight_pct"])
+                    tier_label = f"**{bw_p}%债 / {eq_p}%股**" if bw_p in (40, 45) else f"{bw_p}%债 / {eq_p}%股"
+                    lines.append(
+                        f"| {tier_label} | `{fr['sample_start']}~{fr['sample_end']}` ({fr['months']}月){warn_tag} | "
+                        f"`{fr['bh_cagr_pct']:+.2f}%` / `{fr['bh_mdd_pct']:.2f}%` | "
+                        f"**`{fr['band_cagr_pct']:+.2f}%`** / `{fr['band_mdd_pct']:.2f}%` ({fr['band_reb_count']}次) | "
+                        f"**`{fr['stress_bear_mdd_pct']:.1f}%`** | "
+                        f"`{fr['band_vol_pct']:.2f}%` / `{fr['band_sharpe']:+.2f}` / `{fr['band_calmar']:.2f}` | "
+                        f"{_escape_md_cell(fr.get('pain_tier_label') or '-')} |"
+                    )
+                if cf.get("frontier_takeaway"):
+                    lines.extend(["", f"> **补测 A 核心结论（股债配比效率前沿）**：{cf['frontier_takeaway']}"])
+
+            # ── 4.2 12+ 年长周期原书模型本土复刻 PK（胆小鬼 / 懒人 25%×4 / 中美等权 / 纯A / 纯美） ──
+            if book_rows:
+                lines.extend(["", "### 4.2 12+ 年长周期原书模型本土复刻 PK（胆小鬼 / 懒人 25%×4 / 中美等权 / 纯A / 纯美）", ""])
+                lines.append(
+                    "| 原书/对照组合模型 | 共同长周期窗口 | 买入持有 年化/MDD | 年度再平衡 年化/MDD(次) | ±5%再平衡 年化/MDD(次) | 波动率 / Calmar / 夏普 | 较中美等权差(年化/MDD) | 内部权重与实盘摩擦说明 |"
+                )
+                lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |")
+                for br in book_rows:
+                    if br.get("status") != "OK":
+                        reason_s = _escape_md_cell(br.get("reason") or "DATA_UNAVAILABLE")
+                        lines.append(
+                            f"| **{br['name']}** | `DATA_UNAVAILABLE` | `-` | `-` | `-` | `-` | `-` | {reason_s} |"
+                        )
+                        continue
+                    warn_tag = " `SHORT_SAMPLE_WARN`" if br.get("short_sample_warn") else ""
+                    if br.get("portfolio_id") == "simple_cn_us_45_55":
+                        delta_s = "`基准`"
+                    elif br.get("delta_vs_base_cagr_pct") is not None and br.get("delta_vs_base_mdd_pp") is not None:
+                        delta_s = f"`{br['delta_vs_base_cagr_pct']:+.2f}%` / `{br['delta_vs_base_mdd_pp']:+.2f}pp`"
+                    else:
+                        delta_s = "`-`"
+                    desc_s = _escape_md_cell(f"{br.get('composition', '')}（{br.get('qdii_friction_note', '')}）")
+                    lines.append(
+                        f"| **{br['name']}** | `{br['sample_start']}~{br['sample_end']}` ({br['months']}月){warn_tag} | "
+                        f"`{br['bh_cagr_pct']:+.2f}%` / `{br['bh_mdd_pct']:.2f}%` | "
+                        f"`{br['ann_cagr_pct']:+.2f}%` / `{br['ann_mdd_pct']:.2f}%` ({br['ann_reb_count']}次) | "
+                        f"**`{br['band_cagr_pct']:+.2f}%`** / `{br['band_mdd_pct']:.2f}%` ({br['band_reb_count']}次) | "
+                        f"`{br['band_vol_pct']:.2f}%` / `{br['band_calmar']:.2f}` / `{br['band_sharpe']:+.2f}` | "
+                        f"{delta_s} | {desc_s} |"
+                    )
+                if cf.get("book_model_takeaway"):
+                    lines.extend(["", f"> **补测 B 核心结论（原书模型长周期本土复刻）**：{cf['book_model_takeaway']}"])
+
+            # ── 4.3 11 大主流指数融入「45%固收+55%权益」长周期再平衡实测 ──
+            if single_rows:
+                lines.extend(["", f"### 4.3 11 大主流指数融入「45%{bond_lbl}+55%单指数」长周期再平衡实测", ""])
+                lines.append(
+                    "| 指数 (代码) | 市场 | 样本区间 (月数/周期标) | 买入持有 年化/MDD | 年度再平衡 年化/MDD(次) | ±5%再平衡 年化/MDD(次) | Calmar / 夏普 | ±5%超额 / 回撤变化 | 与固收相关 | 持仓状态 | 适配判定 |"
                 )
                 lines.append("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |")
                 for sr in single_rows:
@@ -1518,9 +1585,10 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                         if any(k in rating_s for k in ("核心压舱", "单边失血"))
                         else f"`{rating_s}`"
                     )
+                    win_badge = " `SHORT_SAMPLE_WARN`" if sr.get("short_sample_warn") else " `10Y+`"
                     lines.append(
                         f"| {star}**{sr['name']}** (`{sr['code']}`) | {sr.get('market', '-')} | "
-                        f"`{sr['sample_start']}~{sr['sample_end']}` ({sr['months']}月) | "
+                        f"`{sr['sample_start']}~{sr['sample_end']}` ({sr['months']}月){win_badge} | "
                         f"`{sr['bh_cagr_pct']:+.2f}%` / `{sr['bh_mdd_pct']:.1f}%` | "
                         f"`{sr['ann_cagr_pct']:+.2f}%` / `{sr['ann_mdd_pct']:.1f}%` ({sr['ann_reb_count']}次) | "
                         f"**`{sr['band_cagr_pct']:+.2f}%`** / `{sr['band_mdd_pct']:.1f}%` ({sr['band_reb_count']}次) | "
@@ -1529,11 +1597,14 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                         f"`{sr['bond_corr']:+.2f}` | {ptag} | {rating_md} |"
                     )
                 if cf.get("single_index_takeaway"):
-                    lines.extend(["", f"> **实验 A 核心结论（45%{bond_lbl}+55%单指数）**：{cf['single_index_takeaway']}"])
+                    lines.extend(["", f"> **11 指数长周期横评结论（45%{bond_lbl}+55%单指数）**：{cf['single_index_takeaway']}"])
 
-            # ── 4.2 跨市场多资产组合横评（含恒生指数 159920、恒生科技与欧日/黄金全球扩展组） ──
+            # ── 4.4 短上市标的补充对比窗（含红利低波/日经/恒生科技，SHORT_SAMPLE_WARN 隔离不截断主窗） ──
             if multi_rows:
-                lines.extend(["", "### 4.2 跨市场多资产组合横评（含恒生指数 159920、恒生科技与欧日/黄金全球扩展组）", ""])
+                lines.extend(["", "### 4.4 短上市标的补充对比窗（含红利低波/日经/恒生科技，SHORT_SAMPLE_WARN 隔离）", ""])
+                lines.append(
+                    "- **短样本隔离声明**：本补充窗纳入晚上市标的（红利低波 `512890` 2019-01、日经225 `513520` 2019-06、恒生科技 `513180` 2021-05），受客观上市时间限制共同窗不足 120 月（标 `SHORT_SAMPLE_WARN`），严格与 4.1/4.2 长周期主窗物理隔离，绝不截断主回测历史。"
+                )
                 if global_probe:
                     probe_parts: List[str] = []
                     for gp in global_probe:
@@ -1542,9 +1613,9 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                         else:
                             probe_parts.append(f"`{gp['code']}` {gp['name']}(`DATA_UNAVAILABLE`)")
                     lines.append(f"- **全球扩展标的实测可用性**：{'；'.join(probe_parts)}。")
-                    lines.append("")
+                lines.append("")
                 lines.append(
-                    "| 组合方案 | 共同窗口 | 买入持有 年化/MDD | 年度再平衡 年化/MDD(次) | ±5%再平衡 年化/MDD(次) | 波动率 / Calmar / 夏普 | 较基准差(年化/MDD) | 成分与 QDII 摩擦提示 |"
+                    "| 补充对比组合 | 补充短窗 (SHORT_SAMPLE_WARN) | 买入持有 年化/MDD | 年度再平衡 年化/MDD(次) | ±5%再平衡 年化/MDD(次) | 波动率 / Calmar / 夏普 | 较基准差(年化/MDD) | 成分与 QDII 摩擦提示 |"
                 )
                 lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |")
                 for mr in multi_rows:
@@ -1561,8 +1632,9 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                     else:
                         delta_s = "`-`"
                     note_s = _escape_md_cell(mr.get("qdii_friction_note") or mr.get("composition") or "-")
+                    short_badge = " `SHORT_SAMPLE_WARN`" if mr.get("short_sample_warn", True) else ""
                     lines.append(
-                        f"| **{mr['name']}** | `{mr['sample_start']}~{mr['sample_end']}` ({mr['months']}月) | "
+                        f"| **{mr['name']}** | `{mr['sample_start']}~{mr['sample_end']}` ({mr['months']}月){short_badge} | "
                         f"`{mr['bh_cagr_pct']:+.2f}%` / `{mr['bh_mdd_pct']:.2f}%` | "
                         f"`{mr['ann_cagr_pct']:+.2f}%` / `{mr['ann_mdd_pct']:.2f}%` ({mr['ann_reb_count']}次) | "
                         f"**`{mr['band_cagr_pct']:+.2f}%`** / `{mr['band_mdd_pct']:.2f}%` ({mr['band_reb_count']}次) | "
@@ -1570,11 +1642,11 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                         f"{delta_s} | {note_s} |"
                     )
                 if cf.get("multi_asset_takeaway"):
-                    lines.extend(["", f"> **实验 B 核心结论（跨市场多资产组合同窗对比）**：{cf['multi_asset_takeaway']}"])
+                    lines.extend(["", f"> **补充短窗结论（跨市场晚上市标的对照）**：{cf['multi_asset_takeaway']}"])
 
-            # ── 4.3 组合策略实测对比图 ──
+            # ── 4.5 12+ 年长周期效率前沿与原书模型复刻双联高清对比图 ──
             if chart_rel:
-                lines.extend(["", "### 4.3 组合策略实测对比图", "", f"![组合策略实测对比图]({chart_rel})"])
+                lines.extend(["", "### 4.5 组合策略实测对比图", "", f"![组合策略实测对比图]({chart_rel})"])
         else:
             # ── 4.1 我的关联标的实测 ──
             if cf_rows:
@@ -1790,6 +1862,7 @@ def verify_thesis(
     llm_redteam_hook: Optional[Callable[[ThesisCard, ResearchBrief], Optional[Dict[str, Any]]]] = None,
     executable_rules: Optional[Sequence[str]] = None,
     claim_comparisons: Optional[Sequence[Mapping[str, Any]]] = None,
+    book_reference_md: Optional[str] = None,
     counterfactual_study: Optional[Mapping[str, Any]] = None,
     with_chart: bool = False,
     chart_mode: str = "auto",
@@ -1859,6 +1932,9 @@ def verify_thesis(
     eff_comparisons = normalize_claim_comparisons(
         claim_comparisons if claim_comparisons is not None else raw_meta.get("claim_comparisons")
     )
+    eff_book_ref = str(
+        book_reference_md if book_reference_md is not None else (raw_meta.get("book_reference_md") or "")
+    ).strip()
 
     brief = ResearchBrief(
         brief_id=_generate_brief_id(thesis.article_id, thesis.thesis_id, as_of_date),
@@ -1878,6 +1954,7 @@ def verify_thesis(
         llm_redteam_status="LLM_DISABLED_BY_CONFIG",
         executable_rules=eff_rules,
         claim_comparisons=eff_comparisons,
+        book_reference_md=eff_book_ref,
         counterfactual_study=dict(counterfactual_study) if isinstance(counterfactual_study, Mapping) else None,
     )
 
@@ -1989,6 +2066,7 @@ def attach_redteam_review_to_stored_brief(
     persist_db: bool = True,
     executable_rules: Optional[Sequence[str]] = None,
     claim_comparisons: Optional[Sequence[Mapping[str, Any]]] = None,
+    book_reference_md: Optional[str] = None,
     counterfactual_study: Optional[Mapping[str, Any]] = None,
     with_chart: bool = False,
     chart_mode: str = "auto",
@@ -2070,6 +2148,11 @@ def attach_redteam_review_to_stored_brief(
         if claim_comparisons is not None
         else (metrics.get("claim_comparisons") or art_meta.get("claim_comparisons"))
     )
+    eff_book_ref = str(
+        book_reference_md
+        if book_reference_md is not None
+        else (metrics.get("book_reference_md") or art_meta.get("book_reference_md") or "")
+    ).strip()
     eff_study: Optional[Dict[str, Any]] = None
     if isinstance(counterfactual_study, Mapping):
         eff_study = dict(counterfactual_study)
@@ -2093,6 +2176,7 @@ def attach_redteam_review_to_stored_brief(
         spec_probe=spec_probe,
         executable_rules=eff_rules,
         claim_comparisons=eff_comparisons,
+        book_reference_md=eff_book_ref,
         counterfactual_study=eff_study,
         created_at=str(stored_brief.get("created_at") or utc_now_iso()),
     )

@@ -146,11 +146,24 @@ description: 规则前置经典书单拆解与每日投研精选：优先从高�
 3. **两步真数据脱敏红队注入（强烈推荐，零重复写飞书表 1，默认自动生成反方实测数据表与 PNG 对比图）**：
    - 若 Step 3 未内联 `redteam_review`，读取刚生成的 `outputs/research_briefs/<article_id>.md` 中的真实定量核验数据（`latest`、`return_1y`/`5y`、`mdd_1y`/`5y`、PE2/股息率/CN10Y/US10Y、R-001~R-009 护栏结论与 `DATA_UNAVAILABLE` 缺失项）；
    - 由当前 Agent 亲自扮演脱敏红队（`blind_author: true`），输出 `{ "<article_id>": { "executable_rules": [...], "claim_comparisons": [...], "redteam_review": {...} } }`（也可简写为 `{ "<article_id>": { ...redteam_review... } }`）至 `/tmp/today_redteam.json`；
-   - 执行两步注入命令刷新本地 `var/research_loop.db`、重渲染 5+1 主线 Markdown 简报，并自动基于 `SettlementSeriesProvider (hfq)` 生成反方历史实测对比图至 `outputs/research_briefs/charts/<article_id>_counterfactual.png`（**绝不重复写入飞书表 1**；需要跳过画图时可加 `--no-chart`）：
+   - 执行两步注入命令刷新本地 `var/research_loop.db`、重渲染 5+1 主线 Markdown 简报，并自动基于 `SettlementSeriesProvider (hfq)` 生成反方历史实测对比图至 `outputs/research_briefs/charts/<article_id>_counterfactual.png`（**绝不重复写入飞书表 1**；强烈建议携带 `--strict-lint` 启动 6 项机检硬门禁；需要跳过画图时可加 `--no-chart`）：
      ```bash
-     PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --attach-redteam /tmp/today_redteam.json --json
+     PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --attach-redteam /tmp/today_redteam.json --strict-lint --json
      ```
    - 核实简报中已显示 `AGENT_NATIVE_REDTEAM`、无 `LLM_DISABLED_BY_CONFIG`，且对比图清晰可读，随后清理 `/tmp/today_redteam.json`。
+
+### 第 4.5 步：递归进化机检门禁 + 独立挑刺审校（交付前硬卡点）
+> **硬红线**：任何简报在向用户汇报前，必须先后通过 **确定性机检（`brief_linter` 6/6 PASS）**、**图表肉眼视觉核验** 与 **独立视角挑刺** 三道关口：
+1. **确定性 6 项硬门禁机检（`research_loop/brief_linter.py`）**：
+   - 运行 `--strict-lint` 或直接调用 `lint_research_brief(brief, md, require_native_redteam=True, require_chart=True)`，必须达到 **6/6 PASS**：
+     - `LINT-01`：`executable_rules` 非空且明确区分原书原始规则与中国本土化实盘约束；
+     - `LINT-02`：主策略回测窗口 `>= 120` 个月（落实 R-007；长周期组合实测默认固收锚用 `511010` 5Y 国债，晚上市 ETF 如 `512890`/`513180`/`513520`/`563300` 严格隔离至补充窗并标 `SHORT_SAMPLE_WARN`，严禁静默截断主窗）；
+     - `LINT-03`：策略类简报禁止停留在 `asset_compare` 单资产表；
+     - `LINT-04`：配置/再平衡类简报正文必须含内部权重分配明细与痛感线/效率前沿参数由来；
+     - `LINT-05`：无独立重复 R-002 章节、`SpecV1` JSON 折叠在 `<details>` 内、TL;DR 与核心理念无裸 URL、禁现 `LLM_DISABLED_BY_CONFIG`、PNG 对比图真实存在且非空；
+     - `LINT-06`：全表 `DATA_UNAVAILABLE` 严禁填 `0`。
+2. **PNG 对比图视觉核验**：使用 `read_file` 亲眼查看 `outputs/research_briefs/charts/<article_id>_counterfactual.png`，确认中文无方块乱码、曲线零撞色、标签无遮挡重叠、横轴刻度稀疏清晰。
+3. **独立挑刺与递归沉淀**：以挑剔读者/独立审校员视角复查简报是否存在隐藏口径漂移、遗漏关键参数由来或可读性瑕疵；一旦发现新共性缺陷，必须**先升级 `brief_linter.py` / `brief_charts.py` / 单测，再重跑至 6/6 PASS**，完成递归进化闭环。
 
 ### 第 5 步：用户视角抽检与极简汇报
 1. 核对桥接器返回的 JSON 结果：

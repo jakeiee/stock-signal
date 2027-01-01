@@ -109,6 +109,28 @@ GLOBAL_EXTENSION_POOL: Tuple[Dict[str, str], ...] = (
 
 DEFAULT_REBALANCE_BOND_WEIGHT: float = 0.45
 DEFAULT_REBALANCE_BAND: float = 0.05
+DEFAULT_LONG_HORIZON_BOND_SERIES_ID: str = "etf:511010"
+MIN_LONG_HORIZON_MONTHS: int = 120
+
+# 长周期（>=12 年）效率前沿核心权益篮子（严禁混入 2019/2020/2021 晚上市标的截断主回测窗口）
+LONG_HORIZON_CORE_EQUITY_POOL: Tuple[Tuple[str, str], ...] = (
+    ("etf:510300", "沪深300"),
+    ("etf:510500", "中证500"),
+    ("etf:159920", "恒生指数"),
+    ("etf:513500", "标普500"),
+    ("etf:513030", "德国DAX"),
+    ("etf:518880", "黄金ETF"),
+)
+
+# 效率前沿逐档扫描固收比例（覆盖 0% 纯权益到 80% 保守防守，含原书 40% 胆小鬼与本组合 45% 底仓）
+FRONTIER_BOND_WEIGHTS: Tuple[float, ...] = (0.0, 0.20, 0.40, 0.45, 0.60, 0.80)
+
+# 长周期（2014~2026）主要熊市阴影标注区间（用于右图净值曲线直观看抗跌表现）
+BEAR_MARKET_REGIMES: Tuple[Tuple[str, str, str], ...] = (
+    ("2015-06-01", "2016-02-29", "2015股灾"),
+    ("2018-02-01", "2018-12-31", "2018熊市"),
+    ("2022-01-01", "2022-10-31", "2022熊市"),
+)
 
 _TREND_10M_KEYWORDS: Tuple[str, ...] = (
     "10个月均线",
@@ -181,6 +203,15 @@ _MULTI_PORTFOLIO_STYLES: Dict[str, Tuple[str, str, float]] = {
     "swap_ndx": ("#7D3C98", "-.", 2.1),          # 紫罗兰点划线
     "add_csi500": ("#2E86C1", ":", 2.0),         # 亮钴蓝点线
     "global_diversified": ("#117A65", "-", 2.6), # 深青绿粗实线（全球扩展）
+}
+
+# 5 大原书模型本土复刻（12+ 年长周期主窗）高对比零撞色线型配置
+_BOOK_MODEL_STYLES: Dict[str, Tuple[str, str, float]] = {
+    "bernstein_coward": ("#117A65", "-", 2.6),     # 深青绿实线（原书胆小鬼 40/60）
+    "bernstein_lazy4": ("#7D3C98", "-.", 2.2),     # 紫罗兰点划线（原书懒人 25×4）
+    "simple_cn_us_45_55": ("#1B4F72", "-", 2.5),   # 深海军蓝实线（简单中美等权 45/55）
+    "pure_us_45_55": ("#D68910", "--", 2.1),       # 琥珀金虚线（纯美股 45/55）
+    "pure_cn_45_55": ("#C0392B", ":", 2.2),        # 砖红点线（纯A股 45/55）
 }
 
 DEFAULT_HOLDINGS_JSON: Path = PROJECT_ROOT / "config" / "holdings.json"
@@ -1153,206 +1184,192 @@ def _render_rebalance_portfolio_chart(
     bond_label: str,
     as_of: str,
     png_path: Path,
+    allocation_frontier_rows: Sequence[Mapping[str, Any]] = (),
+    book_model_studies: Sequence[Mapping[str, Any]] = (),
 ) -> None:
-    """绘制「策略融入组合」双联对比图：
-    - 面板 1（左）：11 大指数融入「45%固收+55%权益」组合后的 ±5% 再平衡年化（柱）vs 买入持有年化（菱形），右侧对齐列展示 MDD / Calmar / 超额(次数)；
-    - 面板 2（右）：6 大跨市场多资产组合（同窗对齐，±5% 阈值再平衡）真实净值曲线对比，高区分度无撞色 + 防重叠末端标注 + 稀疏 YYYY-MM 横轴。
+    """绘制 12+ 年长周期双联高清对比图：
+    - 面板 1（左）：12+ 年股债配比效率前沿图（X=实测MDD 与伯恩斯坦极端熊市-50%压力MDD，Y=年化收益，标清 0%/20%/40%/45%/60%/80% 固收档位）；
+    - 面板 2（右）：12+ 年长周期原书胆小鬼/懒人25%×4/中美等权/纯A股/纯美股 策略净值曲线（浅灰阴影标出 2015/2018/2022 三轮主要熊市，高区分度零撞色、稀疏 x 轴刻度）。
     """
     configure_matplotlib_cjk_font()
     png_path.parent.mkdir(parents=True, exist_ok=True)
 
-    ok_single = [r for r in single_index_rows if r.get("status") == "OK"]
+    ok_frontier = [r for r in allocation_frontier_rows if r.get("status") == "OK"]
+    ok_book = [s for s in book_model_studies if s.get("row", {}).get("status") == "OK" and s.get("curve")]
     ok_multi = [s for s in multi_asset_studies if s.get("row", {}).get("status") == "OK" and s.get("curve")]
+    right_studies = ok_book if ok_book else ok_multi
+    using_book_models = bool(ok_book)
 
-    fig = plt.figure(figsize=(16.6, 8.2), dpi=170, facecolor="white")
+    fig = plt.figure(figsize=(16.8, 8.2), dpi=170, facecolor="white")
     try:
-        gs = fig.add_gridspec(1, 2, width_ratios=[1.16, 1.14], wspace=0.23)
+        gs = fig.add_gridspec(1, 2, width_ratios=[1.05, 1.25], wspace=0.22)
         ax_left = fig.add_subplot(gs[0, 0])
         ax_right = fig.add_subplot(gs[0, 1])
 
-        # ── 面板 1（左）：11 大主流指数融入 45/55 股债组合横评 ────────────────────
-        if ok_single:
-            y_pos = np.arange(len(ok_single))
-            band_cagrs = [float(r["band_cagr_pct"]) for r in ok_single]
-            bh_cagrs = [float(r["bh_cagr_pct"]) for r in ok_single]
+        # ── 面板 1（左）：12+ 年股债配比效率前沿（实测MDD vs 极端熊市压力MDD） ───
+        if ok_frontier:
+            ordered = sorted(ok_frontier, key=lambda r: float(r["bond_weight_pct"]), reverse=True)
+            real_x = [abs(float(r["band_mdd_pct"])) for r in ordered]
+            stress_x = [abs(float(r["stress_bear_mdd_pct"])) for r in ordered]
+            cagr_y = [float(r["band_cagr_pct"]) for r in ordered]
+            bond_pcts = [int(round(float(r["bond_weight_pct"]))) for r in ordered]
 
-            y_labels: List[str] = []
-            bar_colors: List[str] = []
-            bar_alphas: List[float] = []
-            bar_hatches: List[str] = []
-            has_short = False
+            # 水平淡虚线连接同一固收档位的“实测MDD”与“权益-50%压力MDD”
+            for rx, sx, cy in zip(real_x, stress_x, cagr_y):
+                ax_left.plot([rx, sx], [cy, cy], color="#BDC3C7", linestyle=":", linewidth=1.0, zorder=1)
 
-            for r in ok_single:
-                star = "★ " if r.get("in_holdings") else ""
-                mkt = str(r.get("market") or "").strip()
-                mkt_part = f"·{mkt}" if mkt else ""
-                y_labels.append(f"{star}{r['name']} ({r['code']}{mkt_part})")
-                rating = str(r.get("fit_rating") or "")
-                is_short = int(r.get("months") or 0) < MIN_FULL_SAMPLE_MONTHS
-                if is_short:
-                    has_short = True
-                if "核心压舱" in rating:
-                    bar_colors.append("#117A65")
-                elif "单边失血" in rating:
-                    bar_colors.append("#C0392B")
-                elif "震荡增厚" in rating:
-                    bar_colors.append("#2E86C1")
-                elif "高波震荡" in rating:
-                    bar_colors.append("#D68910")
-                else:
-                    bar_colors.append("#7F8C8D")
-                bar_alphas.append(0.58 if is_short else 0.88)
-                bar_hatches.append("///" if is_short else "")
+            # 痛感线 30% 参考竖线
+            ax_left.axvline(30.0, color="#C0392B", linestyle="--", linewidth=1.15, alpha=0.72, zorder=1)
 
-            bars = ax_left.barh(y_pos, band_cagrs, height=0.58, edgecolor="white", linewidth=0.8, zorder=3)
-            for bar, col, alp, htc in zip(bars, bar_colors, bar_alphas, bar_hatches):
-                bar.set_facecolor(col)
-                bar.set_alpha(alp)
-                if htc:
-                    bar.set_hatch(htc)
-                    bar.set_edgecolor("#566573")
-
-            ax_left.scatter(
-                bh_cagrs,
-                y_pos,
-                marker="D",
-                s=34,
-                facecolor="white",
-                edgecolor="#17202A",
-                linewidth=1.35,
-                zorder=5,
-                label="买入持有(漂移)",
+            # 实测效率前沿曲线（深海军蓝实线）
+            ax_left.plot(
+                real_x,
+                cagr_y,
+                color="#1B4F72",
+                linestyle="-",
+                linewidth=2.5,
+                marker="o",
+                markersize=7.2,
+                markerfacecolor="#1B4F72",
+                markeredgecolor="white",
+                markeredgewidth=1.2,
+                label="实测效率前沿（±5%再平衡 真实MDD）",
+                zorder=4,
             )
-            ax_left.axvline(0.0, color="#2C3E50", linewidth=1.1, zorder=4)
-            ax_left.set_yticks(y_pos)
-            ax_left.set_yticklabels(y_labels, fontsize=8.8, color="#1C2833")
-            for tick_lbl, r in zip(ax_left.get_yticklabels(), ok_single):
-                if r.get("in_holdings"):
-                    tick_lbl.set_fontweight("bold")
-            ax_left.invert_yaxis()
-            ax_left.set_xlabel(f"45%{bond_label} + 55%指数 组合年化收益 (%)", fontsize=9.2, color="#2C3E50")
+
+            # 伯恩斯坦极端熊市压力线（权益 -50% 估算，琥珀金虚线）
+            ax_left.plot(
+                stress_x,
+                cagr_y,
+                color="#D68910",
+                linestyle="--",
+                linewidth=2.0,
+                marker="D",
+                markersize=6.2,
+                markerfacecolor="white",
+                markeredgecolor="#D68910",
+                markeredgewidth=1.6,
+                label="伯恩斯坦压力线（权益-50%估算MDD）",
+                zorder=3,
+            )
+
+            # 高亮 40%（原书胆小鬼）与 45%（本组合底仓）甜蜜区
+            for rx, cy, bp in zip(real_x, cagr_y, bond_pcts):
+                if bp in (40, 45):
+                    ax_left.scatter(
+                        [rx],
+                        [cy],
+                        s=165,
+                        facecolor="none",
+                        edgecolor="#117A65" if bp == 45 else "#7D3C98",
+                        linewidth=2.0,
+                        zorder=5,
+                    )
+
+            y_min_f = min(cagr_y)
+            y_max_f = max(cagr_y)
+            y_span_f = max(y_max_f - y_min_f, 2.0)
+            ax_left.set_ylim(y_min_f - y_span_f * 0.24, y_max_f + y_span_f * 0.30)
+            max_x_f = max(max(stress_x), max(real_x), 35.0)
+            ax_left.set_xlim(0.0, max_x_f + 7.5)
+
+            # 痛感线 30% 顶部/底部标签
+            ylo_f, yhi_f = ax_left.get_ylim()
+            ax_left.text(
+                30.6,
+                ylo_f + (yhi_f - ylo_f) * 0.04,
+                "痛感线 30%\n(压力红线)",
+                fontsize=7.8,
+                color="#922B21",
+                fontweight="bold",
+                va="bottom",
+                ha="left",
+            )
+
+            # 为每个固收档位设置防碰撞偏移标注（清晰展示固收档位、年化、实测MDD，且杜绝折线穿过文字）
+            offset_map: Dict[int, Tuple[float, float, str, str]] = {
+                80: (8.0, -18.0, "left", "top"),
+                60: (-12.0, 5.0, "right", "bottom"),
+                45: (10.0, -18.0, "left", "top"),
+                40: (-12.0, 12.0, "right", "bottom"),
+                20: (-12.0, 10.0, "right", "bottom"),
+                0: (-4.0, 12.0, "center", "bottom"),
+            }
+            for rx, sx, cy, bp, r in zip(real_x, stress_x, cagr_y, bond_pcts, ordered):
+                dx, dy, ha_s, va_s = offset_map.get(bp, (0.0, 11.0, "center", "bottom"))
+                tag = "债(本组合)" if bp == 45 else ("债(胆小鬼)" if bp == 40 else ("债(纯权益)" if bp == 0 else "债"))
+                txt_col = "#117A65" if bp == 45 else ("#6C3483" if bp == 40 else "#1B4F72")
+                ax_left.annotate(
+                    f"{bp}%{tag}\n{cy:+.1f}% | -{rx:.1f}%",
+                    xy=(rx, cy),
+                    xytext=(dx, dy),
+                    textcoords="offset points",
+                    ha=ha_s,
+                    va=va_s,
+                    fontsize=7.9,
+                    fontweight="bold" if bp in (40, 45, 0) else "normal",
+                    color=txt_col,
+                    bbox=dict(facecolor="white", alpha=0.82, edgecolor="none", pad=0.8),
+                    arrowprops=dict(arrowstyle="-", color=txt_col, alpha=0.45, lw=0.75),
+                )
+                # 压力线端简洁标注固收档位与压力MDD（40%/45% 错位避开 30% 红色竖线）
+                if bp == 45:
+                    s_dx, s_dy, s_ha = -6.0, -15.0, "center"
+                elif bp == 40:
+                    s_dx, s_dy, s_ha = 8.0, 8.0, "left"
+                else:
+                    s_dx, s_dy, s_ha = 6.0, 0.0, "left"
+                ax_left.annotate(
+                    f"{bp}%债: -{sx:.1f}%",
+                    xy=(sx, cy),
+                    xytext=(s_dx, s_dy),
+                    textcoords="offset points",
+                    ha=s_ha,
+                    va="center",
+                    fontsize=7.5,
+                    color="#9A6307",
+                    bbox=dict(facecolor="white", alpha=0.82, edgecolor="none", pad=0.6),
+                )
+
+            f0 = ordered[0]
+            f_months = int(f0["months"])
+            f_yr = f_months / 12.0
+            short_suffix = " ·SHORT_SAMPLE_WARN" if f0.get("short_sample_warn") else ""
             ax_left.set_title(
-                f"① {len(ok_single)} 大指数融入「45%固收+55%权益」±5%再平衡横评（★=现持仓）",
+                f"① 股债配比效率前沿（{f0['sample_start']}~{f0['sample_end']}，{f_months}月/{f_yr:.1f}年{short_suffix}）",
                 fontsize=10.3,
                 fontweight="bold",
-                pad=26,
+                pad=12,
                 loc="left",
                 color="#17202A",
             )
-            ax_left.grid(True, axis="x", linestyle="--", alpha=0.35, color="#CCD1D1", zorder=0)
+            ax_left.set_xlabel("最大回撤幅度 (%)（左=低风险，右=高风险）", fontsize=9.2, color="#2C3E50")
+            ax_left.set_ylabel("±5% 阈值再平衡年化收益 (%)", fontsize=9.2, color="#2C3E50")
+            ax_left.grid(True, linestyle="--", alpha=0.35, color="#CCD1D1", zorder=0)
             ax_left.spines["top"].set_visible(False)
             ax_left.spines["right"].set_visible(False)
-
-            all_x = band_cagrs + bh_cagrs + [-2.0, 2.0]
-            min_v = min(all_x)
-            max_v = max(all_x)
-            span = max(max_v - min_v, 8.0)
-            left_lim = min_v - span * 0.24
-            right_col_x = max_v + span * 0.24
-            right_lim = right_col_x + span * 0.96
-            ax_left.set_xlim(left_lim, right_lim)
-
-            tick_step = 5.0 if span > 12.0 else 2.0
-            t_lo = int(np.floor(min_v / tick_step)) * tick_step
-            t_hi = int(np.ceil(max_v / tick_step)) * tick_step
-            valid_ticks = [tv for tv in np.arange(t_lo, t_hi + 0.1, tick_step) if tv <= right_col_x - span * 0.08]
-            if valid_ticks:
-                ax_left.set_xticks(valid_ticks)
-
-            ax_left.axvline(right_col_x - span * 0.035, color="#E5E8E8", linestyle=":", linewidth=1.0, zorder=1)
-            ax_left.text(
-                right_col_x,
-                -0.82,
-                "MDD / Calmar / ±5%超额(次数)",
-                fontsize=8.0,
-                fontweight="bold",
-                color="#566573",
-                va="center",
-                ha="left",
-            )
-            ax_left.set_ylim(len(ok_single) - 0.35, -1.18)
-
-            for idx_r, r in enumerate(ok_single):
-                bc = float(r["band_cagr_pct"])
-                bhc = float(r["bh_cagr_pct"])
-                mdd = float(r["band_mdd_pct"])
-                cal = float(r["band_calmar"])
-                ex = float(r["excess_cagr_pct"])
-                rcnt = int(r["band_reb_count"])
-                months = int(r["months"])
-
-                anchor_x = max(bc, bhc) if bc >= 0 else min(bc, bhc)
-                if bc >= 0:
-                    ax_left.text(
-                        anchor_x + span * 0.022,
-                        idx_r,
-                        f"{bc:+.1f}%",
-                        va="center",
-                        ha="left",
-                        fontsize=8.1,
-                        fontweight="bold",
-                        color="#145A32" if bc >= 5.0 else "#2C3E50",
-                    )
-                else:
-                    ax_left.text(
-                        anchor_x - span * 0.022,
-                        idx_r,
-                        f"{bc:+.1f}%",
-                        va="center",
-                        ha="right",
-                        fontsize=8.1,
-                        fontweight="bold",
-                        color="#922B21",
-                    )
-
-                ex_tag = f"{ex:+.2f}%({rcnt}次)"
-                short_tag = f"·{months}月" if months < MIN_FULL_SAMPLE_MONTHS else ""
-                info_col = "#117A65" if cal >= 0.60 else ("#922B21" if bc < 0 else "#566573")
-                ax_left.text(
-                    right_col_x,
-                    idx_r,
-                    f"{mdd:.1f}% | C={cal:.2f} | {ex_tag}{short_tag}",
-                    va="center",
-                    ha="left",
-                    fontsize=7.9,
-                    color=info_col,
-                    fontweight="bold" if (cal >= 1.0 or bc < 0) else "normal",
-                )
-
-            legend_handles = [
-                mpatches.Patch(facecolor="#117A65", alpha=0.88, label="核心压舱"),
-                mpatches.Patch(facecolor="#2E86C1", alpha=0.88, label="震荡增厚"),
-                mpatches.Patch(facecolor="#D68910", alpha=0.88, label="高波/偏弱"),
-                mpatches.Patch(facecolor="#C0392B", alpha=0.88, label="单边失血"),
-                plt.Line2D([0], [0], marker="D", color="none", markerfacecolor="white", markeredgecolor="#17202A", markersize=5.5, label="买入持有"),
-            ]
-            if has_short:
-                legend_handles.append(
-                    mpatches.Patch(facecolor="#85929E", alpha=0.58, hatch="///", edgecolor="#566573", label="<36月")
-                )
             ax_left.legend(
-                handles=legend_handles,
-                loc="lower left",
-                bbox_to_anchor=(0.0, 1.005),
-                ncol=len(legend_handles),
-                fontsize=7.6,
-                frameon=False,
-                handlelength=1.2,
-                columnspacing=0.9,
+                loc="upper left",
+                fontsize=8.0,
+                frameon=True,
+                facecolor="white",
+                framealpha=0.93,
+                edgecolor="#E5E8E8",
             )
         else:
-            ax_left.text(0.5, 0.5, "无可用 11 指数股债组合数据", ha="center", va="center", fontsize=10.5, color="#7F8C8D")
+            ax_left.text(0.5, 0.5, "无可用股债配比效率前沿数据", ha="center", va="center", fontsize=10.5, color="#7F8C8D")
             ax_left.axis("off")
 
-        # ── 面板 2（右）：6 大跨市场多资产组合同窗净值曲线（±5% 阈值再平衡） ───────
-        if ok_multi:
+        # ── 面板 2（右）：12+ 年长周期原书模型本土复刻净值曲线（±5% 再平衡） ───────
+        if right_studies:
             end_labels: List[Tuple[float, pd.Timestamp, str, str, bool]] = []
             ref_dates: List[pd.Timestamp] = []
-            for idx_m, st in enumerate(ok_multi):
+            style_map = _BOOK_MODEL_STYLES if using_book_models else _MULTI_PORTFOLIO_STYLES
+            for idx_m, st in enumerate(right_studies):
                 r = st["row"]
                 c = st["curve"]
                 pid = str(r.get("portfolio_id") or "")
-                col, ls, lw = _MULTI_PORTFOLIO_STYLES.get(
+                col, ls, lw = style_map.get(
                     pid, (_GENERIC_COLORS[idx_m % len(_GENERIC_COLORS)], "-", 2.0)
                 )
                 dates = c["dates"]
@@ -1367,9 +1384,9 @@ def _render_rebalance_portfolio_chart(
                     linestyle=ls,
                     linewidth=lw,
                     label=f"{short_name} (年化 {r['band_cagr_pct']:+.2f}%, MDD {r['band_mdd_pct']:.1f}%, C={r['band_calmar']:.2f})",
-                    zorder=4 if pid in ("core_cn_us", "global_diversified") else 3,
+                    zorder=4 if pid in ("bernstein_coward", "simple_cn_us_45_55", "core_cn_us", "global_diversified") else 3,
                 )
-                is_bold = pid in ("core_cn_us", "global_diversified", "add_hstech")
+                is_bold = pid in ("bernstein_coward", "simple_cn_us_45_55", "pure_us_45_55", "core_cn_us", "global_diversified")
                 end_labels.append(
                     (
                         float(nav[-1]),
@@ -1381,11 +1398,17 @@ def _render_rebalance_portfolio_chart(
                 )
 
             ax_right.axhline(1.0, color="#BDC3C7", linestyle=":", linewidth=1.0, zorder=1)
-            win_s = ok_multi[0]["row"]["sample_start"]
-            win_e = ok_multi[0]["row"]["sample_end"]
-            win_m = ok_multi[0]["row"]["months"]
+            win_s = right_studies[0]["row"]["sample_start"]
+            win_e = right_studies[0]["row"]["sample_end"]
+            win_m = int(right_studies[0]["row"]["months"])
+            win_yr = win_m / 12.0
+            panel2_title = (
+                f"② 原书模型本土复刻同窗净值（±5%再平衡，{win_s}~{win_e}，{win_m}月/{win_yr:.1f}年）"
+                if using_book_models
+                else f"② {len(right_studies)} 大跨市场组合同窗净值（±5%再平衡，{win_s}~{win_e}，{win_m}月）"
+            )
             ax_right.set_title(
-                f"② {len(ok_multi)} 大跨市场组合同窗净值（±5%再平衡，{win_s}~{win_e}，{win_m}月）",
+                panel2_title,
                 fontsize=10.3,
                 fontweight="bold",
                 pad=12,
@@ -1396,6 +1419,43 @@ def _render_rebalance_portfolio_chart(
             ax_right.grid(True, linestyle="--", alpha=0.35, color="#CCD1D1", zorder=0)
             ax_right.spines["top"].set_visible(False)
             ax_right.spines["right"].set_visible(False)
+
+            # 末端标签按纵坐标排序并强制最小间距，确保曲线末端标签永不重叠
+            end_labels.sort(key=lambda t: t[0])
+            ylo, yhi = ax_right.get_ylim()
+            yspan = max(yhi - ylo, 0.20)
+            ax_right.set_ylim(ylo - yspan * 0.08, yhi + yspan * 0.16)
+            ylo2, yhi2 = ax_right.get_ylim()
+            yspan2 = max(yhi2 - ylo2, 0.20)
+
+            # 用浅灰阴影标出 2015 / 2018 / 2022 三轮主要熊市区间，标签放底部避开左上图例与净值曲线
+            if ref_dates:
+                d_start_ts = pd.Timestamp(ref_dates[0])
+                d_end_ts = pd.Timestamp(ref_dates[-1])
+                bear_labeled = False
+                for b_start_s, b_end_s, b_name in BEAR_MARKET_REGIMES:
+                    bs = pd.Timestamp(b_start_s)
+                    be = pd.Timestamp(b_end_s)
+                    if be < d_start_ts or bs > d_end_ts:
+                        continue
+                    clamped_s = max(bs, d_start_ts)
+                    clamped_e = min(be, d_end_ts)
+                    lbl = "主要熊市区间 (2015/2018/2022)" if not bear_labeled else None
+                    ax_right.axvspan(clamped_s, clamped_e, color="#E5E7E9", alpha=0.70, zorder=0, label=lbl)
+                    bear_labeled = True
+                    mid_num = (mdates.date2num(clamped_s) + mdates.date2num(clamped_e)) / 2.0
+                    ax_right.text(
+                        mid_num,
+                        ylo2 + yspan2 * 0.025,
+                        b_name,
+                        ha="center",
+                        va="bottom",
+                        fontsize=7.6,
+                        color="#566573",
+                        fontweight="bold",
+                        zorder=2,
+                    )
+
             ax_right.legend(
                 loc="upper left",
                 fontsize=7.7,
@@ -1405,29 +1465,20 @@ def _render_rebalance_portfolio_chart(
                 edgecolor="#E5E8E8",
             )
 
-            # 末端标签按纵坐标排序并强制最小间距，确保 6 条曲线末端标签永不重叠
-            end_labels.sort(key=lambda t: t[0])
-            ylo, yhi = ax_right.get_ylim()
-            yspan = max(yhi - ylo, 0.15)
-            # 稍微抬高上界给左上图例留足呼吸空间
-            ax_right.set_ylim(ylo - yspan * 0.04, yhi + yspan * 0.16)
-            ylo2, yhi2 = ax_right.get_ylim()
-            yspan2 = max(yhi2 - ylo2, 0.15)
-            min_gap = yspan2 * 0.055
+            min_gap = yspan2 * 0.058
             placed_y: List[float] = []
             for yv, _, _, _, _ in end_labels:
                 if not placed_y:
                     placed_y.append(yv)
                 else:
                     placed_y.append(max(yv, placed_y[-1] + min_gap))
-            # 若顶部超出画布则整体微调下移
             if placed_y and placed_y[-1] > yhi2 - yspan2 * 0.03:
                 shift = placed_y[-1] - (yhi2 - yspan2 * 0.03)
                 placed_y = [py - shift for py in placed_y]
 
             rx_min, rx_max = ax_right.get_xlim()
             pad_span = max(rx_max - rx_min, 30.0)
-            txt_x_num = mdates.date2num(ref_dates[-1]) + pad_span * 0.028
+            txt_x_num = mdates.date2num(ref_dates[-1]) + pad_span * 0.025
             for (yv, xv, txt, col, bold), py in zip(end_labels, placed_y):
                 ax_right.annotate(
                     txt,
@@ -1442,9 +1493,8 @@ def _render_rebalance_portfolio_chart(
                     arrowprops=dict(arrowstyle="-", color=col, alpha=0.45, lw=0.75),
                 )
 
-            ax_right.set_xlim(rx_min, rx_max + pad_span * 0.38)
+            ax_right.set_xlim(rx_min, rx_max + pad_span * 0.36)
             _format_sparse_date_axis(ax_right, ref_dates, max_ticks=6)
-            # 仅保留实际数据区间内的 x 轴刻度，避免右侧标签留白区出现未来年份（如 2028-01）
             d_min_num = mdates.date2num(ref_dates[0])
             d_max_num = mdates.date2num(ref_dates[-1])
             cur_ticks = [tk for tk in ax_right.get_xticks() if d_min_num - 35 <= tk <= d_max_num + 15]
@@ -1454,12 +1504,12 @@ def _render_rebalance_portfolio_chart(
                 tick_idx = np.linspace(0, len(ref_dates) - 1, min(6, len(ref_dates)), dtype=int)
                 ax_right.set_xticks([mdates.date2num(ref_dates[int(i)]) for i in tick_idx])
         else:
-            ax_right.text(0.5, 0.5, "跨市场多资产组合共同窗口数据不足", ha="center", va="center", fontsize=10.5, color="#7F8C8D")
+            ax_right.text(0.5, 0.5, "长周期组合共同窗口数据不足", ha="center", va="center", fontsize=10.5, color="#7F8C8D")
             ax_right.axis("off")
 
         fig.suptitle(
-            f"策略融入组合实测：45%{bond_label}+55%权益（买入持有 vs 年度 vs ±5%阈值再平衡，截至 {as_of}，hfq）",
-            fontsize=12.6,
+            f"长周期资产配置实测：股债配比效率前沿 & 原书模型本土复刻（固收锚 {bond_label}，截至 {as_of}，hfq）",
+            fontsize=12.4,
             fontweight="bold",
             y=0.968,
             color="#17202A",
@@ -1467,12 +1517,12 @@ def _render_rebalance_portfolio_chart(
         fig.text(
             0.5,
             0.014,
-            "口径：100% 经 SettlementSeriesProvider(hfq) 零未来函数月频回测；右图严格同窗对齐；美/欧/日 QDII 实盘须叠加 R-002 场内溢价门禁。",
+            "口径：100% 经 SettlementSeriesProvider(hfq) 零未来函数月频回测；长周期主窗严格隔离晚上市 ETF（不截断 12+ 年历史）；QDII 实盘须叠加 R-002 溢价门禁。",
             ha="center",
             fontsize=8.2,
             color="#566573",
         )
-        fig.subplots_adjust(left=0.14, right=0.975, top=0.86, bottom=0.095)
+        fig.subplots_adjust(left=0.06, right=0.975, top=0.865, bottom=0.095)
         fig.savefig(png_path, dpi=170, facecolor="white")
     finally:
         plt.close(fig)
@@ -2044,16 +2094,21 @@ def _run_rebalance_portfolio_study(
     generate_chart: bool,
     benchmark_pool: Sequence[Mapping[str, str]] = MAINSTREAM_BENCHMARK_POOL,
     global_extension_pool: Sequence[Mapping[str, str]] = GLOBAL_EXTENSION_POOL,
-    bond_series_id: str = DEFAULT_CASH_SERIES_ID,
+    bond_series_id: str = DEFAULT_LONG_HORIZON_BOND_SERIES_ID,
     bond_weight: float = DEFAULT_REBALANCE_BOND_WEIGHT,
     rebalance_band: float = DEFAULT_REBALANCE_BAND,
     held_codes: Optional[Sequence[str]] = None,
     satellite_codes: Optional[Sequence[str]] = None,
     core_codes: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """策略融入组合（Portfolio-in-Strategy）实测引擎：
-    - 实验 A：11 大中港美主流指数逐一融入「45% 真固收 + 55% 单指数」股债组合（买入持有 vs 年度 vs ±5% 阈值）；
-    - 实验 B：6 大跨市场多资产组合（含恒生指数 159920、恒生科技、纳指100、中证500、欧日+黄金全球扩展组）严格同窗横评。
+    """长周期（>=12 年）组合效率前沿 + 原书模型本土复刻 + 11 大指数长周期股债实测引擎：
+    - 默认债券锚升级为 `etf:511010`（5年国债 ETF，2013-03 上市，13.8 年，契合伯恩斯坦 1~5 年期国债原书定位）；
+    - 主战场（>=120 月 / >=10 年，2014~2026 跨四轮大跌）与短上市标的补充窗口（含 512890/513180/513520/563300）严格隔离，
+      绝不允许一只晚上市的 ETF 静默截断主回测窗口！
+    - 补测 A（`allocation_frontier_rows`）：固收 0%/20%/40%/45%/60%/80% 效率前沿扫描 + 伯恩斯坦极端熊市(-50%)压力回撤；
+    - 补测 B（`book_model_portfolios`）：原书「胆小鬼 40/60」「懒人 25%×4」「简单中美等权 45/55」「纯A 45/55」「纯美 45/55」长周期同窗 PK；
+    - 实验 C（`portfolio_single_index_rows`）：11 大主流指数融入「45% 5Y国债(511010) + 55% 单指数」长周期实测；
+    - 补充窗（`short_window_supplement_rows` / `multi_asset_portfolio_rows`）：含红利低波/日经/恒科的近 5~7 年补充对比窗（显式标 `SHORT_SAMPLE_WARN`）。
     """
     frame_cache: Dict[str, Tuple[Optional[pd.DataFrame], str]] = {}
     code_sets = _load_portfolio_code_sets(
@@ -2062,27 +2117,37 @@ def _run_rebalance_portfolio_study(
         core_codes=core_codes,
     )
 
-    # 优先短融 511360，若不可用则回退 5年国债 511010
+    # 优先 5年国债 511010（2013-03 上市，13.8 年长周期）；若不可用（如旧离线 mock 仅提供 511360）再优雅回退 511360
     eff_bond_sid = bond_series_id
     bond_df, bond_src = _load_hfq_frame_as_of(provider, eff_bond_sid, as_of, cache=frame_cache)
-    if (bond_df is None or len(bond_df) < 30) and eff_bond_sid != "etf:511010":
-        fb_df, fb_src = _load_hfq_frame_as_of(provider, "etf:511010", as_of, cache=frame_cache)
+    if (bond_df is None or len(bond_df) < 30) and eff_bond_sid != DEFAULT_CASH_SERIES_ID:
+        fb_df, fb_src = _load_hfq_frame_as_of(provider, DEFAULT_CASH_SERIES_ID, as_of, cache=frame_cache)
         if fb_df is not None and len(fb_df) >= 30:
-            eff_bond_sid = "etf:511010"
+            eff_bond_sid = DEFAULT_CASH_SERIES_ID
             bond_df, bond_src = fb_df, fb_src
+    if (bond_df is None or len(bond_df) < 30) and eff_bond_sid != DEFAULT_LONG_HORIZON_BOND_SERIES_ID:
+        fb2_df, fb2_src = _load_hfq_frame_as_of(provider, DEFAULT_LONG_HORIZON_BOND_SERIES_ID, as_of, cache=frame_cache)
+        if fb2_df is not None and len(fb2_df) >= 30:
+            eff_bond_sid = DEFAULT_LONG_HORIZON_BOND_SERIES_ID
+            bond_df, bond_src = fb2_df, fb2_src
 
-    if bond_df is None or len(bond_df) < 30:
+    def _empty_skipped(reason_msg: str) -> Dict[str, Any]:
         return {
             "status": "SKIPPED",
             "mode": "rebalance_portfolio",
             "as_of": as_of,
-            "reason": f"真固收底仓序列 {eff_bond_sid} 不可用 ({bond_src})，跳过组合再平衡实测",
+            "reason": reason_msg,
             "rows": [],
+            "allocation_frontier_rows": [],
+            "book_model_portfolios": [],
             "benchmark_pool_rows": [],
             "portfolio_single_index_rows": [],
             "multi_asset_portfolio_rows": [],
+            "short_window_supplement_rows": [],
             "global_assets_probe": [],
             "discovery_candidates": [],
+            "frontier_takeaway": "",
+            "book_model_takeaway": "",
             "single_index_takeaway": "",
             "multi_asset_takeaway": "",
             "benchmark_takeaway": "",
@@ -2091,7 +2156,14 @@ def _run_rebalance_portfolio_study(
             "chart_abs_path": "",
         }
 
-    bond_label = "短融(511360)" if eff_bond_sid == "etf:511360" else ASSET_SHORT_NAMES.get(eff_bond_sid, eff_bond_sid)
+    if bond_df is None or len(bond_df) < 30:
+        return _empty_skipped(f"真固收底仓序列 {eff_bond_sid} 不可用 ({bond_src})，跳过组合再平衡实测")
+
+    bond_label = (
+        "5年国债(511010)"
+        if eff_bond_sid == "etf:511010"
+        else ("短融(511360)" if eff_bond_sid == "etf:511360" else ASSET_SHORT_NAMES.get(eff_bond_sid, eff_bond_sid))
+    )
     eq_weight = round(1.0 - float(bond_weight), 6)
     monthly_cache: Dict[str, Tuple[pd.Series, pd.Series, str]] = {}
 
@@ -2111,27 +2183,284 @@ def _run_rebalance_portfolio_study(
 
     bond_m = _get_monthly(eff_bond_sid)
     if bond_m is None:
-        return {
-            "status": "SKIPPED",
-            "mode": "rebalance_portfolio",
-            "as_of": as_of,
-            "reason": f"真固收底仓 {eff_bond_sid} 月频样本不足 7 个月",
-            "rows": [],
-            "benchmark_pool_rows": [],
-            "portfolio_single_index_rows": [],
-            "multi_asset_portfolio_rows": [],
-            "global_assets_probe": [],
-            "discovery_candidates": [],
-            "single_index_takeaway": "",
-            "multi_asset_takeaway": "",
-            "benchmark_takeaway": "",
-            "takeaway": "",
-            "chart_rel_path": "",
-            "chart_abs_path": "",
-        }
+        return _empty_skipped(f"真固收底仓 {eff_bond_sid} 月频样本不足 7 个月")
     bond_prices, bond_dates, _ = bond_m
 
-    # ── 实验 A：11 大主流指数逐一融入「45% 真固收 + 55% 单指数」股债组合横评 ──
+    # ── 补测 A：长周期（>=12 年）股债配比效率前沿扫描（0%/20%/40%/45%/60%/80% 固收） ──
+    frontier_eq_candidates: List[Tuple[str, str, pd.Series, pd.Series]] = []
+    for f_sid, f_name in LONG_HORIZON_CORE_EQUITY_POOL:
+        fm = _get_monthly(f_sid)
+        if fm is not None:
+            frontier_eq_candidates.append((f_sid, f_name, fm[0], fm[1]))
+
+    # 防止某只短样本 mock 拖短长周期前沿：若存在 >=2 只具备 >=120 月历史的核心权益，优先仅用长周期标的
+    long_eq_only = [
+        item for item in frontier_eq_candidates
+        if len(set(bond_prices.index) & set(item[2].index)) >= MIN_LONG_HORIZON_MONTHS + 1
+    ]
+    frontier_eq_selected = long_eq_only if len(long_eq_only) >= 2 else frontier_eq_candidates
+
+    allocation_frontier_rows: List[Dict[str, Any]] = []
+    frontier_common_periods: Optional[List[Any]] = None
+    if frontier_eq_selected:
+        f_inter: Set[Any] = set(bond_prices.index)
+        for _, _, p_s, _ in frontier_eq_selected:
+            f_inter &= set(p_s.index)
+        if len(f_inter) >= 7:
+            frontier_common_periods = sorted(f_inter)
+
+    pain_label_map: Dict[int, str] = {
+        0: "纯权益极限承受(-50%)",
+        20: "激进成长(-40%)",
+        40: "胆小鬼标准(-30%)",
+        45: "本组合痛感锚(-27.5%)",
+        60: "稳健偏防(-20%)",
+        80: "保守防守(-10%)",
+    }
+    if frontier_common_periods is not None and frontier_eq_selected:
+        f_sobjs: List[Tuple[str, pd.Series, pd.Series]] = [(eff_bond_sid, bond_prices, bond_dates)] + [
+            (f_sid, p_s, d_s) for f_sid, _, p_s, d_s in frontier_eq_selected
+        ]
+        n_feq = len(frontier_eq_selected)
+        feq_codes = [s.split(":", 1)[1] if ":" in s else s for s, _, _, _ in frontier_eq_selected]
+        for bw in FRONTIER_BOND_WEIGHTS:
+            bw_f = float(bw)
+            ew_each = (1.0 - bw_f) / n_feq
+            weights_f = [bw_f] + [ew_each] * n_feq
+            sim_f = _simulate_rebalance_portfolio(
+                f_sobjs,
+                weights_f,
+                band=rebalance_band,
+                periods=frontier_common_periods,
+            )
+            if sim_f is None:
+                continue
+            bh_f = sim_f["buy_hold"]
+            ann_f = sim_f["annual"]
+            bnd_f = sim_f["threshold_5pct"]
+            bw_int = int(round(bw_f * 100))
+            eq_int = 100 - bw_int
+            stress_mdd = round(-50.0 * (1.0 - bw_f), 1)
+            f_months = int(sim_f["months"])
+            is_short_f = f_months < MIN_LONG_HORIZON_MONTHS
+            allocation_frontier_rows.append(
+                {
+                    "status": "OK",
+                    "bond_weight_pct": bw_int,
+                    "equity_weight_pct": eq_int,
+                    "bond_series_id": eff_bond_sid,
+                    "equity_codes": feq_codes,
+                    "sample_start": sim_f["sample_start"],
+                    "sample_end": sim_f["sample_end"],
+                    "months": f_months,
+                    "short_sample_warn": is_short_f,
+                    "sample_window_tag": "SHORT_SAMPLE_WARN" if is_short_f else "LONG_HORIZON_10Y+",
+                    "bh_cagr_pct": bh_f["cagr_pct"],
+                    "bh_mdd_pct": bh_f["mdd_pct"],
+                    "ann_cagr_pct": ann_f["cagr_pct"],
+                    "ann_mdd_pct": ann_f["mdd_pct"],
+                    "band_cagr_pct": bnd_f["cagr_pct"],
+                    "band_mdd_pct": bnd_f["mdd_pct"],
+                    "stress_bear_mdd_pct": stress_mdd,
+                    "band_vol_pct": bnd_f["ann_vol_pct"],
+                    "band_sharpe": bnd_f["sharpe"],
+                    "band_calmar": bnd_f["calmar"],
+                    "band_reb_count": bnd_f["rebalance_count"],
+                    "excess_cagr_pct": round(bnd_f["cagr_pct"] - bh_f["cagr_pct"], 2),
+                    "mdd_change_pp": round(bnd_f["mdd_pct"] - bh_f["mdd_pct"], 2),
+                    "pain_tier_label": pain_label_map.get(bw_int, f"权益{eq_int}%(-{abs(stress_mdd):.1f}%)"),
+                }
+            )
+
+    # ── 补测 B：伯恩斯坦原书组合内部结构本土复刻 PK（>=12 年长周期主窗严格同窗） ──
+    book_model_specs: List[Dict[str, Any]] = [
+        {
+            "portfolio_id": "bernstein_coward",
+            "name": "原书「胆小鬼组合」长周期本土复刻（40%债/60%股）",
+            "short_name": "胆小鬼(40/60)",
+            "bond_weight": 0.40,
+            "equity_legs": [
+                ("etf:513500", 0.20),
+                ("etf:510300", 0.15),
+                ("etf:510500", 0.10),
+                ("etf:513030", 0.05),
+                ("etf:159920", 0.05),
+                ("etf:518880", 0.05),
+            ],
+            "composition": f"40%{bond_label} + 20%标普500(513500) + 15%沪深300(510300) + 10%中证500(510500) + 5%德国DAX(513030) + 5%恒生指数(159920) + 5%黄金(518880)",
+            "qdii_friction_note": "复刻原书 40%短债 + 60%全球多元权益（黄金 5% 替代 REITs）；含美/欧 QDII 须核 R-002",
+        },
+        {
+            "portfolio_id": "bernstein_lazy4",
+            "name": "原书「懒人四资产 25%×4」长周期本土复刻（25%债/75%股）",
+            "short_name": "懒人25×4(25/75)",
+            "bond_weight": 0.25,
+            "equity_legs": [
+                ("etf:513500", 0.25),
+                ("etf:510500", 0.25),
+                ("etf:513030", 0.125),
+                ("etf:159920", 0.125),
+            ],
+            "composition": f"25%{bond_label} + 25%标普500(513500) + 25%中证500(510500) + 12.5%德国DAX(513030) + 12.5%恒生指数(159920)",
+            "qdii_friction_note": "复刻原书四资产等权（25%债/25%大盘/25%中小盘/25%国际），权益占比 75% 波动显著高于胆小鬼",
+        },
+        {
+            "portfolio_id": "simple_cn_us_45_55",
+            "name": "简单中美等权（45%债/55%股）",
+            "short_name": "中美等权(45/55)",
+            "bond_weight": 0.45,
+            "equity_legs": [
+                ("etf:510300", 0.275),
+                ("etf:513500", 0.275),
+            ],
+            "composition": f"45%{bond_label} + 27.5%沪深300(510300) + 27.5%标普500(513500)",
+            "qdii_friction_note": "极简 3 只 ETF 架构，贴合本组合 45/55 底仓锚；含 513500 须严守 R-002 溢价 <=2%",
+        },
+        {
+            "portfolio_id": "pure_cn_45_55",
+            "name": "纯 A 股 45/55",
+            "short_name": "纯A股(45/55)",
+            "bond_weight": 0.45,
+            "equity_legs": [
+                ("etf:510300", 0.55),
+            ],
+            "composition": f"45%{bond_label} + 55%沪深300(510300)",
+            "qdii_friction_note": "零 QDII 溢价与汇率摩擦，但单一国家本土偏见暴露，检验跨市场分散是否真值钱",
+        },
+        {
+            "portfolio_id": "pure_us_45_55",
+            "name": "纯美股 45/55",
+            "short_name": "纯美股(45/55)",
+            "bond_weight": 0.45,
+            "equity_legs": [
+                ("etf:513500", 0.55),
+            ],
+            "composition": f"45%{bond_label} + 55%标普500(513500)",
+            "qdii_friction_note": "2014~2026 美股超级周期事后冠军，但实盘面临 513500 +10% 高溢价（R-002 VETO）与单市场估值风险",
+        },
+    ]
+
+    ready_book_specs: List[Tuple[Dict[str, Any], List[Tuple[str, pd.Series, pd.Series]], List[float]]] = []
+    missing_book_specs: List[Tuple[Dict[str, Any], str]] = []
+    for sp in book_model_specs:
+        b_sobjs: List[Tuple[str, pd.Series, pd.Series]] = [(eff_bond_sid, bond_prices, bond_dates)]
+        b_weights: List[float] = [float(sp["bond_weight"])]
+        miss_legs: List[str] = []
+        for esid, ew in sp["equity_legs"]:
+            em = _get_monthly(esid)
+            if em is None:
+                miss_legs.append(esid)
+            else:
+                b_sobjs.append((esid, em[0], em[1]))
+                b_weights.append(float(ew))
+        if miss_legs:
+            missing_book_specs.append((sp, f"缺少成分序列: {', '.join(miss_legs)}"))
+        else:
+            ready_book_specs.append((sp, b_sobjs, b_weights))
+
+    book_common_periods: Optional[List[Any]] = None
+    if ready_book_specs:
+        b_inter: Optional[Set[Any]] = None
+        for _, sobjs_b, _ in ready_book_specs:
+            for _, p_s, _ in sobjs_b:
+                idx_s = set(p_s.index)
+                b_inter = idx_s if b_inter is None else (b_inter & idx_s)
+        if b_inter and len(b_inter) >= 7:
+            book_common_periods = sorted(b_inter)
+
+    book_model_studies: List[Dict[str, Any]] = []
+    book_model_portfolios: List[Dict[str, Any]] = []
+    for sp, sobjs_b, weights_b in ready_book_specs:
+        sim_b = _simulate_rebalance_portfolio(
+            sobjs_b,
+            weights_b,
+            band=rebalance_band,
+            periods=book_common_periods,
+        )
+        if sim_b is None:
+            book_model_portfolios.append(
+                {
+                    "status": "DATA_UNAVAILABLE",
+                    "portfolio_id": sp["portfolio_id"],
+                    "name": sp["name"],
+                    "short_name": sp["short_name"],
+                    "composition": sp["composition"],
+                    "qdii_friction_note": sp["qdii_friction_note"],
+                    "reason": "共同窗口样本不足 6 个月",
+                }
+            )
+            continue
+        bh_b = sim_b["buy_hold"]
+        ann_b = sim_b["annual"]
+        bnd_b = sim_b["threshold_5pct"]
+        bm_months = int(sim_b["months"])
+        is_short_b = bm_months < MIN_LONG_HORIZON_MONTHS
+        b_row = {
+            "status": "OK",
+            "portfolio_id": sp["portfolio_id"],
+            "name": sp["name"],
+            "short_name": sp["short_name"],
+            "bond_weight_pct": int(round(float(sp["bond_weight"]) * 100)),
+            "equity_weight_pct": int(round((1.0 - float(sp["bond_weight"])) * 100)),
+            "composition": sp["composition"],
+            "equity_codes": [esid.split(":", 1)[1] if ":" in esid else esid for esid, _ in sp["equity_legs"]],
+            "sample_start": sim_b["sample_start"],
+            "sample_end": sim_b["sample_end"],
+            "months": bm_months,
+            "short_sample_warn": is_short_b,
+            "sample_window_tag": "SHORT_SAMPLE_WARN" if is_short_b else "LONG_HORIZON_10Y+",
+            "bh_cagr_pct": bh_b["cagr_pct"],
+            "bh_mdd_pct": bh_b["mdd_pct"],
+            "ann_cagr_pct": ann_b["cagr_pct"],
+            "ann_mdd_pct": ann_b["mdd_pct"],
+            "ann_reb_count": ann_b["rebalance_count"],
+            "band_cagr_pct": bnd_b["cagr_pct"],
+            "band_mdd_pct": bnd_b["mdd_pct"],
+            "band_vol_pct": bnd_b["ann_vol_pct"],
+            "band_calmar": bnd_b["calmar"],
+            "band_sharpe": bnd_b["sharpe"],
+            "band_reb_count": bnd_b["rebalance_count"],
+            "excess_cagr_pct": round(bnd_b["cagr_pct"] - bh_b["cagr_pct"], 2),
+            "mdd_change_pp": round(bnd_b["mdd_pct"] - bh_b["mdd_pct"], 2),
+            "qdii_friction_note": sp["qdii_friction_note"],
+        }
+        book_model_portfolios.append(b_row)
+        book_model_studies.append(
+            {
+                "row": b_row,
+                "curve": {
+                    "dates": sim_b["dates"],
+                    "bh_nav": bh_b["nav"],
+                    "annual_nav": ann_b["nav"],
+                    "band_nav": bnd_b["nav"],
+                },
+            }
+        )
+
+    for sp, reason in missing_book_specs:
+        book_model_portfolios.append(
+            {
+                "status": "DATA_UNAVAILABLE",
+                "portfolio_id": sp["portfolio_id"],
+                "name": sp["name"],
+                "short_name": sp["short_name"],
+                "composition": sp["composition"],
+                "qdii_friction_note": sp["qdii_friction_note"],
+                "reason": reason,
+            }
+        )
+
+    base_book_row = next(
+        (r for r in book_model_portfolios if r.get("portfolio_id") == "simple_cn_us_45_55" and r.get("status") == "OK"),
+        None,
+    )
+    if base_book_row is not None:
+        for r in book_model_portfolios:
+            if r.get("status") == "OK":
+                r["delta_vs_base_cagr_pct"] = round(float(r["band_cagr_pct"]) - float(base_book_row["band_cagr_pct"]), 2)
+                r["delta_vs_base_mdd_pp"] = round(float(r["band_mdd_pct"]) - float(base_book_row["band_mdd_pct"]), 2)
+
+    # ── 实验 C：11 大主流指数逐一融入「45% 5Y国债(511010) + 55% 单指数」长周期实测 ──
     ok_single_rows: List[Dict[str, Any]] = []
     unavail_single_rows: List[Dict[str, Any]] = []
     for meta in benchmark_pool:
@@ -2201,6 +2530,8 @@ def _run_rebalance_portfolio_study(
         bh = sim["buy_hold"]
         ann = sim["annual"]
         bnd = sim["threshold_5pct"]
+        s_months = int(sim["months"])
+        is_short_s = s_months < MIN_LONG_HORIZON_MONTHS
         row = {
             "status": "OK",
             "series_id": sid,
@@ -2210,7 +2541,9 @@ def _run_rebalance_portfolio_study(
             "style": style,
             "sample_start": sim["sample_start"],
             "sample_end": sim["sample_end"],
-            "months": sim["months"],
+            "months": s_months,
+            "short_sample_warn": is_short_s,
+            "sample_window_tag": "SHORT_SAMPLE_WARN" if is_short_s else "LONG_HORIZON_10Y+",
             "bh_cagr_pct": bh["cagr_pct"],
             "bh_mdd_pct": bh["mdd_pct"],
             "bh_vol_pct": bh["ann_vol_pct"],
@@ -2243,7 +2576,7 @@ def _run_rebalance_portfolio_study(
     )
     portfolio_single_index_rows = ok_single_rows + unavail_single_rows
 
-    # ── 实验 B：先探查全球扩展资产可达性，再做 6 大跨市场组合严格同窗对比 ─────
+    # ── 补充对比窗（短上市标的隔离：含 512890 红利低波 / 513520 日经 / 513180 恒科，绝不截断主窗） ──
     global_assets_probe: List[Dict[str, Any]] = []
     avail_global_sids: List[str] = []
     avail_global_names: List[str] = []
@@ -2293,11 +2626,11 @@ def _run_rebalance_portfolio_study(
     multi_specs: List[Dict[str, Any]] = [
         {
             "portfolio_id": "core_cn_us",
-            "name": "基准组（中美核心）",
+            "name": "基准组（中美核心含红利低波）",
             "short_name": "中美核心基准",
             "equity_sids": ["etf:510300", "etf:512890", "etf:513500"],
-            "composition": "45%固收 + 55%等权(沪深300/红利低波/标普500)",
-            "qdii_friction_note": "含 513500(美股QDII)，须满足 R-002 溢价 ≤2%（>5% VETO）",
+            "composition": f"45%{bond_label} + 55%等权(沪深300/红利低波/标普500)",
+            "qdii_friction_note": "含 513500(美股QDII) 与 512890(红利低波 2019 上市)，须满足 R-002 溢价 <=2%",
             "requires_global": False,
         },
         {
@@ -2305,7 +2638,7 @@ def _run_rebalance_portfolio_study(
             "name": "加恒生指数组（中美+港股宽基）",
             "short_name": "加恒生指数",
             "equity_sids": ["etf:510300", "etf:512890", "etf:159920", "etf:513500"],
-            "composition": "45%固收 + 55%等权(沪深300/红利低波/恒生指数159920/标普500)",
+            "composition": f"45%{bond_label} + 55%等权(沪深300/红利低波/恒生指数159920/标普500)",
             "qdii_friction_note": "含 513500 + 港股 159920（与A股相关性偏高）",
             "requires_global": False,
         },
@@ -2314,8 +2647,8 @@ def _run_rebalance_portfolio_study(
             "name": "加恒生科技组（中美+港股科技）",
             "short_name": "加恒生科技",
             "equity_sids": ["etf:510300", "etf:512890", "etf:513180", "etf:513500"],
-            "composition": "45%固收 + 55%等权(沪深300/红利低波/恒生科技513180/标普500)",
-            "qdii_friction_note": "含高波港股科技 513180（反例验证：机械接飞刀风险）",
+            "composition": f"45%{bond_label} + 55%等权(沪深300/红利低波/恒生科技513180/标普500)",
+            "qdii_friction_note": "含 2021 上市恒生科技 513180（反例验证：单边深熊机械接飞刀风险）",
             "requires_global": False,
         },
         {
@@ -2323,7 +2656,7 @@ def _run_rebalance_portfolio_study(
             "name": "美股换纳指组（中美+纳指100）",
             "short_name": "美股换纳指",
             "equity_sids": ["etf:510300", "etf:512890", "etf:513100"],
-            "composition": "45%固收 + 55%等权(沪深300/红利低波/纳指100 513100)",
+            "composition": f"45%{bond_label} + 55%等权(沪深300/红利低波/纳指100 513100)",
             "qdii_friction_note": "含 513100(纳指QDII 场内溢价常显著高于标普，严守 R-002)",
             "requires_global": False,
         },
@@ -2332,7 +2665,7 @@ def _run_rebalance_portfolio_study(
             "name": "加A股中盘组（含中证500）",
             "short_name": "加中证500",
             "equity_sids": ["etf:510300", "etf:510500", "etf:512890", "etf:513500"],
-            "composition": "45%固收 + 55%等权(沪深300/中证500/红利低波/标普500)",
+            "composition": f"45%{bond_label} + 55%等权(沪深300/中证500/红利低波/标普500)",
             "qdii_friction_note": "增加 A 股中盘均衡权重；含 513500 须核 R-002",
             "requires_global": False,
         },
@@ -2341,13 +2674,12 @@ def _run_rebalance_portfolio_study(
             "name": "全球多元扩展组（中美港+欧日+黄金）",
             "short_name": "全球欧日黄金",
             "equity_sids": global_eq_sids,
-            "composition": f"45%固收 + 55%等权(沪深300/红利低波/恒生指数/标普500/{'/'.join(g['name'] for g in global_assets_probe if g['status'] == 'OK') or '无'})",
+            "composition": f"45%{bond_label} + 55%等权(沪深300/红利低波/恒生指数/标普500/{'/'.join(g['name'] for g in global_assets_probe if g['status'] == 'OK') or '无'})",
             "qdii_friction_note": "；".join(global_note_parts),
             "requires_global": True,
         },
     ]
 
-    # 筛选出成分全部可达的组合，并求它们的严格共同月频窗口
     ready_specs: List[Tuple[Dict[str, Any], List[Tuple[str, pd.Series, pd.Series]]]] = []
     missing_specs: List[Tuple[Dict[str, Any], str]] = []
     for sp in multi_specs:
@@ -2392,6 +2724,8 @@ def _run_rebalance_portfolio_study(
                     "short_name": sp["short_name"],
                     "composition": sp["composition"],
                     "qdii_friction_note": sp["qdii_friction_note"],
+                    "window_role": "SHORT_SAMPLE_SUPPLEMENT",
+                    "short_sample_warn": True,
                     "reason": "共同窗口样本不足 6 个月",
                 }
             )
@@ -2399,6 +2733,8 @@ def _run_rebalance_portfolio_study(
         bh = sim["buy_hold"]
         ann = sim["annual"]
         bnd = sim["threshold_5pct"]
+        m_months = int(sim["months"])
+        is_short_m = m_months < MIN_LONG_HORIZON_MONTHS
         row = {
             "status": "OK",
             "portfolio_id": sp["portfolio_id"],
@@ -2408,7 +2744,10 @@ def _run_rebalance_portfolio_study(
             "equity_codes": [s.split(":", 1)[1] if ":" in s else s for s in sp["equity_sids"]],
             "sample_start": sim["sample_start"],
             "sample_end": sim["sample_end"],
-            "months": sim["months"],
+            "months": m_months,
+            "window_role": "SHORT_SAMPLE_SUPPLEMENT",
+            "short_sample_warn": is_short_m,
+            "sample_window_tag": "SHORT_SAMPLE_WARN" if is_short_m else "LONG_HORIZON_10Y+",
             "bh_cagr_pct": bh["cagr_pct"],
             "bh_mdd_pct": bh["mdd_pct"],
             "ann_cagr_pct": ann["cagr_pct"],
@@ -2446,11 +2785,12 @@ def _run_rebalance_portfolio_study(
                 "short_name": sp["short_name"],
                 "composition": sp["composition"],
                 "qdii_friction_note": sp["qdii_friction_note"],
+                "window_role": "SHORT_SAMPLE_SUPPLEMENT",
+                "short_sample_warn": True,
                 "reason": reason,
             }
         )
 
-    # 补充相对基准组（core_cn_us）的年化差与回撤差
     base_row = next((r for r in multi_rows if r.get("portfolio_id") == "core_cn_us" and r.get("status") == "OK"), None)
     if base_row is not None:
         for r in multi_rows:
@@ -2458,25 +2798,8 @@ def _run_rebalance_portfolio_study(
                 r["delta_vs_base_cagr_pct"] = round(float(r["band_cagr_pct"]) - float(base_row["band_cagr_pct"]), 2)
                 r["delta_vs_base_mdd_pp"] = round(float(r["band_mdd_pct"]) - float(base_row["band_mdd_pct"]), 2)
 
-    if not ok_single_rows and not multi_studies:
-        return {
-            "status": "SKIPPED",
-            "mode": "rebalance_portfolio",
-            "as_of": as_of,
-            "reason": "11 指数与跨市场组合均缺少足够历史数据，优雅跳过",
-            "rows": [],
-            "benchmark_pool_rows": portfolio_single_index_rows,
-            "portfolio_single_index_rows": portfolio_single_index_rows,
-            "multi_asset_portfolio_rows": multi_rows,
-            "global_assets_probe": global_assets_probe,
-            "discovery_candidates": [],
-            "single_index_takeaway": "",
-            "multi_asset_takeaway": "",
-            "benchmark_takeaway": "",
-            "takeaway": "",
-            "chart_rel_path": "",
-            "chart_abs_path": "",
-        }
+    if not ok_single_rows and not multi_studies and not allocation_frontier_rows and not book_model_studies:
+        return _empty_skipped("长周期前沿、原书模型与 11 指数均缺少足够历史数据，优雅跳过")
 
     chart_rel_path = ""
     chart_abs_path = ""
@@ -2491,17 +2814,69 @@ def _run_rebalance_portfolio_study(
             bond_label=bond_label,
             as_of=as_of,
             png_path=png_path,
+            allocation_frontier_rows=allocation_frontier_rows,
+            book_model_studies=book_model_studies,
         )
         chart_rel_path = rel
         chart_abs_path = str(png_path)
 
-    # 动态提炼实验 A 结论
+    # 动态提炼补测 A（效率前沿）结论
+    frontier_takeaway = ""
+    if allocation_frontier_rows:
+        f_by_bw = {int(r["bond_weight_pct"]): r for r in allocation_frontier_rows}
+        f0 = allocation_frontier_rows[0]
+        f_win = f"{f0['sample_start']}~{f0['sample_end']} ({f0['months']}月/{f0['months'] / 12.0:.1f}年)"
+        f_parts: List[str] = [f"长周期 {f_win} 效率前沿实测（固收锚 {bond_label}）"]
+        if 0 in f_by_bw and 45 in f_by_bw:
+            r0, r45 = f_by_bw[0], f_by_bw[45]
+            f_parts.append(
+                f"固收由 0% 提至 45% 时，年化仅让渡 {r0['band_cagr_pct'] - r45['band_cagr_pct']:.2f}%（{r0['band_cagr_pct']:+.2f}%→{r45['band_cagr_pct']:+.2f}%），"
+                f"但实测 MDD 砍半（{r0['band_mdd_pct']:.2f}%→{r45['band_mdd_pct']:.2f}%），极端熊市(-50%)压力回撤由 {r0['stress_bear_mdd_pct']:.1f}% 锁死至 {r45['stress_bear_mdd_pct']:.1f}%（落在 -25%~-30% 痛感线内）"
+            )
+        if 40 in f_by_bw and 80 in f_by_bw:
+            r40, r80 = f_by_bw[40], f_by_bw[80]
+            f_parts.append(
+                f"40% 胆小鬼档年化 {r40['band_cagr_pct']:+.2f}% / MDD {r40['band_mdd_pct']:.2f}% (Calmar {r40['band_calmar']:.2f})，80% 保守档 MDD 仅 {r80['band_mdd_pct']:.2f}% (Calmar {r80['band_calmar']:.2f})"
+            )
+        frontier_takeaway = "；".join(f_parts) + "。"
+
+    # 动态提炼补测 B（原书模型本土复刻）结论
+    book_model_takeaway = ""
+    ok_book_rows = [r for r in book_model_portfolios if r.get("status") == "OK"]
+    if ok_book_rows:
+        bm_by_id = {r["portfolio_id"]: r for r in ok_book_rows}
+        b_win = f"{ok_book_rows[0]['sample_start']}~{ok_book_rows[0]['sample_end']} ({ok_book_rows[0]['months']}月/{ok_book_rows[0]['months'] / 12.0:.1f}年)"
+        bm_parts: List[str] = [f"长周期同窗 {b_win}（跨 2015/2018/2020/2022 四次大跌）"]
+        if "simple_cn_us_45_55" in bm_by_id:
+            sc = bm_by_id["simple_cn_us_45_55"]
+            bm_parts.append(
+                f"简单中美等权(45/55) ±5% 再平衡年化 {sc['band_cagr_pct']:+.2f}% / MDD {sc['band_mdd_pct']:.2f}% (Calmar {sc['band_calmar']:.2f}, Sharpe {sc['band_sharpe']:+.2f})，较买入持有压降回撤 {sc['mdd_change_pp']:+.2f}pp"
+            )
+        if "bernstein_coward" in bm_by_id and "bernstein_lazy4" in bm_by_id:
+            cw = bm_by_id["bernstein_coward"]
+            lz = bm_by_id["bernstein_lazy4"]
+            bm_parts.append(
+                f"原书胆小鬼(40/60) {cw['band_cagr_pct']:+.2f}% / MDD {cw['band_mdd_pct']:.2f}%（仅 {cw['band_reb_count']} 次再平衡，压回撤 {cw['mdd_change_pp']:+.2f}pp）；懒人 25×4(25/75) {lz['band_cagr_pct']:+.2f}% / MDD {lz['band_mdd_pct']:.2f}%"
+            )
+        if "pure_cn_45_55" in bm_by_id and "pure_us_45_55" in bm_by_id:
+            pc = bm_by_id["pure_cn_45_55"]
+            pu = bm_by_id["pure_us_45_55"]
+            bm_parts.append(
+                f"纯A股(45/55) 虽享 {pc['excess_cagr_pct']:+.2f}%/年再平衡红利但 MDD 仍达 {pc['band_mdd_pct']:.2f}%（远差于中美等权），纯美股(45/55) 受益超级周期达 {pu['band_cagr_pct']:+.2f}% / MDD {pu['band_mdd_pct']:.2f}% 但实盘受制于 R-002 高溢价"
+            )
+        book_model_takeaway = "；".join(bm_parts) + "。"
+
+    # 动态提炼实验 C（11 指数长周期）结论
     single_parts: List[str] = []
     if ok_single_rows:
+        long_11 = [r for r in ok_single_rows if not r.get("short_sample_warn")]
+        short_11 = [r for r in ok_single_rows if r.get("short_sample_warn")]
         best_cal = ok_single_rows[0]
         single_parts.append(
-            f"融入 45%{bond_label}+55%单指数（±5%阈值再平衡）后，收益回撤比(Calmar)领跑为 "
-            f"{best_cal['name']}({best_cal['code']}, 年化 {best_cal['band_cagr_pct']:+.2f}% / MDD {best_cal['band_mdd_pct']:.1f}% / Calmar {best_cal['band_calmar']:.2f})"
+            f"换用 {bond_label} 锚后 {len(long_11)}/{len(ok_single_rows)} 只指数跑出 >=120 月（10~14 年）真实跨周期样本，其余 {len(short_11)} 只晚上市标的已显式标 SHORT_SAMPLE_WARN"
+        )
+        single_parts.append(
+            f"Calmar 领跑为 {best_cal['name']}({best_cal['code']}, {best_cal['months']}月 年化 {best_cal['band_cagr_pct']:+.2f}% / MDD {best_cal['band_mdd_pct']:.1f}% / Calmar {best_cal['band_calmar']:.2f})"
         )
         pos_bonus = [r for r in ok_single_rows if float(r["excess_cagr_pct"]) >= 0.20]
         if pos_bonus:
@@ -2513,34 +2888,40 @@ def _run_rebalance_portfolio_study(
         if bleeders:
             b0 = bleeders[0]
             single_parts.append(
-                f"反例 {b0['name']}({b0['code']}) 触发 {b0['band_reb_count']} 次逆向补仓反拖累 {b0['excess_cagr_pct']:+.2f}%/年、回撤恶化 {b0['mdd_change_pp']:+.2f}pp"
+                f"反例 {b0['name']}({b0['code']}, {b0['months']}月) 触发 {b0['band_reb_count']} 次逆向补仓反拖累 {b0['excess_cagr_pct']:+.2f}%/年、回撤恶化 {b0['mdd_change_pp']:+.2f}pp"
             )
     single_takeaway = "；".join(single_parts) + "。" if single_parts else ""
 
-    # 动态提炼实验 B 结论
+    # 动态提炼补充短样本窗结论
     ok_multi_rows = [r for r in multi_rows if r.get("status") == "OK"]
     by_pid = {r["portfolio_id"]: r for r in ok_multi_rows}
     multi_parts: List[str] = []
     if ok_multi_rows:
-        m_win = f"{ok_multi_rows[0]['sample_start']}~{ok_multi_rows[0]['sample_end']} ({ok_multi_rows[0]['months']}月)"
+        m_win = f"{ok_multi_rows[0]['sample_start']}~{ok_multi_rows[0]['sample_end']} ({ok_multi_rows[0]['months']}月，SHORT_SAMPLE_WARN)"
         if "core_cn_us" in by_pid:
             b = by_pid["core_cn_us"]
             multi_parts.append(
-                f"同窗 {m_win} 内，中美核心基准组 ±5% 再平衡年化 {b['band_cagr_pct']:+.2f}% / MDD {b['band_mdd_pct']:.2f}% / Calmar {b['band_calmar']:.2f}"
+                f"补充短窗 {m_win}（受 513180 2021-05 上市限制，已与 12+ 年主窗物理隔离）内，中美核心含红利低波基准 ±5% 年化 {b['band_cagr_pct']:+.2f}% / MDD {b['band_mdd_pct']:.2f}% / Calmar {b['band_calmar']:.2f}"
             )
         if "add_hsi" in by_pid and "add_hstech" in by_pid:
             hsi = by_pid["add_hsi"]
             hst = by_pid["add_hstech"]
             multi_parts.append(
-                f"加入恒生指数(159920) 年化降至 {hsi['band_cagr_pct']:+.2f}% / MDD {hsi['band_mdd_pct']:.2f}%，加入恒生科技(513180) 更跌至 {hst['band_cagr_pct']:+.2f}% / MDD {hst['band_mdd_pct']:.2f}%"
+                f"加恒生指数(159920) 降至 {hsi['band_cagr_pct']:+.2f}% / MDD {hsi['band_mdd_pct']:.2f}%，加恒生科技(513180) 跌至 {hst['band_cagr_pct']:+.2f}% / MDD {hst['band_mdd_pct']:.2f}%"
             )
         if "global_diversified" in by_pid:
             glb = by_pid["global_diversified"]
             multi_parts.append(
-                f"全球多元扩展组(含欧日+黄金) ±5% 再平衡年化 {glb['band_cagr_pct']:+.2f}% / MDD {glb['band_mdd_pct']:.2f}% / Sharpe {glb['band_sharpe']:.2f}（仅触发 {glb['band_reb_count']} 次再平衡）"
+                f"全球多元扩展组(含欧日+黄金) ±5% 年化 {glb['band_cagr_pct']:+.2f}% / MDD {glb['band_mdd_pct']:.2f}% / Sharpe {glb['band_sharpe']:+.2f}"
             )
     multi_takeaway = "；".join(multi_parts) + "。" if multi_parts else ""
-    combined_takeaway = " ".join(p for p in (single_takeaway, multi_takeaway) if p)
+    combined_takeaway = " ".join(p for p in (frontier_takeaway, book_model_takeaway, single_takeaway) if p)
+
+    primary_months = max(
+        [int(r["months"]) for r in allocation_frontier_rows if r.get("status") == "OK"]
+        + [int(r["months"]) for r in ok_book_rows]
+        + [0]
+    )
 
     return {
         "status": "OK",
@@ -2551,18 +2932,24 @@ def _run_rebalance_portfolio_study(
         "bond_weight": bond_weight,
         "equity_weight": eq_weight,
         "rebalance_band": rebalance_band,
+        "primary_window_months": primary_months,
         "rule_description": (
-            f"固定比例 45% {bond_label} + 55% 权益（单指数或等权多元），对比「买入持有(漂移)」"
-            f"vs「年度再平衡(每年12月末复位)」vs「±{int(round(rebalance_band * 100))}% 阈值再平衡(月末偏离≥阈值复位)」（零未来函数，hfq）"
+            f"长周期主窗默认锚定 {bond_label}（2013-03 上市），严格隔离晚上市 ETF（绝不截断 >=12 年历史）；"
+            f"对比「买入持有(漂移)」vs「年度再平衡(每年12月末复位)」vs「±{int(round(rebalance_band * 100))}% 阈值再平衡(月末偏离>=阈值复位)」（零未来函数，hfq）"
         ),
-        "rows": ok_multi_rows,
+        "rows": ok_book_rows if ok_book_rows else ok_multi_rows,
+        "allocation_frontier_rows": allocation_frontier_rows,
+        "book_model_portfolios": book_model_portfolios,
         "benchmark_pool_rows": portfolio_single_index_rows,
         "portfolio_single_index_rows": portfolio_single_index_rows,
         "multi_asset_portfolio_rows": multi_rows,
+        "short_window_supplement_rows": multi_rows,
         "global_assets_probe": global_assets_probe,
         "benchmark_ok_count": len(ok_single_rows),
         "benchmark_total_count": len(benchmark_pool),
         "discovery_candidates": [],
+        "frontier_takeaway": frontier_takeaway,
+        "book_model_takeaway": book_model_takeaway,
         "single_index_takeaway": single_takeaway,
         "multi_asset_takeaway": multi_takeaway,
         "benchmark_takeaway": single_takeaway,

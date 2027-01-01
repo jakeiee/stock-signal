@@ -78,6 +78,7 @@ from decision_ops.sync_service import (
     extract_record_id_from_response,
     load_sync_config,
 )
+from research_loop.brief_linter import lint_research_brief
 from research_loop.gating import (
     DEFAULT_DECISION_SYNC_PATH,
     DEFAULT_TARGET_PORTFOLIO_PATH,
@@ -243,6 +244,7 @@ def _validate_scout_item(item: Mapping[str, Any]) -> Tuple[Optional[Dict[str, An
         "core_thesis": core_thesis,
         "executable_rules": executable_rules,
         "claim_comparisons": claim_comparisons,
+        "book_reference_md": _clean_text(item.get("book_reference_md")),
         "retained_evidence": _clean_text(item.get("retained_evidence")),
         "counterexamples_limits": _clean_text(item.get("counterexamples_limits")),
         "falsification_condition": _clean_text(item.get("falsification_condition")),
@@ -291,6 +293,8 @@ def _build_canonical_article(item: Mapping[str, Any]) -> CanonicalArticle:
         raw_meta["executable_rules"] = list(item["executable_rules"])
     if item.get("claim_comparisons"):
         raw_meta["claim_comparisons"] = list(item["claim_comparisons"])
+    if item.get("book_reference_md"):
+        raw_meta["book_reference_md"] = str(item["book_reference_md"])
     if item.get("redteam_review"):
         raw_meta["redteam_review"] = dict(item["redteam_review"])
 
@@ -432,13 +436,15 @@ def _parse_redteam_payload(raw_payload: Any) -> List[Tuple[str, Dict[str, Any]]]
             rt_dict = {
                 k: v
                 for k, v in obj.items()
-                if k not in ("article_id", "executable_rules", "claim_comparisons", "chart_mode")
+                if k not in ("article_id", "executable_rules", "claim_comparisons", "book_reference_md", "chart_mode")
             }
         bundle: Dict[str, Any] = {"redteam_review": rt_dict}
         if obj.get("executable_rules") is not None:
             bundle["executable_rules"] = normalize_executable_rules(obj.get("executable_rules"))
         if obj.get("claim_comparisons") is not None:
             bundle["claim_comparisons"] = normalize_claim_comparisons(obj.get("claim_comparisons"))
+        if obj.get("book_reference_md") is not None:
+            bundle["book_reference_md"] = str(obj.get("book_reference_md") or "").strip()
         if obj.get("chart_mode"):
             bundle["chart_mode"] = str(obj["chart_mode"]).strip()
         return bundle
@@ -475,6 +481,7 @@ def attach_redteam_batch(
     dry_run: bool = False,
     with_chart: bool = True,
     chart_mode: str = "auto",
+    strict_lint: bool = False,
     series_provider: Optional[SeriesProviderProtocol] = None,
 ) -> Dict[str, Any]:
     """两步真数据红队模式：从 SQLite 读取已有简报、注入脱敏红队与可选反方实测图、更新 DB 并重渲染 Markdown（严格 0 写飞书表 1）。"""
@@ -526,11 +533,13 @@ def attach_redteam_batch(
                 raw_review = raw_entry["redteam_review"]
                 entry_rules = raw_entry.get("executable_rules")
                 entry_comparisons = raw_entry.get("claim_comparisons")
+                entry_book_ref = raw_entry.get("book_reference_md")
                 entry_chart_mode = str(raw_entry.get("chart_mode") or chart_mode)
             else:
                 raw_review = raw_entry
                 entry_rules = None
                 entry_comparisons = None
+                entry_book_ref = None
                 entry_chart_mode = chart_mode
             try:
                 brief = attach_redteam_review_to_stored_brief(
@@ -542,6 +551,7 @@ def attach_redteam_batch(
                     persist_db=not dry_run,
                     executable_rules=entry_rules,
                     claim_comparisons=entry_comparisons,
+                    book_reference_md=entry_book_ref,
                     with_chart=with_chart,
                     chart_mode=entry_chart_mode,
                     provider=effective_provider,
@@ -583,6 +593,12 @@ def attach_redteam_batch(
                 counts["updated"] += 1
             rt = brief.redteam_review or {}
             cf = brief.counterfactual_study if isinstance(brief.counterfactual_study, Mapping) else {}
+            lint_rep = lint_research_brief(
+                brief,
+                brief.summary_md,
+                require_native_redteam=True,
+                require_chart=bool(with_chart and not dry_run),
+            )
             item_results.append(
                 {
                     "article_id": brief.article_id,
@@ -596,18 +612,32 @@ def attach_redteam_batch(
                     "brief_path": brief.markdown_path,
                     "chart_path": cf.get("chart_abs_path") or None,
                     "chart_rel_path": cf.get("chart_rel_path") or None,
+                    "lint_report": lint_rep.to_dict(),
                 }
             )
 
+    lint_reports = [it["lint_report"] for it in item_results if isinstance(it.get("lint_report"), Mapping)]
+    lint_passed_n = sum(1 for lr in lint_reports if lr.get("passed"))
+    lint_failed_n = len(lint_reports) - lint_passed_n
+    lint_summary = {
+        "total": len(lint_reports),
+        "passed": lint_passed_n,
+        "failed": lint_failed_n,
+        "all_passed": lint_failed_n == 0,
+    }
     ok = counts["total"] > 0 and counts["not_found"] == 0 and counts["invalid"] == 0
+    if strict_lint and lint_failed_n > 0:
+        ok = False
     return {
         "ok": ok,
         "mode": "attach_redteam",
         "dry_run": dry_run,
         "with_chart": with_chart,
+        "strict_lint": strict_lint,
         "db_path": str(db_file),
         "db_written": not dry_run and counts["updated"] > 0,
         "counts": counts,
+        "lint_summary": lint_summary,
         "items": item_results,
     }
 
@@ -624,6 +654,7 @@ def ingest_scout_batch(
     as_of: Optional[str] = None,
     allow_live_qdii: bool = False,
     with_chart: bool = True,
+    strict_lint: bool = False,
     adapter_mode: str = "auto",
     lark_cli_bin: Optional[str] = None,
     sync_service: Optional[DecisionSyncService] = None,
@@ -926,25 +957,51 @@ def ingest_scout_batch(
             brief_by_aid = {
                 str(b.get("article_id")): b for b in (verify_summary.get("briefs") or [])
             }
-            for _, art, entry, _ in passed_for_verify:
+            for _, art, entry, rt_inline in passed_for_verify:
                 b = brief_by_aid.get(art.article_id)
                 if b:
                     entry["brief_id"] = b.get("brief_id")
                     entry["brief_path"] = b.get("markdown_path")
                     entry["verdict"] = b.get("verdict")
                     entry["llm_redteam_status"] = b.get("llm_redteam_status")
+                    md_path_s = str(b.get("markdown_path") or "")
+                    md_txt = Path(md_path_s).read_text(encoding="utf-8") if md_path_s and Path(md_path_s).is_file() else ""
+                    lint_rep = lint_research_brief(
+                        b,
+                        md_txt,
+                        require_native_redteam=bool(rt_inline is not None),
+                        require_chart=bool(with_chart and b.get("counterfactual_study")),
+                    )
+                    entry["lint_report"] = lint_rep.to_dict()
             counts["verified"] = int(verify_summary.get("verified_count") or 0)
 
+    lint_reports = [it["lint_report"] for it in item_results if isinstance(it.get("lint_report"), Mapping)]
+    lint_passed_n = sum(1 for lr in lint_reports if lr.get("passed"))
+    lint_failed_n = len(lint_reports) - lint_passed_n
+    lint_summary = (
+        {
+            "total": len(lint_reports),
+            "passed": lint_passed_n,
+            "failed": lint_failed_n,
+            "all_passed": lint_failed_n == 0,
+        }
+        if lint_reports
+        else None
+    )
+    overall_ok = not (strict_lint and lint_failed_n > 0)
+
     return {
-        "ok": True,
+        "ok": overall_ok,
         "as_of": as_of_date,
         "dry_run": dry_run,
         "no_feishu": no_feishu,
         "run_verify": run_verify,
         "allow_live_qdii": allow_live_qdii,
+        "strict_lint": strict_lint,
         "db_path": str(db_path),
         "db_written": not dry_run,
         "counts": counts,
+        "lint_summary": lint_summary,
         "items": item_results,
         "verify": {
             "verified_count": verify_summary.get("verified_count", 0),
@@ -968,10 +1025,17 @@ def _print_human_summary(result: Mapping[str, Any]) -> None:
             f"invalid={c.get('invalid', 0)} feishu_written={c.get('feishu_written', 0)}"
         )
         for item in result.get("items") or []:
+            lr = item.get("lint_report") if isinstance(item.get("lint_report"), Mapping) else None
+            lint_s = (
+                f" | lint={lr.get('passed_count')}/{lr.get('total_count')} "
+                f"({'PASS' if lr.get('passed') else 'FAIL:' + ','.join(lr.get('failed_rule_ids') or [])})"
+                if lr
+                else ""
+            )
             print(
                 f"  - [{item.get('status')}] {item.get('article_id')} | "
                 f"redteam={item.get('llm_redteam_status') or '-'} | "
-                f"grade={item.get('confidence_grade') or '-'} | brief={item.get('brief_path') or '-'}"
+                f"grade={item.get('confidence_grade') or '-'}{lint_s} | brief={item.get('brief_path') or '-'}"
             )
         return
 
@@ -1072,6 +1136,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_false",
         help="关闭反方实测回测与 PNG 对比图生成",
     )
+    parser.add_argument(
+        "--strict-lint",
+        action="store_true",
+        help="启用递归进化 6 项机检硬门禁（research_loop.brief_linter）：任意简报 LINT-01~06 未全通过时返回非零退出码",
+    )
     parser.add_argument("--lark-cli-bin", default=None, help="显式指定 lark-cli 可执行文件路径")
     parser.add_argument("--json", action="store_true", dest="as_json", help="以 JSON 格式输出完整结果")
     return parser
@@ -1136,6 +1205,7 @@ def main(
             briefs_output_dir=args.briefs_dir,
             dry_run=args.dry_run,
             with_chart=args.with_chart,
+            strict_lint=args.strict_lint,
             series_provider=series_provider,
         )
         if args.as_json:
@@ -1166,6 +1236,7 @@ def main(
         as_of=args.as_of,
         allow_live_qdii=args.live_qdii,
         with_chart=args.with_chart,
+        strict_lint=args.strict_lint,
         adapter_mode=args.adapter,
         lark_cli_bin=args.lark_cli_bin,
         sync_service=sync_service,

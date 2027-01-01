@@ -26,3 +26,13 @@ description: stock-signal 架构分层、飞书双模防火墙、CI 洁净检出
   1. 关键展示列（如 `核心主张`、`可保留的证据`、`反例与局限`、原文链接）非空且无裸 URL/导语垃圾；
   2. 内容信噪比符合用户偏好（如法定基金合同/托管协议不得混入策略干货阅读收件箱）。
 - 任何用户纠偏触发后，必须同步补齐回归单测并将新约束沉淀回规则或配置。
+
+## 5. 投研简报递归进化机检门禁（`brief_linter` 硬约束）
+- 凡生成或刷新 Stage 2 投研核验简报（尤其是经典书单拆解与策略类简报），必须通过确定性机检 `research_loop.brief_linter.lint_research_brief` 全 6 项门禁（`LINT-01`~`LINT-06`）：
+  1. `LINT-01`：必须含非空 `executable_rules`，且清晰隔离原书原始规则与本土化实盘约束（不得偷梁换柱）；
+  2. `LINT-02`：主策略回测窗口须 `>= 120` 个月（10 年，落实 R-007），长周期主窗默认锚定 `etf:511010`（5Y 国债），严禁被晚上市 ETF（如 `511360`/`513180`/`512890`）静默截断；晚上市标的须隔离在补充短样本窗并显式标 `SHORT_SAMPLE_WARN`；
+  3. `LINT-03`：策略类简报（再平衡/均线/配置/风险平价）`counterfactual_study.mode` 禁止退化为 `asset_compare` 单资产表；
+  4. `LINT-04`：配置/再平衡类简报正文必须展示明确的内部权重分配与痛感线/效率前沿参数由来；
+  5. `LINT-05`：读者体验与零冗余（无独立重复 R-002 章节、`SpecV1` 折叠在 `<details>` 内、摘要无裸 URL、原生红队禁现 `LLM_DISABLED_BY_CONFIG`、PNG 对比图实存非空且需视觉核验无遮挡乱码）；
+  6. `LINT-06`：数据溯源完整性（`DATA_UNAVAILABLE` 严禁填 0）。
+- **检测命令**：`PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --attach-redteam <json> --strict-lint --json`（6/6 PASS 方可交付）且新发现的缺陷必须沉淀为代码门禁与单测。
