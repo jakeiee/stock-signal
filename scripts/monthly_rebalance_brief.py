@@ -298,6 +298,7 @@ def build_monthly_brief(
             )
         )
     )
+    h20269_zone = classify_h20269_zone(h20269_px, h20269_val, h20269_buy_triggered)
 
     # 生成本月最多 2 笔建议（遵循观察期与真固收下限红线）
     actions: List[str] = []
@@ -328,7 +329,7 @@ def build_monthly_brief(
         for r in holding_rows:
             if r["code"] in exit_codes and (r["pnl_pct"] is not None and r["pnl_pct"] >= -10.0) and len(actions) < 2:
                 actions.append(
-                    f"【减仓/清仓】清出 {r['code']} {r['name']}（现占 {r['weight_pct']:.2f}%，浮亏 {r['pnl_pct']:+.1f}%）→ 资金转入 511360 短融。"
+                    f"【减仓/清仓】清出 {r['code']} {r['name']}（现占 {r['weight_pct']:.2f}%，{_format_pnl_label(r['pnl_pct'])}）→ 资金转入 511360 短融。"
                 )
         for r in candidates_to_trim:
             if len(actions) >= 2:
@@ -382,11 +383,15 @@ def build_monthly_brief(
             "510300": {
                 "price": (etf_trends.get("510300") or {}).get("price"),
                 "valuation": csi300_val,
+                "signal_zone": csi300_val.get("signal_zone", "DATA_UNAVAILABLE"),
+                "buy_rule": "5Y贵度≤25% 或 PB≤1.25",
                 "triggered": csi300_buy_triggered,
             },
             "512890": {
                 "price": h20269_px,
                 "valuation": h20269_val,
+                "signal_zone": h20269_zone,
+                "buy_rule": "价≤1.213 / PE2≤7.20 / 股息≥5.1%",
                 "triggered": h20269_buy_triggered,
             },
             "511360": {"price": (etf_trends.get("511360") or {}).get("price")},
@@ -459,7 +464,7 @@ def render_brief_markdown(brief: Dict[str, Any]) -> str:
         "## 三、永续宽基估值买点与宏观锚（严格 `R-004` / `R-007` 口径）",
         "",
         f"- **510300 沪深300**：现价 `{c3['price'] or 'DATA_UNAVAILABLE'}` ｜ PE=`{c3v.get('pe')}` PB=`{c3v.get('pb')}` ERP=`{c3v.get('erp_pct')}%` ｜ **5Y `PB+ERP` 贵度=`{c3v.get('pb_erp_5y_expensiveness')}%`**（{c3v.get('signal_zone')}）→ {'🟢 已触发买点' if c3['triggered'] else '⏸️ 未触发'}",
-        f"- **512890 红利低波**：现价 `{hd['price'] or 'DATA_UNAVAILABLE'}` ｜ 中证官方调和 **PE2=`{hdv.get('pe2')}`** / **股息率2=`{hdv.get('dy2')}%`**（`{hdv.get('date') or 'N/A'}`）→ {'🟢 已触发买点' if hd['triggered'] else '⏸️ 未触发（禁追高）'}",
+        f"- **512890 红利低波**：现价 `{hd['price'] or 'DATA_UNAVAILABLE'}` ｜ 中证官方调和 **PE2=`{hdv.get('pe2')}`** / **股息率2=`{hdv.get('dy2')}%`**（`{hdv.get('date') or 'N/A'}`，{hd.get('signal_zone', 'N/A')}；买点：`{hd.get('buy_rule', '')}`）→ {'🟢 已触发买点' if hd['triggered'] else '⏸️ 未触发（禁追高）'}",
         f"- **宏观参考锚**：美国 10Y 实际利率 `DFII10={mc.get('dfii10', 'DATA_UNAVAILABLE')}%`（`{mc.get('dfii10_date', 'N/A')}`）｜ 美元指数 `DXY={mc.get('dxy', 'DATA_UNAVAILABLE')}`（`{mc.get('dxy_date', 'N/A')}`）｜ 短融 `511360={brief['core_buy_monitors']['511360']['price']}`",
         "",
     ])
@@ -478,8 +483,81 @@ def render_brief_markdown(brief: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_pnl_label(pnl_pct: Optional[float]) -> str:
+    """将浮盈亏百分比转为自然中文（负值显式写作「浮亏」，避免「浮盈 -11.1%」歧义）。"""
+    if pnl_pct is None:
+        return "N/A"
+    if pnl_pct < 0:
+        return f"浮亏 {abs(pnl_pct):.1f}%"
+    if pnl_pct > 0:
+        return f"浮盈 {pnl_pct:.1f}%"
+    return "平本 0.0%"
+
+
+def classify_h20269_zone(
+    price: Optional[float],
+    h20269_val: Dict[str, Any],
+    triggered: bool,
+) -> str:
+    """为 512890 红利低波计算当前所处估值/价格带（与沪深300中性观望带口径对称）。"""
+    if triggered:
+        return "低估买区(已触发)"
+    pe2 = h20269_val.get("pe2") if h20269_val.get("available") else None
+    dy2 = h20269_val.get("dy2") if h20269_val.get("available") else None
+    if price is None and pe2 is None and dy2 is None:
+        return "DATA_UNAVAILABLE"
+    if (pe2 is not None and pe2 >= 8.0) or (dy2 is not None and dy2 < 4.5) or (price is not None and price >= 1.30):
+        return "高位禁追区"
+    if price is not None and price > 1.213:
+        gap_pct = (price / 1.213 - 1.0) * 100.0
+        return f"偏高观望带(距买点+{gap_pct:.1f}%)"
+    return "偏高观望带"
+
+
+def _short_etf_name(name: str) -> str:
+    """压缩基金简称用于飞书表格单行显示。"""
+    text = str(name or "").strip()
+    if "ETF" in text:
+        text = text.split("ETF", 1)[0]
+    text = text.replace("港股通", "港股")
+    return text or name
+
+
+def _compact_flags(flags: List[str]) -> str:
+    if not flags:
+        return "正常"
+    tags: List[str] = []
+    for f in flags:
+        if "超单标上限" in f:
+            tags.append("超限")
+        elif "破10M" in f:
+            tags.append("破10M")
+        elif "不可用" in f:
+            tags.append("无行情")
+        else:
+            tags.append(f)
+    return "/".join(tags)
+
+
+def _feishu_table(columns: List[Dict[str, Any]], rows: List[Dict[str, str]]) -> Dict[str, Any]:
+    return {
+        "tag": "table",
+        "page_size": max(len(rows), 5),
+        "row_height": "low",
+        "header_style": {
+            "text_align": "left",
+            "text_size": "normal",
+            "background_style": "grey",
+            "bold": True,
+            "lines": 1,
+        },
+        "columns": columns,
+        "rows": rows,
+    }
+
+
 def render_feishu_card(brief: Dict[str, Any]) -> Dict[str, Any]:
-    """构造移动端友好的飞书交互卡片（不使用竖线表格，适配飞书卡片 Markdown）。"""
+    """构造飞书原生表格交互卡片（清晰分栏、移动端不乱行，含浮亏自然文案与红利区间标签）。"""
     b = brief["buckets"]
     obs = brief["observation_window"]
     c3 = brief["core_buy_monitors"]["510300"]
@@ -489,57 +567,163 @@ def render_feishu_card(brief: Dict[str, Any]) -> Dict[str, Any]:
     mc = brief["macro"]
     holdings_ok = brief.get("holdings_available", True)
 
-    lines: List[str] = [
+    elements: List[Dict[str, Any]] = []
+
+    top_lines: List[str] = [
         f"**终态基准**：`{brief['target_spec_id']}` ｜ **持仓快照**：`{brief['holdings_updated']}`",
     ]
     if brief["in_observation_window"]:
-        lines.append(
-            f"⚠️ **1 个月静默观察期（`{obs['start']} ~ {obs['end']}`）**：本单仅体检与校准，实盘暂不动。"
+        top_lines.append(
+            f"⚠️ **静默观察期（`{obs['start']} ~ {obs['end']}`）**：仅体检与校准，实盘暂不动。"
         )
-    lines.append("")
+    elements.append({"tag": "markdown", "content": "\n".join(top_lines)})
 
     if holdings_ok:
-        lines.extend([
-            "**一、三轨偏离（现状 vs 75/25 终态）**",
-            f"- 轨道 1A 真固收+现金：**{b['track_1a_fixed_income']['current_pct']:.2f}%**（目标 ≥45%，偏离 `{b['track_1a_fixed_income']['gap_pct']:+.2f}%`）{'✅' if b['track_1a_fixed_income']['gap_pct'] >= 0 else '🔴'}",
-            f"- 轨道 1B 永续宽基核心：**{b['track_1b_core_equity']['current_pct']:.2f}%**（目标 30%，偏离 `{b['track_1b_core_equity']['gap_pct']:+.2f}%`）{'✅' if abs(b['track_1b_core_equity']['gap_pct']) <= 5 else '🟡'}",
-            f"- 轨道 2 趋势卫星：**{b['track_2_satellite']['current_pct']:.2f}%**（上限 ≤25%，偏离 `{b['track_2_satellite']['gap_pct']:+.2f}%`）{'✅' if b['track_2_satellite']['gap_pct'] <= 0 else '🔴'}",
-            f"- 港股风险簇合计：**{b['hk_cluster']['current_pct']:.2f}%**（上限 ≤{b['hk_cluster']['cap_pct']:.0f}%）{'✅' if b['hk_cluster']['current_pct'] <= b['hk_cluster']['cap_pct'] else '🔴'}",
-            "",
-            "**二、持仓 10M 均线体检**",
-        ])
-        for r in brief["holdings"]:
-            pnl_s = f"{r['pnl_pct']:+.1f}%" if r["pnl_pct"] is not None else "N/A"
-            dist_s = f"{r['dist_ma10m_pct']:+.1f}%" if r["dist_ma10m_pct"] is not None else "N/A"
-            flags_s = " / ".join(r["flags"]) if r["flags"] else "正常"
-            lines.append(
-                f"- `{r['code']}` {r['name']} `{r['weight_pct']:.1f}%`｜浮盈 `{pnl_s}`｜距10M `{dist_s}`｜{flags_s}"
+        elements.append({"tag": "hr"})
+        elements.append({"tag": "markdown", "content": "**一、三轨偏离（现状 vs 75/25 终态）**"})
+        t1a = b["track_1a_fixed_income"]
+        t1b = b["track_1b_core_equity"]
+        t2 = b["track_2_satellite"]
+        hk = b["hk_cluster"]
+        hk_gap = hk["current_pct"] - hk["cap_pct"]
+        track_rows = [
+            {
+                "track": "1A 真固收+现金",
+                "current": f"{t1a['current_pct']:.1f}%",
+                "target": "≥45%",
+                "status": "✅ 达标" if t1a["gap_pct"] >= 0 else f"🔴 缺口 {abs(t1a['gap_pct']):.1f}%",
+            },
+            {
+                "track": "1B 永续宽基",
+                "current": f"{t1b['current_pct']:.1f}%",
+                "target": "30%",
+                "status": "✅ 达标" if abs(t1b["gap_pct"]) <= 5 else f"🟡 待建 {abs(t1b['gap_pct']):.1f}%",
+            },
+            {
+                "track": "2 趋势卫星",
+                "current": f"{t2['current_pct']:.1f}%",
+                "target": "≤25%",
+                "status": "✅ 达标" if t2["gap_pct"] <= 0 else f"🔴 超配 {t2['gap_pct']:.1f}%",
+            },
+            {
+                "track": "港股风险簇",
+                "current": f"{hk['current_pct']:.1f}%",
+                "target": f"≤{hk['cap_pct']:.0f}%",
+                "status": "✅ 达标" if hk_gap <= 0 else f"🔴 超限 {hk_gap:.1f}%",
+            },
+        ]
+        elements.append(
+            _feishu_table(
+                columns=[
+                    {"name": "track", "display_name": "轨道", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                    {"name": "current", "display_name": "当前", "width": "auto", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "target", "display_name": "目标", "width": "auto", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "status", "display_name": "状态", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                ],
+                rows=track_rows,
             )
-        lines.append(f"- `CASH` 闲置现金 `{brief['cash_weight_pct']:.2f}%`｜待转入 `511360`")
-        lines.append("")
+        )
+
+        elements.append({"tag": "hr"})
+        elements.append({"tag": "markdown", "content": "**二、持仓 10M 均线体检**（单标上限 ≤10%）"})
+        holding_rows: List[Dict[str, str]] = []
+        for r in brief["holdings"]:
+            dist_s = f"{r['dist_ma10m_pct']:+.1f}%" if r["dist_ma10m_pct"] is not None else "N/A"
+            holding_rows.append(
+                {
+                    "asset": f"{r['code']} {_short_etf_name(r['name'])}",
+                    "weight": f"{r['weight_pct']:.1f}%",
+                    "pnl": _format_pnl_label(r["pnl_pct"]),
+                    "ma10": dist_s,
+                    "flag": _compact_flags(r["flags"]),
+                }
+            )
+        holding_rows.append(
+            {
+                "asset": "CASH 闲置现金",
+                "weight": f"{brief['cash_weight_pct']:.1f}%",
+                "pnl": "—",
+                "ma10": "—",
+                "flag": "待转511360",
+            }
+        )
+        elements.append(
+            _feishu_table(
+                columns=[
+                    {"name": "asset", "display_name": "标的", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                    {"name": "weight", "display_name": "占比", "width": "auto", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "pnl", "display_name": "盈亏", "width": "auto", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "ma10", "display_name": "距10M", "width": "auto", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "flag", "display_name": "状态", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                ],
+                rows=holding_rows,
+            )
+        )
     else:
-        lines.extend([
-            "**一、持仓快照（云端脱敏模式）**",
-            "- 未配置 `HOLDINGS_JSON` Secret，本次仅推送核心宽基买点与宏观锚体检；在 GitHub `LARK_APP` 添加 `HOLDINGS_JSON` 即可解锁完整持仓偏离与 10M 均线明细。",
-            "",
-        ])
+        elements.append({"tag": "hr"})
+        elements.append(
+            {
+                "tag": "markdown",
+                "content": (
+                    "**一、持仓快照（云端脱敏模式）**\n"
+                    "- 未配置 `HOLDINGS_JSON` Secret，本次仅推送核心宽基买点与宏观锚体检；"
+                    "在 GitHub `LARK_APP` 添加 `HOLDINGS_JSON` 即可解锁完整持仓偏离与 10M 均线明细。"
+                ),
+            }
+        )
 
     sec_buy = "三" if holdings_ok else "二"
     sec_act = "四" if holdings_ok else "三"
-    lines.extend([
-        f"**{sec_buy}、永续宽基买点与宏观锚（R-004 / R-007）**",
-        f"- `510300` 沪深300：`{c3['price'] or 'DATA_UNAVAILABLE'}`｜5Y `PB+ERP` 贵度 **`{c3v.get('pb_erp_5y_expensiveness')}%`**（{c3v.get('signal_zone')}）→ {'🟢 已触发' if c3['triggered'] else '⏸️ 未触发'}",
-        f"- `512890` 红利低波：`{hd['price'] or 'DATA_UNAVAILABLE'}`｜中证调和 **PE2=`{hdv.get('pe2')}`** / **股息率2=`{hdv.get('dy2')}%`** → {'🟢 已触发' if hd['triggered'] else '⏸️ 未触发'}",
-        f"- 宏观锚：美10Y实际利率 `DFII10={mc.get('dfii10', 'DATA_UNAVAILABLE')}%`｜`DXY={mc.get('dxy', 'DATA_UNAVAILABLE')}`｜短融 `511360={brief['core_buy_monitors']['511360']['price']}`",
-        "",
-        f"**{sec_act}、本月交易指令（最多 2 笔）**",
-    ])
+
+    elements.append({"tag": "hr"})
+    elements.append({"tag": "markdown", "content": f"**{sec_buy}、永续宽基买点与宏观锚（R-004 / R-007）**"})
+    c3_val_str = f"{c3['price'] or 'N/A'}｜贵度 {c3v.get('pb_erp_5y_expensiveness')}%"
+    hd_val_str = f"{hd['price'] or 'N/A'}｜PE2={hdv.get('pe2')} / 股息{hdv.get('dy2')}%"
+    buy_rows = [
+        {
+            "asset": "510300 沪深300",
+            "metric": c3_val_str,
+            "zone": str(c3.get("signal_zone") or c3v.get("signal_zone") or "N/A"),
+            "rule": f"{'🟢触发' if c3['triggered'] else '⏸️观望'}（{c3.get('buy_rule', '贵度≤25%')}）",
+        },
+        {
+            "asset": "512890 红利低波",
+            "metric": hd_val_str,
+            "zone": str(hd.get("signal_zone") or "N/A"),
+            "rule": f"{'🟢触发' if hd['triggered'] else '⏸️观望'}（{hd.get('buy_rule', 'PE2≤7.20')}）",
+        },
+    ]
+    elements.append(
+        _feishu_table(
+            columns=[
+                {"name": "asset", "display_name": "标的", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                {"name": "metric", "display_name": "现价 / 估值", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                {"name": "zone", "display_name": "当前位置", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                {"name": "rule", "display_name": "状态（买点门槛）", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+            ],
+            rows=buy_rows,
+        )
+    )
+    elements.append(
+        {
+            "tag": "markdown",
+            "content": (
+                f"**宏观参考**：美10Y实利率 `DFII10={mc.get('dfii10', 'N/A')}%`（成长估值折现锚）｜"
+                f"美元 `DXY={mc.get('dxy', 'N/A')}`（港股压制锚）｜"
+                f"短融 `511360={brief['core_buy_monitors']['511360']['price']}`（现金停泊价）"
+            ),
+        }
+    )
+
+    elements.append({"tag": "hr"})
+    act_lines: List[str] = [f"**{sec_act}、本月指令与红线（最多 2 笔）**"]
     for idx, act in enumerate(brief["actions_max_2"], 1):
-        lines.append(f"{idx}. {act}")
-    lines.append("")
-    lines.append("**🚫 本月绝对禁止**")
+        act_lines.append(f"{idx}. {act}")
+    act_lines.append("")
+    act_lines.append("**🚫 本月禁止**")
     for item in brief["forbid_list"]:
-        lines.append(f"- {item}")
+        act_lines.append(f"- {item}")
+    elements.append({"tag": "markdown", "content": "\n".join(act_lines)})
 
     if not holdings_ok:
         template = "blue"
@@ -551,13 +735,12 @@ def render_feishu_card(brief: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "msg_type": "interactive",
         "card": {
+            "config": {"wide_screen_mode": True},
             "header": {
                 "title": {"tag": "plain_text", "content": f"📋 月末调仓体检单 | {brief['as_of']}"},
                 "template": template,
             },
-            "elements": [
-                {"tag": "markdown", "content": "\n".join(lines)},
-            ],
+            "elements": elements,
         },
     }
 

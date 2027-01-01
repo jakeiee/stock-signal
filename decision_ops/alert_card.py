@@ -182,6 +182,15 @@ def send_webhook_card(
     try:
         resp = requests.post(url, json=card, timeout=timeout)
         ok = resp.status_code == 200
+        if ok:
+            try:
+                body_json = resp.json()
+                if isinstance(body_json, dict):
+                    code = body_json.get("code", body_json.get("StatusCode", 0))
+                    if code != 0:
+                        ok = False
+            except ValueError:
+                pass
         return {
             "sent": ok,
             "dry_run": False,

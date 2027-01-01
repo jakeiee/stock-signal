@@ -94,14 +94,21 @@ class MonthlyRebalanceBriefTest(unittest.TestCase):
         self.assertLessEqual(len(b_post["actions_max_2"]), 2)
         self.assertTrue(any("159915" in a for a in b_post["actions_max_2"]))
 
-        # 3. 飞书卡片格式：合法 interactive 结构、移动端友好（无管道表格）、dry_run 零联网
+        # 3. 飞书卡片格式：原生 table 表格 + 浮亏自然文案 + 红利低波区间与门槛 + dry_run 零联网
         card = render_feishu_card(b_obs)
         self.assertEqual("interactive", card["msg_type"])
         self.assertEqual("orange", card["card"]["header"]["template"])
-        md_body = card["card"]["elements"][0]["content"]
-        self.assertNotIn("|---|", md_body)
-        self.assertIn("PE2=`7.59`", md_body)
-        self.assertIn("562500", md_body)
+        elements = card["card"]["elements"]
+        tables = [el for el in elements if el.get("tag") == "table"]
+        self.assertEqual(3, len(tables))  # 三轨偏离表 + 持仓 10M 表 + 宽基买点表
+        serialized = json.dumps(card, ensure_ascii=False)
+        self.assertNotIn("|---|", serialized)
+        self.assertNotIn("浮盈 -", serialized)
+        self.assertIn("浮亏 10.2%", serialized)
+        self.assertIn("PE2=7.59", serialized)
+        self.assertIn("偏高观望带", serialized)
+        self.assertIn("562500", serialized)
+        self.assertIn("港股压制锚", serialized)
         push_res = push_monthly_brief_feishu(b_obs, dry_run=True)
         self.assertTrue(push_res["dry_run"])
         self.assertFalse(push_res["sent"])
@@ -132,7 +139,7 @@ class MonthlyRebalanceBriefTest(unittest.TestCase):
         self.assertFalse(b_cloud["holdings_available"])
         card_cloud = render_feishu_card(b_cloud)
         self.assertEqual("blue", card_cloud["card"]["header"]["template"])
-        self.assertIn("HOLDINGS_JSON", card_cloud["card"]["elements"][0]["content"])
+        self.assertIn("HOLDINGS_JSON", json.dumps(card_cloud, ensure_ascii=False))
 
         # 校验每月 28 日云端定时工作流配置
         wf = (ROOT / ".github" / "workflows" / "monthly-rebalance-brief.yml").read_text(encoding="utf-8")
