@@ -27,12 +27,14 @@ description: stock-signal 架构分层、飞书双模防火墙、CI 洁净检出
   2. 内容信噪比符合用户偏好（如法定基金合同/托管协议不得混入策略干货阅读收件箱）。
 - 任何用户纠偏触发后，必须同步补齐回归单测并将新约束沉淀回规则或配置。
 
-## 5. 投研简报递归进化机检门禁（`brief_linter` 硬约束）
-- 凡生成或刷新 Stage 2 投研核验简报（尤其是经典书单拆解与策略类简报），必须通过确定性机检 `research_loop.brief_linter.lint_research_brief` 全 6 项门禁（`LINT-01`~`LINT-06`）：
+## 5. 投研简报递归进化机检门禁（`brief_linter` 8 项硬约束）
+- 凡生成或刷新 Stage 2 投研核验简报（尤其是经典书单拆解与策略类简报），必须通过确定性机检 `research_loop.brief_linter.lint_research_brief` 全 8 项门禁（`LINT-01`~`LINT-08`）：
   1. `LINT-01`：必须含非空 `executable_rules`，且清晰隔离原书原始规则与本土化实盘约束（不得偷梁换柱）；
-  2. `LINT-02`：主策略回测窗口须 `>= 120` 个月（10 年，落实 R-007），长周期主窗默认锚定 `etf:511010`（5Y 国债），严禁被晚上市 ETF（如 `511360`/`513180`/`512890`）静默截断；晚上市标的须隔离在补充短样本窗并显式标 `SHORT_SAMPLE_WARN`；
+  2. `LINT-02`：主策略回测窗口须 `>= 120` 个月（10 年，落实 R-007；长周期跨牛熊主层优先用 20 年全收益指数 `idxtr:*` 穿越 2008 危机，12+ 年实盘 ETF 层默认固收锚用 `etf:511010`），严禁被晚上市 ETF（如 `511360`/`513180`/`512890`）静默截断；晚上市标的须隔离在补充短样本窗并显式标 `SHORT_SAMPLE_WARN`；
   3. `LINT-03`：策略类简报（再平衡/均线/配置/风险平价）`counterfactual_study.mode` 禁止退化为 `asset_compare` 单资产表；
   4. `LINT-04`：配置/再平衡类简报正文必须展示明确的内部权重分配与痛感线/效率前沿参数由来；
   5. `LINT-05`：读者体验与零冗余（无独立重复 R-002 章节、`SpecV1` 折叠在 `<details>` 内、摘要无裸 URL、原生红队禁现 `LLM_DISABLED_BY_CONFIG`、PNG 对比图实存非空且需视觉核验无遮挡乱码）；
-  6. `LINT-06`：数据溯源完整性（`DATA_UNAVAILABLE` 严禁填 0）。
-- **检测命令**：`PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --attach-redteam <json> --strict-lint --json`（6/6 PASS 方可交付）且新发现的缺陷必须沉淀为代码门禁与单测。
+  6. `LINT-06`：数据溯源完整性（`DATA_UNAVAILABLE` 严禁填 0）；
+  7. `LINT-07`：组合大类与内部权重 100% 明示（每条实测组合必须显式声明 `真固收 X% + 纯权益 Y% + 商品/黄金 Z% = 100%` 与单标的精确权重），效率前沿严格拆开「纯股票（不含黄金）」与「含黄金多资产」，严禁把含黄金组合标成“100%权益”或“6大跨市场核心”；
+  8. `LINT-08`：分宏观周期切片（`regime_breakdown_rows`）+ 滚动 5Y (60M) 年化分布（`rolling_5y_stats`：中位数/25%~75%分位/最差5年/正收益胜率）门禁，禁止仅给单一点对点 CAGR。
+- **检测命令**：`PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --attach-redteam <json> --strict-lint --json`（8/8 PASS 方可交付）且新发现的缺陷必须沉淀为代码门禁与单测。

@@ -1139,7 +1139,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--strict-lint",
         action="store_true",
-        help="启用递归进化 6 项机检硬门禁（research_loop.brief_linter）：任意简报 LINT-01~06 未全通过时返回非零退出码",
+        help="启用递归进化 8 项机检硬门禁（research_loop.brief_linter）：任意简报 LINT-01~08 未全通过时返回非零退出码",
     )
     parser.add_argument("--lark-cli-bin", default=None, help="显式指定 lark-cli 可执行文件路径")
     parser.add_argument("--json", action="store_true", dest="as_json", help="以 JSON 格式输出完整结果")

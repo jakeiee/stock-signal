@@ -29,6 +29,7 @@ MIGRATED_MODULES = {
     "data_access.market.fred_macro",
     "data_access.market.global_public",
     "data_access.market.live_valuation",
+    "data_access.market.long_horizon_indices",
     "data_access.market.miaoxiang",
     "data_access.market.paper_portfolio",
     "data_access.market.qdii_screen",

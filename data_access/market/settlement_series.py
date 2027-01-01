@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, Optional, Protocol
@@ -75,6 +75,7 @@ class PointObservation:
     source: str = "none"
     source_tier: str = "auto"
     reason: Optional[str] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,7 @@ class WindowObservation:
     source: str = "none"
     source_tier: str = "auto"
     reason: Optional[str] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 class SeriesProviderProtocol(Protocol):
@@ -154,8 +156,10 @@ def slice_series_as_of(
     currency: str,
     source: str,
     source_tier: str,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> PointObservation:
     """对标准化 (date, value) 序列执行严格 as-of 切片与新鲜度门禁。"""
+    meta = dict(metadata or {})
     if df is None or df.empty:
         return PointObservation(
             available=False,
@@ -164,6 +168,7 @@ def slice_series_as_of(
             source=source,
             source_tier=source_tier,
             reason="序列为空",
+            metadata=meta,
         )
     target = pd.Timestamp(_parse_iso_date(as_of))
     sliced = df[df["date"] <= target]
@@ -176,6 +181,7 @@ def slice_series_as_of(
             source=source,
             source_tier=source_tier,
             reason=f"as_of={as_of} 早于序列最早观测日 {first_dt}",
+            metadata=meta,
         )
     latest = sliced.iloc[-1]
     obs_date = pd.to_datetime(latest["date"]).date()
@@ -190,6 +196,7 @@ def slice_series_as_of(
             source=source,
             source_tier=source_tier,
             reason=f"数据过期: 最新观测 {obs_date.isoformat()} 距 as_of={as_of} 已 {gap_days} 天 (上限 {max_staleness_days} 天)",
+            metadata=meta,
         )
     return PointObservation(
         available=True,
@@ -199,6 +206,7 @@ def slice_series_as_of(
         currency=currency,
         source=source,
         source_tier=source_tier,
+        metadata=meta,
     )
 
 
@@ -211,8 +219,10 @@ def slice_window_as_of(
     currency: str,
     source: str,
     source_tier: str,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> WindowObservation:
     """计算 [start_date, as_of] 区间起点、终点与最大回撤（严格防未来函数）。"""
+    meta = dict(metadata or {})
     if _parse_iso_date(as_of) < _parse_iso_date(start_date):
         return WindowObservation(
             available=False,
@@ -221,6 +231,7 @@ def slice_window_as_of(
             source=source,
             source_tier=source_tier,
             reason=f"as_of({as_of}) 早于起点({start_date})",
+            metadata=meta,
         )
     start_obs = slice_series_as_of(
         df,
@@ -229,6 +240,7 @@ def slice_window_as_of(
         currency=currency,
         source=source,
         source_tier=source_tier,
+        metadata=meta,
     )
     if not start_obs.available or start_obs.value is None or start_obs.value <= 0:
         return WindowObservation(
@@ -238,6 +250,7 @@ def slice_window_as_of(
             source=source,
             source_tier=source_tier,
             reason=f"起点不可用: {start_obs.reason or '非正价格'}",
+            metadata=meta,
         )
     end_obs = slice_series_as_of(
         df,
@@ -246,6 +259,7 @@ def slice_window_as_of(
         currency=currency,
         source=source,
         source_tier=source_tier,
+        metadata=meta,
     )
     if not end_obs.available or end_obs.value is None or end_obs.value <= 0:
         return WindowObservation(
@@ -255,6 +269,7 @@ def slice_window_as_of(
             source=source,
             source_tier=source_tier,
             reason=f"终点不可用: {end_obs.reason or '非正价格'}",
+            metadata=meta,
         )
 
     t0 = pd.Timestamp(_parse_iso_date(start_obs.data_date))
@@ -268,6 +283,7 @@ def slice_window_as_of(
             source=source,
             source_tier=source_tier,
             reason=f"区间 [{start_obs.data_date}, {end_obs.data_date}] 无有效观测",
+            metadata=meta,
         )
 
     values = seg["value"].astype(float)
@@ -297,6 +313,7 @@ def slice_window_as_of(
         currency=currency,
         source=source,
         source_tier=source_tier,
+        metadata=meta,
     )
 
 
@@ -329,6 +346,7 @@ class SettlementSeriesProvider:
         支持的命名空间：
           - etf:<code>                 ETF 日线（默认 hfq 后复权含息，CNY）
           - idx:<code>                 全收益/宽基指数（Xalpha，按代码推断币种）
+          - idxtr:<key>                20 年+ 跨市场全收益指数（显式标注 return_basis / launch_date / currency）
           - paper:<portfolio_id>       本地纸面组合净值（var/paper_portfolios.db，CNY）
           - macro:US10Y / CN10Y / US_CN_10Y_SPREAD  中美 10Y 收益率历史（PCT）
           - gold:etf / gold:sge / gold:comex        黄金历史（CNY / CNY / USD）
@@ -363,6 +381,8 @@ class SettlementSeriesProvider:
                 res = self._load_etf(rest, adjust=adjust)
             elif ns == "idx":
                 res = self._load_index(rest)
+            elif ns == "idxtr":
+                res = self._load_long_horizon_index(rest)
             elif ns == "paper":
                 res = self._load_paper_portfolio(rest)
             elif ns == "macro":
@@ -397,6 +417,7 @@ class SettlementSeriesProvider:
         max_staleness_days: Optional[int] = None,
     ) -> PointObservation:
         res = self.load_series(series_id, adjust=adjust)
+        meta = dict(res.get("metadata") or {})
         if not res.available:
             return PointObservation(
                 available=False,
@@ -405,6 +426,7 @@ class SettlementSeriesProvider:
                 source=res.source,
                 source_tier=str(res.get("source_tier", "auto")),
                 reason=res.error or "DATA_UNAVAILABLE",
+                metadata=meta,
             )
         source_tier = str(res.get("source_tier", "auto"))
         limit = (
@@ -419,6 +441,7 @@ class SettlementSeriesProvider:
             currency=str(res.get("currency", "UNKNOWN")),
             source=res.source,
             source_tier=source_tier,
+            metadata=meta,
         )
 
     def get_window_as_of(
@@ -444,6 +467,7 @@ class SettlementSeriesProvider:
                 ),
             )
         res = self.load_series(series_id, adjust=adjust)
+        meta = dict(res.get("metadata") or {})
         if not res.available:
             return WindowObservation(
                 available=False,
@@ -452,6 +476,7 @@ class SettlementSeriesProvider:
                 source=res.source,
                 source_tier=str(res.get("source_tier", "auto")),
                 reason=res.error or "DATA_UNAVAILABLE",
+                metadata=meta,
             )
         source_tier = str(res.get("source_tier", "auto"))
         limit = (
@@ -467,6 +492,7 @@ class SettlementSeriesProvider:
             currency=str(res.get("currency", "UNKNOWN")),
             source=res.source,
             source_tier=source_tier,
+            metadata=meta,
         )
 
     # ── 各资产域适配实现 ─────────────────────────────────────────────────────
@@ -552,6 +578,51 @@ class SettlementSeriesProvider:
             from_cache=hist.from_cache,
             stale_cache=hist.stale_cache,
             is_stale=hist.stale_cache,
+        )
+
+    def _load_long_horizon_index(self, key: str) -> DataResult:
+        from data_access.market.long_horizon_indices import fetch_long_horizon_index
+
+        series_id = f"idxtr:{key}"
+        res = fetch_long_horizon_index(series_id)
+        meta = dict(res.get("metadata") or {})
+        if not res.available:
+            return DataResult.failed(
+                res.error or f"DATA_UNAVAILABLE: {series_id} 不可用",
+                source=res.source,
+                payload={
+                    "currency": str(res.get("currency", "UNKNOWN")),
+                    "source_tier": "auto",
+                    "series_id": series_id,
+                    "return_basis": res.get("return_basis"),
+                    "launch_date": res.get("launch_date"),
+                    "metadata": meta,
+                },
+            )
+        df = _validate_date_value_frame(res["df"].rename(columns={"close": "value"}))
+        return DataResult.ok(
+            {
+                "df": df,
+                "currency": str(res.get("currency", "UNKNOWN")),
+                "source_tier": "auto",
+                "max_staleness_days": self._default_staleness("auto"),
+                "series_id": str(res.get("series_id", series_id)),
+                "name": res.get("name"),
+                "market": res.get("market"),
+                "asset_class": res.get("asset_class"),
+                "return_basis": res.get("return_basis"),
+                "launch_date": res.get("launch_date"),
+                "start_date": res.get("start_date"),
+                "end_date": res.get("end_date"),
+                "notes": res.get("notes"),
+                "metadata": meta,
+            },
+            source=res.source,
+            fetched_at=res.fetched_at,
+            data_date=str(df["date"].iloc[-1].date()),
+            is_stale=res.is_stale,
+            from_cache=res.from_cache,
+            stale_cache=res.stale_cache,
         )
 
     def _load_paper_portfolio(self, portfolio_id: str) -> DataResult:

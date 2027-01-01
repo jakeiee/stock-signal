@@ -1853,5 +1853,228 @@ class SpecV11OperatorsTest(unittest.TestCase):
         self.assertEqual("DATA_UNAVAILABLE", out_proto_short.status)
 
 
+class LongHorizonIndicesAndSettlementTest(unittest.TestCase):
+    """离线测试 `idxtr:*` 20 年+ 全收益指数数据层与 SettlementSeriesProvider 接入。"""
+
+    def test_registry_specs_cover_core_twelve_and_r001_r003_fields(self):
+        from data_access.market.long_horizon_indices import (
+            LONG_HORIZON_INDEX_SPECS,
+            VALID_RETURN_BASES,
+            list_long_horizon_index_specs,
+        )
+
+        specs = list_long_horizon_index_specs()
+        ids = {item["series_id"] for item in specs}
+        required_core = {
+            "idxtr:cn_bond",
+            "idxtr:hs300",
+            "idxtr:csi500",
+            "idxtr:div_lowvol",
+            "idxtr:csi1000",
+            "idxtr:chinext",
+            "idxtr:hsi",
+            "idxtr:sp500",
+            "idxtr:ndx100",
+            "idxtr:dax",
+            "idxtr:japan",
+            "idxtr:gold",
+        }
+        self.assertTrue(required_core.issubset(ids))
+        for item in specs:
+            self.assertIn(item["return_basis"], VALID_RETURN_BASES)
+            self.assertIn(item["currency"], {"CNY", "USD", "HKD", "EUR"})
+            self.assertIn(item["asset_class"], {"bond", "equity", "commodity"})
+            self.assertRegex(item["launch_date"], r"^\d{4}-\d{2}-\d{2}$")
+            self.assertTrue(item["notes"])
+
+        # R-003 关键发布日硬核验
+        self.assertEqual("2013-12-19", LONG_HORIZON_INDEX_SPECS["idxtr:div_lowvol"]["launch_date"])
+        self.assertEqual("2014-10-17", LONG_HORIZON_INDEX_SPECS["idxtr:csi1000"]["launch_date"])
+        self.assertEqual("PRICE_ONLY_UNDERSTATED", LONG_HORIZON_INDEX_SPECS["idxtr:hsi_price"]["return_basis"])
+
+    def test_fetch_long_horizon_index_cache_cleaning_and_fail_closed(self):
+        from data_access.market.long_horizon_indices import fetch_long_horizon_index
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "lh_cache"
+
+            # 1. 含 CSIndex 合成占位首行 (2002-01-01 == 2005-12-30) 时必须自动剥离
+            raw_df = pd.DataFrame(
+                [
+                    {"date": "2002-01-01", "close": 1000.0},
+                    {"date": "2005-12-30", "close": 1000.0},
+                    {"date": "2006-01-04", "close": 1009.34},
+                    {"date": "2008-10-28", "close": 1120.50},
+                ]
+            )
+            calls = {"n": 0}
+
+            def _fake_fetcher(spec):
+                calls["n"] += 1
+                return raw_df, f"unit_csindex:{spec['series_id']}"
+
+            r1 = fetch_long_horizon_index("idxtr:div_lowvol", cache_dir=cache_dir, fetcher=_fake_fetcher)
+            self.assertTrue(r1.available)
+            self.assertFalse(r1.from_cache)
+            self.assertEqual("2005-12-30", r1["start_date"])
+            self.assertEqual("2008-10-28", r1["end_date"])
+            self.assertEqual(3, r1["rows"])
+            self.assertEqual("TOTAL_RETURN", r1["return_basis"])
+            self.assertEqual("2013-12-19", r1["launch_date"])
+            self.assertEqual("CNY", r1["currency"])
+            self.assertEqual("unit_csindex:idxtr:div_lowvol", r1.source)
+            self.assertEqual("TOTAL_RETURN", r1["metadata"]["return_basis"])
+
+            # 2. 二次调用命中新鲜缓存并保留真实 source
+            r2 = fetch_long_horizon_index("div_lowvol", cache_dir=cache_dir, fetcher=_fake_fetcher)
+            self.assertTrue(r2.available)
+            self.assertTrue(r2.from_cache)
+            self.assertFalse(r2.stale_cache)
+            self.assertEqual(1, calls["n"])
+            self.assertEqual("unit_csindex:idxtr:div_lowvol", r2.source)
+
+            # 3. 强制刷新遇上游异常 -> 回退陈旧缓存且显式标记 stale_cache=True
+            def _boom(_spec):
+                raise ConnectionError("network down")
+
+            r3 = fetch_long_horizon_index(
+                "idxtr:div_lowvol", force_refresh=True, cache_dir=cache_dir, fetcher=_boom
+            )
+            self.assertTrue(r3.available)
+            self.assertTrue(r3.from_cache)
+            self.assertTrue(r3.stale_cache)
+            self.assertTrue(r3.is_stale)
+
+            # 4. 无缓存且上游失败 -> 严格 fail-closed
+            r_fail = fetch_long_horizon_index("idxtr:sp500", cache_dir=cache_dir, fetcher=_boom)
+            self.assertFalse(r_fail.available)
+            self.assertIn("DATA_UNAVAILABLE", r_fail.error)
+            self.assertEqual("USD", r_fail["currency"])
+            self.assertEqual("TOTAL_RETURN", r_fail["return_basis"])
+
+            # 5. 未登记序列 -> 严格 fail-closed
+            r_unknown = fetch_long_horizon_index("idxtr:not_registered", cache_dir=cache_dir)
+            self.assertFalse(r_unknown.available)
+            self.assertIn("未登记", r_unknown.error)
+
+    def test_yahoo_adjclose_missing_fails_closed_no_price_masquerade(self):
+        from data_access.market.long_horizon_indices import _fetch_from_yahoo_chart
+
+        fake_resp = SimpleNamespace(
+            json=lambda: {
+                "chart": {
+                    "result": [
+                        {
+                            "meta": {"exchangeTimezoneName": "America/New_York"},
+                            "timestamp": [1704153600, 1704240000],
+                            "indicators": {
+                                "quote": [{"close": [400.0, 405.0]}],
+                                "adjclose": [{}],
+                            },
+                        }
+                    ]
+                }
+            }
+        )
+        with patch("data_access.market.long_horizon_indices._http_get_resilient", return_value=fake_resp):
+            with self.assertRaises(ValueError):
+                _fetch_from_yahoo_chart("QQQ", use_adjclose=True, base_date="2024-01-01")
+
+    def test_settlement_series_provider_idxtr_as_of_window_metadata_and_fail_closed(self):
+        from data_access.contracts import DataResult
+
+        sample_df = pd.DataFrame(
+            [
+                {"date": pd.Timestamp("2007-10-16"), "close": 4000.0},
+                {"date": pd.Timestamp("2008-05-15"), "close": 3000.0},
+                {"date": pd.Timestamp("2008-10-28"), "close": 1600.0},
+                {"date": pd.Timestamp("2008-11-10"), "close": 5000.0},  # 未来数据，as_of=2008-10-28 不可见
+            ]
+        )
+        mock_meta = {
+            "series_id": "idxtr:div_lowvol",
+            "name": "中证红利低波动全收益指数",
+            "market": "CN",
+            "asset_class": "equity",
+            "return_basis": "TOTAL_RETURN",
+            "currency": "CNY",
+            "launch_date": "2013-12-19",
+            "base_date": "2005-12-30",
+            "start_date": "2007-10-16",
+            "end_date": "2008-11-10",
+            "source": "csindex_official:H20269",
+        }
+        mock_ok = DataResult.ok(
+            {
+                "df": sample_df,
+                **mock_meta,
+                "rows": len(sample_df),
+                "metadata": mock_meta,
+            },
+            source="csindex_official:H20269",
+            data_date="2008-11-10",
+        )
+        mock_fail = DataResult.failed(
+            "DATA_UNAVAILABLE: 未登记的长历史指数序列 'idxtr:does_not_exist'",
+            source="long_horizon_indices",
+            payload={"currency": "UNKNOWN", "metadata": {}},
+        )
+
+        def _dispatch(sid, **_kwargs):
+            return mock_ok if sid == "idxtr:div_lowvol" else mock_fail
+
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = SettlementSeriesProvider(cache_dir=Path(tmp) / "cache")
+            with patch("data_access.market.long_horizon_indices.fetch_long_horizon_index", side_effect=_dispatch):
+                # 1. load_series 忠实透传 currency/source/return_basis/launch_date/metadata
+                loaded = provider.load_series("idxtr:div_lowvol")
+                self.assertTrue(loaded.available)
+                self.assertEqual("CNY", loaded["currency"])
+                self.assertEqual("csindex_official:H20269", loaded.source)
+                self.assertEqual("TOTAL_RETURN", loaded["return_basis"])
+                self.assertEqual("2013-12-19", loaded["launch_date"])
+                self.assertEqual("TOTAL_RETURN", loaded["metadata"]["return_basis"])
+
+                # 2. get_point_as_of 严格 date <= as_of（2008-11-10 的 5000 绝不泄露）
+                pt = provider.get_point_as_of("idxtr:div_lowvol", as_of="2008-10-30")
+                self.assertTrue(pt.available)
+                self.assertEqual("OK", pt.status)
+                self.assertAlmostEqual(1600.0, pt.value, places=4)
+                self.assertEqual("2008-10-28", pt.data_date)
+                self.assertEqual("CNY", pt.currency)
+                self.assertEqual("csindex_official:H20269", pt.source)
+                self.assertEqual("TOTAL_RETURN", pt.metadata["return_basis"])
+                self.assertEqual("2013-12-19", pt.metadata["launch_date"])
+
+                # 3. get_window_as_of 精确算回撤且透传 metadata
+                win = provider.get_window_as_of("idxtr:div_lowvol", start_date="2007-10-16", as_of="2008-10-28")
+                self.assertTrue(win.available)
+                self.assertEqual("OK", win.status)
+                self.assertAlmostEqual(4000.0, win.start_value, places=4)
+                self.assertAlmostEqual(1600.0, win.end_value, places=4)
+                self.assertAlmostEqual(-0.60, win.max_drawdown_from_peak, places=4)
+                self.assertEqual("CNY", win.currency)
+                self.assertEqual("csindex_official:H20269", win.source)
+                self.assertEqual("TOTAL_RETURN", win.metadata["return_basis"])
+                self.assertEqual("2013-12-19", win.metadata["launch_date"])
+
+                # 4. 超出新鲜度 -> fail-closed DATA_STALE 且仍透传 metadata
+                stale_pt = provider.get_point_as_of("idxtr:div_lowvol", as_of="2008-12-15")
+                self.assertFalse(stale_pt.available)
+                self.assertEqual("DATA_STALE", stale_pt.status)
+                self.assertEqual("CNY", stale_pt.currency)
+                self.assertEqual("TOTAL_RETURN", stale_pt.metadata["return_basis"])
+
+                # 5. 未知序列 -> fail-closed DATA_UNAVAILABLE
+                miss_pt = provider.get_point_as_of("idxtr:does_not_exist", as_of="2008-10-28")
+                self.assertFalse(miss_pt.available)
+                self.assertEqual("DATA_UNAVAILABLE", miss_pt.status)
+                miss_win = provider.get_window_as_of(
+                    "idxtr:does_not_exist", start_date="2007-10-16", as_of="2008-10-28"
+                )
+                self.assertFalse(miss_win.available)
+                self.assertEqual("DATA_UNAVAILABLE", miss_win.status)
+
+
 if __name__ == "__main__":
     unittest.main()

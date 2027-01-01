@@ -1,13 +1,15 @@
 """Stage 2 投研简报递归进化机检门禁（纯确定性、零 LLM、离线可测）。
 
-内置 6 条硬门禁（LINT-01 ~ LINT-06），用于把每次人工/红队复盘发现的缺陷固化为不可回退的代码拦截：
+内置 8 条硬门禁（LINT-01 ~ LINT-08），用于把每次人工/红队复盘发现的缺陷固化为不可回退的代码拦截：
 - LINT-01：必须含非空 `executable_rules`，且明确区分原书/原始策略规则与本土化约束（不得偷梁换柱）；
 - LINT-02：主策略回测窗口须 >= 120 个月（10 年，落实 R-007），若 < 120 月且未声明客观上市受限/短样本隔离则直接 FAIL；
 - LINT-03：策略类简报（再平衡/均线/配置/风险平价）`counterfactual_study.mode` 禁止停留在 `asset_compare` 单资产表，必须含组合或策略回测数据；
 - LINT-04：配置/再平衡类简报正文必须包含明确的「内部权重分配与痛感线/参数由来说明」（如胆小鬼/懒人模型或效率前沿表）；
 - LINT-05：读者体验与零冗余检查（无独立重复 R-002 章节、`SpecV1` JSON 须折叠在 `<details>` 内、摘要无裸 URL、
           `require_native_redteam=True` 时禁现 `LLM_DISABLED_BY_CONFIG`、`require_chart=True` 时 PNG 须真实存在且非空）；
-- LINT-06：数据溯源完整性（`DATA_UNAVAILABLE` 严禁填 0）。
+- LINT-06：数据溯源完整性（`DATA_UNAVAILABLE` 严禁填 0）；
+- LINT-07：组合大类配比与内部单标的权重 100% 明示（真固收 + 纯权益 + 商品/黄金 = 100%），严禁把含黄金/商品组合标成“100%权益”或“6大跨市场核心”；
+- LINT-08：策略类长周期简报必须同时包含分宏观周期切片（`regime_breakdown_rows`）与滚动 5Y 年化分布（`rolling_5y_stats`：中位数/最差5年/胜率），禁止仅给单一点对点 CAGR。
 """
 
 from __future__ import annotations
@@ -141,6 +143,44 @@ _BARE_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _DUP_R002_HEADING_RE = re.compile(r"^#{2,3}\s+(?:\d+\.?\s*)?R-002\b", re.MULTILINE)
 _PNG_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)]+\.png)\)", re.IGNORECASE)
 _PERCENT_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?%")
+_BANNED_GOLD_MISNOMER_RE = re.compile(r"6\s*大(?:跨市场)?核心(?:权益)?")
+_MISLABEL_PURE_EQUITY_RE = re.compile(r"(?:100%\s*(?:权益|股|纯股)|0%\s*债\s*/\s*100%\s*股|40%\s*债\s*/\s*60%\s*股)")
+_COMMODITY_TOKEN_RE = re.compile(r"(?:黄金|518880|idxtr:gold|gold:etf|\bGLD\b)", re.IGNORECASE)
+_ZERO_GOLD_PHRASE_RE = re.compile(r"(?:商品\s*/\s*黄金\s*0+(?:\.0+)?%|0+(?:\.0+)?%\s*(?:商品\s*/\s*)?黄金|不含黄金)")
+
+
+def _line_has_positive_commodity_holding(line: str) -> bool:
+    """判定某行是否实际包含正权重的黄金/商品持仓（排除“商品/黄金 0%”或“不含黄金”的显式零值声明）。"""
+    cleaned = _ZERO_GOLD_PHRASE_RE.sub("", line or "")
+    return bool(_COMMODITY_TOKEN_RE.search(cleaned))
+
+_PORTFOLIO_TABLE_KEYS: Tuple[str, ...] = (
+    "index_20y_frontier_pure_equity_rows",
+    "index_20y_frontier_with_gold_rows",
+    "index_20y_book_model_portfolios",
+    "allocation_frontier_rows",
+    "allocation_frontier_with_gold_rows",
+    "book_model_portfolios",
+    "multi_asset_portfolio_rows",
+)
+
+_REGIME_MD_MARKERS: Tuple[str, ...] = (
+    "分宏观周期",
+    "宏观周期切片",
+    "分周期切片",
+    "2008全球危机",
+    "2008危机",
+    "多周期切片",
+)
+
+_ROLLING_5Y_MD_MARKERS: Tuple[str, ...] = (
+    "滚动 5y",
+    "滚动5y",
+    "滚动 5 年",
+    "滚动5年",
+    "60m 窗口",
+    "60m窗口",
+)
 
 
 @dataclass
@@ -159,7 +199,7 @@ class LintCheckItem:
 
 @dataclass
 class BriefLintReport:
-    """简报 6 项硬门禁机检总报告。"""
+    """简报 8 项硬门禁机检总报告（LINT-01 ~ LINT-08）。"""
 
     article_id: str
     brief_id: str
@@ -288,9 +328,14 @@ def _extract_primary_window_months(cf: Mapping[str, Any]) -> Tuple[int, str, boo
     if mode == "rebalance_portfolio":
         primary_rows: List[Mapping[str, Any]] = []
         source_label = ""
+        idx20_f = [r for r in (cf.get("index_20y_frontier_pure_equity_rows") or []) if isinstance(r, Mapping) and r.get("status") == "OK"]
+        idx20_b = [r for r in (cf.get("index_20y_book_model_portfolios") or []) if isinstance(r, Mapping) and r.get("status") == "OK"]
         frontier = [r for r in (cf.get("allocation_frontier_rows") or []) if isinstance(r, Mapping) and r.get("status") == "OK"]
         book_models = [r for r in (cf.get("book_model_portfolios") or []) if isinstance(r, Mapping) and r.get("status") == "OK"]
-        if frontier or book_models:
+        if idx20_f or idx20_b:
+            primary_rows = idx20_f + idx20_b
+            source_label = "index_20y_frontier_pure_equity_rows/index_20y_book_model_portfolios"
+        elif frontier or book_models:
             primary_rows = frontier + book_models
             source_label = "allocation_frontier_rows/book_model_portfolios"
         else:
@@ -408,6 +453,8 @@ def _check_lint_03_strategy_mode_not_asset_compare(brief: Any, markdown_text: st
     has_data = any(
         bool(cf.get(k))
         for k in (
+            "index_20y_frontier_pure_equity_rows",
+            "index_20y_book_model_portfolios",
             "allocation_frontier_rows",
             "book_model_portfolios",
             "portfolio_single_index_rows",
@@ -589,7 +636,12 @@ def _check_lint_06_data_provenance(brief: Any, markdown_text: str) -> LintCheckI
     cf = _get(brief, "counterfactual_study", None)
     if isinstance(cf, Mapping):
         for tbl_key in (
+            "index_20y_series_meta",
+            "index_20y_frontier_pure_equity_rows",
+            "index_20y_frontier_with_gold_rows",
+            "index_20y_book_model_portfolios",
             "allocation_frontier_rows",
+            "allocation_frontier_with_gold_rows",
             "book_model_portfolios",
             "portfolio_single_index_rows",
             "multi_asset_portfolio_rows",
@@ -639,6 +691,196 @@ def _check_lint_06_data_provenance(brief: Any, markdown_text: str) -> LintCheckI
     )
 
 
+def _check_lint_07_portfolio_transparency(brief: Any, markdown_text: str) -> LintCheckItem:
+    """LINT-07：组合大类与内部权重 100% 明示（真固收 + 纯权益 + 商品/黄金 = 100%），禁商品冒充权益。"""
+    if not _is_allocation_brief(brief, markdown_text):
+        return LintCheckItem(
+            rule_id="LINT-07",
+            name="组合大类与内部权重 100% 透明（禁商品冒充权益）",
+            passed=True,
+            status="PASS",
+            detail="非资产配置/再平衡类简报，无需校验组合大类拆解与商品归类。",
+        )
+
+    violations: List[str] = []
+    cf = _get(brief, "counterfactual_study", None)
+    checked_rows = 0
+
+    if isinstance(cf, Mapping):
+        for tbl_key in _PORTFOLIO_TABLE_KEYS:
+            rows = cf.get(tbl_key)
+            if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
+                continue
+            for r in rows:
+                if not isinstance(r, Mapping) or str(r.get("status") or "").upper() != "OK":
+                    continue
+                checked_rows += 1
+                ident = str(r.get("portfolio_id") or r.get("bond_weight_pct") or r.get("name") or "?")
+
+                ac = r.get("asset_class_breakdown")
+                if not isinstance(ac, Mapping):
+                    violations.append(f"{tbl_key}[{ident}] 缺少 asset_class_breakdown 大类拆解")
+                    continue
+                try:
+                    b_p = float(ac.get("bond_pct"))
+                    e_p = float(ac.get("equity_pct"))
+                    c_p = float(ac.get("commodity_pct"))
+                except (TypeError, ValueError):
+                    violations.append(f"{tbl_key}[{ident}] asset_class_breakdown 缺少数值型 bond_pct/equity_pct/commodity_pct")
+                    continue
+                if abs((b_p + e_p + c_p) - 100.0) > 0.5:
+                    violations.append(f"{tbl_key}[{ident}] 大类配比加总={b_p + e_p + c_p:.2f}% != 100%")
+
+                hb = r.get("holdings_breakdown")
+                if not isinstance(hb, Sequence) or isinstance(hb, (str, bytes)) or len(hb) == 0:
+                    violations.append(f"{tbl_key}[{ident}] 缺少 holdings_breakdown 单标的精确权重")
+                    continue
+
+                w_sum = 0.0
+                has_gold_holding = False
+                for h in hb:
+                    if not isinstance(h, Mapping):
+                        continue
+                    try:
+                        w_sum += float(h.get("weight_pct"))
+                    except (TypeError, ValueError):
+                        pass
+                    h_ac = str(h.get("asset_class") or "").lower()
+                    h_text = f"{h.get('series_id', '')} {h.get('code', '')} {h.get('name', '')}"
+                    if h_ac == "commodity" or _COMMODITY_TOKEN_RE.search(h_text):
+                        if float(h.get("weight_pct") or 0.0) > 0.0:
+                            has_gold_holding = True
+
+                if abs(w_sum - 100.0) > 0.5:
+                    violations.append(f"{tbl_key}[{ident}] holdings_breakdown 权重加总={w_sum:.2f}% != 100%")
+
+                if has_gold_holding:
+                    if c_p <= 0.0:
+                        violations.append(f"{tbl_key}[{ident}] 含黄金/商品持仓但 commodity_pct=0（商品冒充权益）")
+                    label_blob = f"{r.get('name', '')} {r.get('short_name', '')} {r.get('pain_tier_label', '')}"
+                    if _MISLABEL_PURE_EQUITY_RE.search(label_blob) or _BANNED_GOLD_MISNOMER_RE.search(label_blob):
+                        violations.append(f"{tbl_key}[{ident}] 含黄金组合被误标为纯权益或“6大跨市场核心”: {label_blob.strip()}")
+
+    # 正文（折叠附录外）检查：严禁出现“6大跨市场核心”或把含黄金表格行标为“100%权益 / 40%债/60%股”
+    body = _strip_details_blocks(markdown_text)
+    for line in body.splitlines():
+        if _BANNED_GOLD_MISNOMER_RE.search(line):
+            # 允许在明确禁止说明语境中提及（如“严禁标成 6大跨市场核心”）
+            if not any(k in line for k in ("严禁", "禁止", "不得", "不可")):
+                violations.append(f"正文仍出现模糊误称“6大跨市场核心”: {line.strip()[:80]}")
+        if "|" in line and _line_has_positive_commodity_holding(line) and _MISLABEL_PURE_EQUITY_RE.search(line):
+            if not any(k in line for k in ("严禁", "禁止", "原书设计权重", "原书推荐")):
+                violations.append(f"Markdown 表格中含黄金组合被误标为纯权益/40%债60%股: {line.strip()[:80]}")
+
+    has_md_transparency = ("真固收" in body and ("纯权益" in body or "纯股" in body)) or (
+        "不含黄金" in body and "商品/黄金" in body
+    )
+    if not has_md_transparency:
+        violations.append("正文未显式声明「真固收 + 纯权益 + 商品/黄金」透明大类拆解")
+
+    if checked_rows == 0 and not has_md_transparency:
+        violations.append("配置类简报未检出任何带透明大类与单标的权重的组合实测行")
+
+    if violations:
+        return LintCheckItem(
+            rule_id="LINT-07",
+            name="组合大类与内部权重 100% 透明（禁商品冒充权益）",
+            passed=False,
+            status="FAIL",
+            detail="；".join(violations[:5]),
+        )
+
+    return LintCheckItem(
+        rule_id="LINT-07",
+        name="组合大类与内部权重 100% 透明（禁商品冒充权益）",
+        passed=True,
+        status="PASS",
+        detail=f"全部 {checked_rows} 条实测组合均已 100% 明示真固收/纯权益/商品黄金配比与单标的精确权重，零商品冒充权益违规。",
+    )
+
+
+def _check_lint_08_regimes_and_rolling_5y(brief: Any, markdown_text: str) -> LintCheckItem:
+    """LINT-08：策略类长周期简报必须同时包含分宏观周期切片与滚动 5Y 年化分布，禁仅给点对点 CAGR。"""
+    if not _is_strategy_brief(brief, markdown_text):
+        return LintCheckItem(
+            rule_id="LINT-08",
+            name="分宏观周期切片与滚动 5Y 年化中位数门禁",
+            passed=True,
+            status="PASS",
+            detail="非策略类简报，不强制要求分周期切片与滚动 5Y 分布。",
+        )
+
+    cf = _get(brief, "counterfactual_study", None)
+    if not isinstance(cf, Mapping) or cf.get("status") != "OK":
+        return LintCheckItem(
+            rule_id="LINT-08",
+            name="分宏观周期切片与滚动 5Y 年化中位数门禁",
+            passed=False,
+            status="FAIL",
+            detail="策略类简报缺少有效 counterfactual_study，无法核验分宏观周期切片与滚动 5Y 年化分布。",
+        )
+
+    max_m, _, _ = _extract_primary_window_months(cf)
+    if bool(cf.get("short_sample_limitation_declared")) and max_m < 72:
+        return LintCheckItem(
+            rule_id="LINT-08",
+            name="分宏观周期切片与滚动 5Y 年化中位数门禁",
+            passed=True,
+            status="PASS",
+            detail=f"主窗仅 {max_m} 月 (<72月) 且已显式声明客观上市受限，豁免滚动 5Y (60M) 窗口要求。",
+        )
+
+    issues: List[str] = []
+
+    regimes = [
+        r for r in (cf.get("regime_breakdown_rows") or [])
+        if isinstance(r, Mapping) and str(r.get("status") or "").upper() == "OK" and r.get("portfolios")
+    ]
+    if len(regimes) < 2:
+        issues.append(f"缺少有效的分宏观周期切片 regime_breakdown_rows（当前仅 {len(regimes)} 段，至少需要 2 段）")
+
+    roll_rows = [
+        r for r in (cf.get("rolling_5y_stats") or [])
+        if isinstance(r, Mapping)
+        and str(r.get("status") or "").upper() == "OK"
+        and int(r.get("window_count") or 0) > 0
+        and r.get("median_cagr_pct") is not None
+        and r.get("min_cagr_pct") is not None
+        and r.get("positive_win_rate_pct") is not None
+    ]
+    if len(roll_rows) < 2:
+        issues.append(f"缺少有效的滚动 5Y 年化分布 rolling_5y_stats（当前仅 {len(roll_rows)} 条，至少需要 2 条）")
+
+    body_low = _strip_details_blocks(markdown_text).lower()
+    if not any(m in body_low for m in _REGIME_MD_MARKERS):
+        issues.append("正文未渲染分宏观周期切片表（缺少分周期年化与回撤对比）")
+    has_roll_md = (
+        any(m in body_low for m in _ROLLING_5Y_MD_MARKERS)
+        and ("中位" in body_low)
+        and ("胜率" in body_low or "最差" in body_low)
+    )
+    if not has_roll_md:
+        issues.append("正文未渲染滚动 5Y 年化中位数 / 最差 5 年 / 正收益胜率分布表")
+
+    if issues:
+        return LintCheckItem(
+            rule_id="LINT-08",
+            name="分宏观周期切片与滚动 5Y 年化中位数门禁",
+            passed=False,
+            status="FAIL",
+            detail="；".join(issues),
+        )
+
+    n_win = int(roll_rows[0]["window_count"])
+    return LintCheckItem(
+        rule_id="LINT-08",
+        name="分宏观周期切片与滚动 5Y 年化中位数门禁",
+        passed=True,
+        status="PASS",
+        detail=f"已包含 {len(regimes)} 个宏观周期切片与 {len(roll_rows)} 条滚动 5Y 分布统计（{n_win} 个 60M 窗口，含中位数/最差5年/胜率）。",
+    )
+
+
 def lint_research_brief(
     brief: Any,
     markdown_text: str,
@@ -646,7 +888,7 @@ def lint_research_brief(
     require_native_redteam: bool = False,
     require_chart: bool = False,
 ) -> BriefLintReport:
-    """对 Stage 2 简报对象与渲染 Markdown 执行 6 项确定性硬门禁机检。"""
+    """对 Stage 2 简报对象与渲染 Markdown 执行 8 项确定性硬门禁机检（LINT-01 ~ LINT-08）。"""
     checks: List[LintCheckItem] = [
         _check_lint_01_rules_and_boundary(brief),
         _check_lint_02_long_horizon_r007(brief, markdown_text),
@@ -659,6 +901,8 @@ def lint_research_brief(
             require_chart=require_chart,
         ),
         _check_lint_06_data_provenance(brief, markdown_text),
+        _check_lint_07_portfolio_transparency(brief, markdown_text),
+        _check_lint_08_regimes_and_rolling_5y(brief, markdown_text),
     ]
     failed_ids = [c.rule_id for c in checks if not c.passed]
     passed_count = sum(1 for c in checks if c.passed)

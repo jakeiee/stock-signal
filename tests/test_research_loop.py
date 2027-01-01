@@ -4109,7 +4109,7 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("SHORT_SAMPLE_WARN", md)
 
     def test_brief_linter_all_six_rules_pass_fail_and_strict_cli(self) -> None:
-        """离线单测：覆盖 brief_linter.py LINT-01~LINT-06 全部 6 条门禁的 PASS/FAIL 分支与 --strict-lint CLI。"""
+        """离线单测：覆盖 brief_linter.py LINT-01~LINT-08 全部 8 条门禁的 PASS/FAIL 分支与 --strict-lint CLI。"""
         from research_loop.brief_linter import lint_research_brief
         from research_loop.stage2_verify import (
             EvidenceItem,
@@ -4154,10 +4154,96 @@ class ResearchLoopTest(unittest.TestCase):
                 "status": "OK",
                 "mode": "rebalance_portfolio",
                 "allocation_frontier_rows": [
-                    {"status": "OK", "bond_weight_pct": 45, "months": 147, "short_sample_warn": False, "band_cagr_pct": 5.66}
+                    {
+                        "status": "OK",
+                        "bond_weight_pct": 45,
+                        "equity_weight_pct": 55.0,
+                        "commodity_weight_pct": 0.0,
+                        "months": 147,
+                        "short_sample_warn": False,
+                        "band_cagr_pct": 5.51,
+                        "asset_class_breakdown": {
+                            "bond_pct": 45.0,
+                            "equity_pct": 55.0,
+                            "commodity_pct": 0.0,
+                            "total_pct": 100.0,
+                            "summary": "真固收 45% + 纯权益 55% + 商品/黄金 0% = 100%",
+                        },
+                        "holdings_breakdown": [
+                            {"series_id": "etf:511010", "code": "511010", "name": "5年国债", "asset_class": "bond", "weight_pct": 45.0},
+                            {"series_id": "etf:510300", "code": "510300", "name": "沪深300", "asset_class": "equity", "weight_pct": 27.5},
+                            {"series_id": "etf:513500", "code": "513500", "name": "标普500", "asset_class": "equity", "weight_pct": 27.5},
+                        ],
+                    }
                 ],
                 "book_model_portfolios": [
-                    {"status": "OK", "portfolio_id": "bernstein_coward", "months": 147, "short_sample_warn": False, "band_cagr_pct": 6.58}
+                    {
+                        "status": "OK",
+                        "portfolio_id": "bernstein_coward",
+                        "name": "原书胆小鬼复刻（40%债/55%纯股/5%黄金）",
+                        "short_name": "胆小鬼(40/55/5)",
+                        "months": 147,
+                        "short_sample_warn": False,
+                        "band_cagr_pct": 6.58,
+                        "asset_class_breakdown": {
+                            "bond_pct": 40.0,
+                            "equity_pct": 55.0,
+                            "commodity_pct": 5.0,
+                            "total_pct": 100.0,
+                            "summary": "真固收 40% + 纯权益 55% + 商品/黄金 5% = 100%",
+                        },
+                        "holdings_breakdown": [
+                            {"series_id": "etf:511010", "code": "511010", "name": "5年国债", "asset_class": "bond", "weight_pct": 40.0},
+                            {"series_id": "etf:513500", "code": "513500", "name": "标普500", "asset_class": "equity", "weight_pct": 55.0},
+                            {"series_id": "etf:518880", "code": "518880", "name": "黄金ETF", "asset_class": "commodity", "weight_pct": 5.0},
+                        ],
+                    }
+                ],
+                "regime_breakdown_rows": [
+                    {
+                        "status": "OK",
+                        "regime_id": "regime_2008_gfc",
+                        "regime_name": "2008全球危机",
+                        "period_start": "2007-10",
+                        "period_end": "2009-02",
+                        "months": 16,
+                        "portfolios": [{"portfolio_id": "bernstein_coward", "short_name": "胆小鬼", "cagr_pct": -20.7, "mdd_pct": -30.8}],
+                    },
+                    {
+                        "status": "OK",
+                        "regime_id": "regime_2022_2026",
+                        "regime_name": "高息分化",
+                        "period_start": "2022-01",
+                        "period_end": "2026-12",
+                        "months": 60,
+                        "portfolios": [{"portfolio_id": "bernstein_coward", "short_name": "胆小鬼", "cagr_pct": 5.5, "mdd_pct": -11.4}],
+                    },
+                ],
+                "rolling_5y_stats": [
+                    {
+                        "status": "OK",
+                        "portfolio_id": "bernstein_coward",
+                        "short_name": "胆小鬼(40/55/5)",
+                        "window_count": 205,
+                        "median_cagr_pct": 8.0,
+                        "p25_cagr_pct": 6.9,
+                        "p75_cagr_pct": 9.5,
+                        "min_cagr_pct": 1.38,
+                        "max_cagr_pct": 15.35,
+                        "positive_win_rate_pct": 100.0,
+                    },
+                    {
+                        "status": "OK",
+                        "portfolio_id": "bench_hs300_tr",
+                        "short_name": "100%沪深300TR",
+                        "window_count": 205,
+                        "median_cagr_pct": 4.76,
+                        "p25_cagr_pct": 1.25,
+                        "p75_cagr_pct": 11.26,
+                        "min_cagr_pct": -15.83,
+                        "max_cagr_pct": 32.22,
+                        "positive_win_rate_pct": 82.0,
+                    },
                 ],
                 "chart_rel_path": "charts/valid_chart.png",
                 "chart_abs_path": str(valid_png),
@@ -4166,12 +4252,16 @@ class ResearchLoopTest(unittest.TestCase):
         good_md = (
             "# 投研核验简报：有效资产管理\n\n"
             "> **TL;DR 决策卡**\n"
-            "> - **一句话结论**：12.25 年长周期实测验证 45/55 痛感线与胆小鬼内部权重。\n\n"
+            "> - **一句话结论**：22 年全收益与 12.25 年实盘双层验证 45/55 痛感线与胆小鬼内部权重。\n\n"
             "## 1. 这篇文章到底讲了什么？\n\n"
             "**核心理念**：以短中期国债锁住痛感线，跨市场分散。\n\n"
-            "原书痛感线与胆小鬼组合内部权重表：40% 511010 + 20% 513500 + 15% 510300 + 25% 其他。\n\n"
+            "原书痛感线与胆小鬼组合内部权重表（真固收 40% + 纯权益 55% + 商品/黄金 5% = 100%）：40% 511010 + 55% 权益 + 5% 黄金。\n\n"
             "## 3. 撞上我的风控红线了吗？（R-001 ~ R-009 合并体检）\n\n"
             "## 4. 反方红队实测\n\n"
+            "### 4.0C 分宏观周期切片\n\n"
+            "| 周期 | 胆小鬼 |\n| :--- | ---: |\n| 2008全球危机 | -20.7% / -30.8% |\n\n"
+            "### 4.0D 滚动 5Y 年化收益分布\n\n"
+            "| 组合 | 滚动 5Y 中位数 | 最差 5 年 | 5 年正收益胜率 |\n| :--- | ---: | ---: | ---: |\n| 胆小鬼 | +8.0% | +1.4% | 100.0% |\n\n"
             "![组合策略实测对比图](charts/valid_chart.png)\n\n"
             "<details>\n"
             "<summary>附录</summary>\n"
@@ -4180,11 +4270,68 @@ class ResearchLoopTest(unittest.TestCase):
             "</details>\n"
         )
 
-        # 基准全绿：6/6 PASS
+        # 基准全绿：8/8 PASS
         rep_ok = lint_research_brief(good_brief, good_md, require_native_redteam=True, require_chart=True)
         self.assertTrue(rep_ok.passed, msg=rep_ok.to_dict())
-        self.assertEqual(6, rep_ok.passed_count)
+        self.assertEqual(8, rep_ok.passed_count)
+        self.assertEqual(8, rep_ok.total_count)
         self.assertEqual([], rep_ok.failed_rule_ids)
+
+        # LINT-07 FAIL：(a) 含黄金组合被标成“6大跨市场核心”或“100%权益”；(b) 缺少 asset_class_breakdown；(c) 黄金被算作 commodity_pct=0
+        md_banned_misnomer = good_md + "\n本表采用 6大跨市场核心 回测。\n"
+        self.assertIn("LINT-07", lint_research_brief(good_brief, md_banned_misnomer).failed_rule_ids)
+        md_gold_as_eq = good_md + "\n| 原书胆小鬼（40%债/60%股） | 40%国债 + 55%股票 + 5%黄金(518880) |\n"
+        self.assertIn("LINT-07", lint_research_brief(good_brief, md_gold_as_eq).failed_rule_ids)
+        b_gold_hidden = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "counterfactual_study": {
+                    **good_brief.counterfactual_study,
+                    "allocation_frontier_rows": [
+                        {
+                            "status": "OK",
+                            "bond_weight_pct": 0,
+                            "name": "0%债/100%权益",
+                            "months": 147,
+                            "asset_class_breakdown": {"bond_pct": 0.0, "equity_pct": 100.0, "commodity_pct": 0.0, "total_pct": 100.0},
+                            "holdings_breakdown": [
+                                {"series_id": "etf:510300", "code": "510300", "name": "沪深300", "asset_class": "equity", "weight_pct": 83.33},
+                                {"series_id": "etf:518880", "code": "518880", "name": "黄金ETF", "asset_class": "commodity", "weight_pct": 16.67},
+                            ],
+                        }
+                    ],
+                },
+            }
+        )
+        self.assertIn("LINT-07", lint_research_brief(b_gold_hidden, good_md).failed_rule_ids)
+        b_no_breakdown = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "counterfactual_study": {
+                    **good_brief.counterfactual_study,
+                    "allocation_frontier_rows": [{"status": "OK", "bond_weight_pct": 45, "months": 147}],
+                },
+            }
+        )
+        self.assertIn("LINT-07", lint_research_brief(b_no_breakdown, good_md).failed_rule_ids)
+
+        # LINT-08 FAIL：(a) 缺少 regime_breakdown_rows；(b) 缺少 rolling_5y_stats；(c) 正文未渲染滚动 5Y 中位数/胜率
+        b_no_regimes = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "counterfactual_study": {**good_brief.counterfactual_study, "regime_breakdown_rows": []},
+            }
+        )
+        self.assertIn("LINT-08", lint_research_brief(b_no_regimes, good_md).failed_rule_ids)
+        b_no_roll = ResearchBrief(
+            **{
+                **good_brief.__dict__,
+                "counterfactual_study": {**good_brief.counterfactual_study, "rolling_5y_stats": []},
+            }
+        )
+        self.assertIn("LINT-08", lint_research_brief(b_no_roll, good_md).failed_rule_ids)
+        md_no_roll = good_md.replace("滚动 5Y 年化收益分布", "点对点收益汇总").replace("滚动 5Y 中位数", "年化收益").replace("5 年正收益胜率", "波动率")
+        self.assertIn("LINT-08", lint_research_brief(good_brief, md_no_roll).failed_rule_ids)
 
         # LINT-01 FAIL：(a) executable_rules 为空；(b) 未区分原书规则与本土化约束
         b_no_rules = ResearchBrief(**{**good_brief.__dict__, "executable_rules": []})
@@ -4261,7 +4408,7 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("LINT-05", lint_research_brief(good_brief, md_dup_r002).failed_rule_ids)
         md_exposed_spec = good_md.replace("<details>", "").replace("</details>", "")
         self.assertIn("LINT-05", lint_research_brief(good_brief, md_exposed_spec).failed_rule_ids)
-        md_bare_url = good_md.replace("12.25 年长周期实测", "见 https://example.com/raw 实测")
+        md_bare_url = good_md.replace("22 年全收益与 12.25 年实盘双层验证", "见 https://example.com/raw 实测")
         self.assertIn("LINT-05", lint_research_brief(good_brief, md_bare_url).failed_rule_ids)
         b_no_rt = ResearchBrief(**{**good_brief.__dict__, "llm_redteam_status": "LLM_DISABLED_BY_CONFIG"})
         self.assertIn("LINT-05", lint_research_brief(b_no_rt, good_md, require_native_redteam=True).failed_rule_ids)
@@ -4364,6 +4511,206 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertTrue(strict_payload["strict_lint"])
         self.assertFalse(strict_payload["lint_summary"]["all_passed"])
         self.assertIn("LINT-01", strict_payload["items"][0]["lint_report"]["failed_rule_ids"])
+
+    def test_index_20y_regimes_rolling_5y_and_pure_vs_gold_frontier_offline(self) -> None:
+        """离线单测：校验 20 年全收益指数层(含2008危机)、5大宏观周期切片、滚动5Y中位数、纯股vs含金前沿与8/8机检。"""
+        import numpy as np
+        import pandas as pd
+        from research_loop.brief_charts import run_counterfactual_backtest_and_chart
+        from research_loop.brief_linter import lint_research_brief
+        from research_loop.stage2_verify import (
+            EvidenceItem,
+            GuardrailCheck,
+            ResearchBrief,
+            render_research_brief_markdown,
+        )
+
+        # 构造 22 年（2004-12 ~ 2026-12）合成日频序列，在 2008 年注入真实危机跌幅
+        dates_22y = pd.bdate_range("2004-12-01", "2026-12-30")
+        n = len(dates_22y)
+        t = np.linspace(0.0, 22.0, n)
+        # 在 2007-10 ~ 2009-02 构造大幅下跌冲击（指数级下跌约 -55%~-65%）
+        crisis_mask = (dates_22y >= pd.Timestamp("2007-10-15")) & (dates_22y <= pd.Timestamp("2009-02-28"))
+        crisis_dip = np.ones(n, dtype=float)
+        idx_c = np.where(crisis_mask)[0]
+        if len(idx_c) > 2:
+            # 线性下杀至谷底后保持一段
+            ramp = np.linspace(1.0, 0.38, len(idx_c))
+            crisis_dip[idx_c] = ramp
+            # 危机后温和恢复
+            after_start = idx_c[-1] + 1
+            rec_len = min(500, n - after_start)
+            if rec_len > 0:
+                crisis_dip[after_start : after_start + rec_len] = np.linspace(0.38, 0.85, rec_len)
+                crisis_dip[after_start + rec_len :] = 0.85
+
+        cn_bond = 100.0 * np.exp(0.042 * t + 0.006 * np.sin(2 * np.pi * t / 4.0))
+        hs300 = 1000.0 * np.exp(0.065 * t + 0.22 * np.sin(2 * np.pi * t / 5.5)) * crisis_dip
+        csi500 = 1000.0 * np.exp(0.075 * t + 0.26 * np.sin(2 * np.pi * t / 5.0)) * crisis_dip
+        sp500 = 1000.0 * np.exp(0.095 * t + 0.09 * np.cos(2 * np.pi * t / 6.0)) * np.sqrt(crisis_dip)
+        dax = 4000.0 * np.exp(0.072 * t + 0.14 * np.sin(2 * np.pi * t / 6.5)) * np.sqrt(crisis_dip)
+        hsi = 10.0 * np.exp(0.055 * t + 0.18 * np.cos(2 * np.pi * t / 5.0)) * crisis_dip
+        japan = 20.0 * np.exp(0.050 * t + 0.12 * np.sin(2 * np.pi * t / 7.0)) * np.sqrt(crisis_dip)
+        gold = 45.0 * np.exp(0.088 * t + 0.10 * np.cos(2 * np.pi * t / 8.0))  # 黄金在 2008 显著抗跌
+
+        meta_map: Dict[str, Dict[str, Any]] = {
+            "idxtr:cn_bond": {"name": "中证全债全收益", "asset_class": "bond", "return_basis": "TOTAL_RETURN", "currency": "CNY", "launch_date": "2007-12-17"},
+            "idxtr:cn_gov_bond": {"name": "中证国债全收益", "asset_class": "bond", "return_basis": "TOTAL_RETURN", "currency": "CNY", "launch_date": "2008-01-21"},
+            "idxtr:hs300": {"name": "沪深300全收益", "asset_class": "equity", "return_basis": "TOTAL_RETURN", "currency": "CNY", "launch_date": "2005-04-08"},
+            "idxtr:csi500": {"name": "中证500全收益", "asset_class": "equity", "return_basis": "TOTAL_RETURN", "currency": "CNY", "launch_date": "2007-01-15"},
+            "idxtr:hsi": {"name": "港股全收益(EWH)", "asset_class": "equity", "return_basis": "TOTAL_RETURN", "currency": "USD", "launch_date": "1996-03-12"},
+            "idxtr:hsi_price": {"name": "恒生指数(价格口径)", "asset_class": "equity", "return_basis": "PRICE_ONLY_UNDERSTATED", "currency": "HKD", "launch_date": "1969-11-24"},
+            "idxtr:sp500": {"name": "标普500全收益", "asset_class": "equity", "return_basis": "TOTAL_RETURN", "currency": "USD", "launch_date": "1988-01-04"},
+            "idxtr:ndx100": {"name": "纳指100全收益(QQQ)", "asset_class": "equity", "return_basis": "TOTAL_RETURN", "currency": "USD", "launch_date": "1999-03-10"},
+            "idxtr:dax": {"name": "德国DAX全收益", "asset_class": "equity", "return_basis": "TOTAL_RETURN", "currency": "EUR", "launch_date": "1988-07-01"},
+            "idxtr:japan": {"name": "日本全收益(EWJ)", "asset_class": "equity", "return_basis": "TOTAL_RETURN", "currency": "USD", "launch_date": "1996-03-12"},
+            "idxtr:gold": {"name": "实物黄金(GLD)", "asset_class": "commodity", "return_basis": "TOTAL_RETURN", "currency": "USD", "launch_date": "2004-11-18"},
+        }
+        etf_dates = dates_22y[dates_22y >= pd.Timestamp("2014-09-01")]
+        etf_mask = dates_22y >= pd.Timestamp("2014-09-01")
+        frames_20y: Dict[str, pd.DataFrame] = {
+            "idxtr:cn_bond": pd.DataFrame({"date": dates_22y, "value": cn_bond}),
+            "idxtr:cn_gov_bond": pd.DataFrame({"date": dates_22y, "value": cn_bond * 0.99}),
+            "idxtr:hs300": pd.DataFrame({"date": dates_22y, "value": hs300}),
+            "idxtr:csi500": pd.DataFrame({"date": dates_22y, "value": csi500}),
+            "idxtr:hsi": pd.DataFrame({"date": dates_22y, "value": hsi}),
+            "idxtr:hsi_price": pd.DataFrame({"date": dates_22y, "value": hsi * 0.7}),
+            "idxtr:sp500": pd.DataFrame({"date": dates_22y, "value": sp500}),
+            "idxtr:ndx100": pd.DataFrame({"date": dates_22y, "value": sp500 * 1.15}),
+            "idxtr:dax": pd.DataFrame({"date": dates_22y, "value": dax}),
+            "idxtr:japan": pd.DataFrame({"date": dates_22y, "value": japan}),
+            "idxtr:gold": pd.DataFrame({"date": dates_22y, "value": gold}),
+            "etf:511010": pd.DataFrame({"date": etf_dates, "value": cn_bond[etf_mask]}),
+            "etf:510300": pd.DataFrame({"date": etf_dates, "value": hs300[etf_mask]}),
+            "etf:510500": pd.DataFrame({"date": etf_dates, "value": csi500[etf_mask]}),
+            "etf:159920": pd.DataFrame({"date": etf_dates, "value": hsi[etf_mask]}),
+            "etf:513500": pd.DataFrame({"date": etf_dates, "value": sp500[etf_mask]}),
+            "etf:513030": pd.DataFrame({"date": etf_dates, "value": dax[etf_mask]}),
+            "etf:518880": pd.DataFrame({"date": etf_dates, "value": gold[etf_mask]}),
+        }
+
+        class _Idx20YProvider(FakeSeriesProvider):
+            def load_series(self, series_id: str, adjust: str = "hfq") -> DataResult:
+                df = frames_20y.get(series_id)
+                if df is None:
+                    return DataResult.failed("DATA_UNAVAILABLE", source="offline_20y_mock")
+                m = dict(meta_map.get(series_id, {"currency": "CNY", "return_basis": "TOTAL_RETURN"}))
+                return DataResult.ok(
+                    {"df": df.copy(), "currency": m.get("currency", "CNY"), "metadata": m, **m},
+                    source="offline_20y_mock(tr)",
+                )
+
+        brief = ResearchBrief(
+            brief_id="br_20y_offline",
+            article_id="art_20y_offline_01",
+            thesis_id="th_20y_offline_01",
+            as_of="2026-12-30",
+            title="《有效资产管理》20 年双层跨周期与滚动 5Y 离线实测",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            primary_asset="etf:513500",
+            verdict="WARN",
+            llm_redteam_status="AGENT_NATIVE_REDTEAM",
+            redteam_review={
+                "model_source": "AGENT_NATIVE_REDTEAM",
+                "blind_author": True,
+                "confidence_grade": "高",
+                "summary": "20 年全收益与滚动 5Y 离线验证通过。",
+                "steelman_bear_case": "跨币种未对冲与低利率环境仍需审慎。",
+                "base_rate_check": "20 年实测穿越 2008 危机。",
+                "blind_spots": ["跨币种汇率未对冲"],
+                "spot_check_targets": ["核对 R-002 溢价"],
+            },
+            executable_rules=[
+                "【原书核心策略规则】按痛感线确定 40%~45% 固收比例并执行 ±5% 阈值再平衡。",
+                "【中国本土化移植约束】美股 QDII 溢价 >5% 触发 R-002 严禁追高，低利率下默认停泊短融 511360。",
+            ],
+            evidence=[EvidenceItem("etf:511010", "latest", 145.0, "2026-12-30", "offline_20y_mock", "CNY", "OK")],
+            guardrails=[GuardrailCheck("R-001", "全收益基准铁律", "PASS", "全收益对齐")],
+        )
+
+        out_dir = self.tmp_dir / "idx20y_briefs"
+        study = run_counterfactual_backtest_and_chart(
+            brief,
+            _Idx20YProvider(),
+            as_of="2026-12-30",
+            output_dir=out_dir,
+            chart_mode="rebalance_portfolio",
+            generate_chart=True,
+            held_codes=(),
+            satellite_codes=(),
+            core_codes=("510300", "513500"),
+        )
+        self.assertEqual("OK", study["status"])
+        self.assertGreaterEqual(study["index_20y_months"], 240)
+        self.assertGreaterEqual(study["primary_window_months"], 240)
+
+        # 1) 元数据透明披露（含 PRICE_ONLY_UNDERSTATED 与 R-003 发布日）
+        meta_by_sid = {m["series_id"]: m for m in study["index_20y_series_meta"]}
+        self.assertEqual("PRICE_ONLY_UNDERSTATED", meta_by_sid["idxtr:hsi_price"]["return_basis"])
+        self.assertIn("2007-12-17", meta_by_sid["idxtr:cn_bond"]["r003_prelaunch_note"])
+        self.assertLess(float(meta_by_sid["idxtr:hs300"]["crisis_2008_mdd_pct"]), -40.0)
+
+        # 2) 纯股票前沿（不含黄金）vs 含黄金前沿严格拆分且大类/单标的权重 100% 透明
+        pure_f = study["index_20y_frontier_pure_equity_rows"]
+        gold_f = study["index_20y_frontier_with_gold_rows"]
+        self.assertEqual(6, len(pure_f))
+        self.assertEqual(6, len(gold_f))
+        for pr, gr in zip(pure_f, gold_f):
+            self.assertEqual(0.0, pr["asset_class_breakdown"]["commodity_pct"])
+            self.assertAlmostEqual(100.0, pr["asset_class_breakdown"]["total_pct"], places=1)
+            self.assertAlmostEqual(100.0, sum(h["weight_pct"] for h in pr["holdings_breakdown"]), places=1)
+            self.assertGreater(gr["asset_class_breakdown"]["commodity_pct"], 0.0)
+            self.assertAlmostEqual(100.0, gr["asset_class_breakdown"]["total_pct"], places=1)
+            self.assertAlmostEqual(100.0, sum(h["weight_pct"] for h in gr["holdings_breakdown"]), places=1)
+        # 2008 危机下 0% 固收含黄金回撤应明显浅于 0% 固收纯股票
+        self.assertGreater(gold_f[0]["band_mdd_pct"], pure_f[0]["band_mdd_pct"])
+
+        # 3) 5 大宏观周期切片（涵盖 2008 全球危机）
+        regimes = study["regime_breakdown_rows"]
+        self.assertEqual(5, len(regimes))
+        self.assertEqual("regime_2008_gfc", regimes[0]["regime_id"])
+        self.assertGreaterEqual(len(regimes[0]["portfolios"]), 6)
+
+        # 4) 滚动 5Y (60M) 年化分布（window_count >= 180）
+        roll_stats = study["rolling_5y_stats"]
+        self.assertGreaterEqual(len(roll_stats), 7)
+        for rs in roll_stats:
+            self.assertGreaterEqual(rs["window_count"], 180)
+            self.assertLessEqual(rs["min_cagr_pct"], rs["p25_cagr_pct"])
+            self.assertLessEqual(rs["p25_cagr_pct"], rs["median_cagr_pct"])
+            self.assertLessEqual(rs["median_cagr_pct"], rs["p75_cagr_pct"])
+            self.assertLessEqual(rs["p75_cagr_pct"], rs["max_cagr_pct"])
+            self.assertGreaterEqual(rs["positive_win_rate_pct"], 0.0)
+            self.assertLessEqual(rs["positive_win_rate_pct"], 100.0)
+
+        # 5) 四联 PNG 非空且渲染 Markdown 一次性 8/8 PASS
+        png_path = Path(study["chart_abs_path"])
+        self.assertTrue(png_path.is_file())
+        self.assertGreater(png_path.stat().st_size, 30_000)
+
+        brief.counterfactual_study = study
+        thesis = extract_thesis_card(
+            CanonicalArticle(
+                article_id="art_20y_offline_01",
+                source_key="classic_book_study",
+                channel_type="ai_scout",
+                source_tier="A",
+                title=brief.title,
+                plain_text="20 年全收益指数跨周期与滚动 5Y 中位数实证。",
+            ),
+            entity_dict=self.entity_dict,
+        )
+        md = render_research_brief_markdown(brief, thesis)
+        self.assertIn("4.0 20 年全收益指数层", md)
+        self.assertIn("4.0A 20 年全收益效率前沿：纯股票 5 市场（不含黄金）vs 含黄金多资产", md)
+        self.assertIn("4.0C 分宏观周期切片", md)
+        self.assertIn("4.0D 滚动 5Y (60M) 年化收益分布", md)
+        rep = lint_research_brief(brief, md, require_native_redteam=True, require_chart=True)
+        self.assertTrue(rep.passed, msg=rep.to_dict())
+        self.assertEqual(8, rep.passed_count)
+        self.assertEqual(8, rep.total_count)
 
 
 if __name__ == "__main__":
