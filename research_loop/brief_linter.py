@@ -143,6 +143,30 @@ _BARE_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _DUP_R002_HEADING_RE = re.compile(r"^#{2,3}\s+(?:\d+\.?\s*)?R-002\b", re.MULTILINE)
 _PNG_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)]+\.png)\)", re.IGNORECASE)
 _PERCENT_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?%")
+_TLDR_SINGLE_PRIMARY_RE = re.compile(r"主标的\s*[：:]\s*([^\n|]+)")
+_HIGH_VOL_SATELLITE_RE = re.compile(r"(?:恒生科技|513180|机器人|562500|工业有色|560860|科创50|588000|创业板|159915)")
+_TAKEAWAY_BLOCKQUOTE_RE = re.compile(r"^\s*>\s*\*\*([^*]*结论[^*]*)\*\*\s*[：:]\s*(.*)$", re.MULTILINE)
+_HOLLOW_TAKEAWAY_RE = re.compile(r"^(?:待补充|暂无|略|todo|tbd|n/a|无|-+|占位)$", re.IGNORECASE)
+_DECISION_IMPLICATION_MARKERS: Tuple[str, ...] = (
+    "决策含义",
+    "决策启示",
+    "对组合",
+    "必须",
+    "严禁",
+    "绝不",
+    "不可",
+    "底仓",
+    "必需品",
+    "放弃",
+    "锁定",
+    "改造成",
+    "防线",
+    "分桶",
+    "切忌",
+    "坚持",
+    "意味着",
+    "印证",
+)
 _BANNED_GOLD_MISNOMER_RE = re.compile(r"6\s*大(?:跨市场)?核心(?:权益)?")
 _MISLABEL_PURE_EQUITY_RE = re.compile(r"(?:100%\s*(?:权益|股|纯股)|0%\s*债\s*/\s*100%\s*股|40%\s*债\s*/\s*60%\s*股)")
 _COMMODITY_TOKEN_RE = re.compile(r"(?:黄金|518880|idxtr:gold|gold:etf|\bGLD\b)", re.IGNORECASE)
@@ -229,6 +253,25 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
 
 def _strip_details_blocks(markdown_text: str) -> str:
     return re.sub(r"<details>.*?</details>", "", markdown_text or "", flags=re.DOTALL | re.IGNORECASE)
+
+
+def _extract_tldr_block(markdown_text: str) -> str:
+    """仅提取 TL;DR 决策卡连续引用块。"""
+    lines = (markdown_text or "").splitlines()
+    captured: List[str] = []
+    in_tldr = False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("> **TL;DR"):
+            in_tldr = True
+            captured.append(line)
+            continue
+        if in_tldr:
+            if s.startswith(">"):
+                captured.append(line)
+                continue
+            break
+    return "\n".join(captured)
 
 
 def _extract_tldr_and_core_summary(markdown_text: str) -> str:
@@ -561,8 +604,8 @@ def _check_lint_05_reader_experience(
             issues.append("启用原生红队门禁但仍存在 LLM_DISABLED_BY_CONFIG")
 
     # 5) require_chart=True 时 PNG 须真实存在且非空，且正文已嵌入图片链接
+    cf = _get(brief, "counterfactual_study", None)
     if require_chart:
-        cf = _get(brief, "counterfactual_study", None)
         chart_abs = str(cf.get("chart_abs_path") or "").strip() if isinstance(cf, Mapping) else ""
         chart_rel = str(cf.get("chart_rel_path") or "").strip() if isinstance(cf, Mapping) else ""
         resolved_path: Optional[Path] = Path(chart_abs) if chart_abs else None
@@ -574,6 +617,29 @@ def _check_lint_05_reader_experience(
             issues.append(f"对比图 PNG 不存在或为空 ({resolved_path or '未提供路径'})")
         if not _PNG_IMAGE_RE.search(md):
             issues.append("正文未嵌入 PNG 对比图 Markdown 引用")
+
+    # 6) 多资产组合框架简报 TL;DR 禁止单只标的（尤其高波卫星如恒生科技 513180）冒充框架主标的
+    is_rebalance_fw = isinstance(cf, Mapping) and str(cf.get("mode") or "") == "rebalance_portfolio"
+    tldr_block = _extract_tldr_block(md)
+    m_primary = _TLDR_SINGLE_PRIMARY_RE.search(tldr_block)
+    if m_primary:
+        primary_val = m_primary.group(1).strip()
+        if is_rebalance_fw or (_is_allocation_brief(brief, md) and _HIGH_VOL_SATELLITE_RE.search(primary_val)):
+            issues.append(
+                f"多资产组合框架简报 TL;DR 禁止显示单只「主标的：{primary_val}」冒充框架适用范围，"
+                "须改标「适用范围：多资产组合框架（固收 + 跨市场权益 + 商品）」"
+            )
+
+    # 7) 正文各节结论块须包含明确「判断 + 决策含义（So What）」，禁止空洞占位或纯抄表复述数字
+    for m_tk in _TAKEAWAY_BLOCKQUOTE_RE.finditer(body_outside_details):
+        tk_label = m_tk.group(1).strip()
+        tk_body = m_tk.group(2).strip()
+        if len(tk_body) < 16 or _HOLLOW_TAKEAWAY_RE.match(tk_body):
+            issues.append(f"结论块「{tk_label}」为空洞占位或过短，缺少决策含义")
+            break
+        if not any(marker in tk_body for marker in _DECISION_IMPLICATION_MARKERS):
+            issues.append(f"结论块「{tk_label}」仅复述数字而缺少明确决策含义（如“决策含义/必须/严禁/底仓”等判断）")
+            break
 
     if issues:
         return LintCheckItem(
@@ -589,7 +655,7 @@ def _check_lint_05_reader_experience(
         name="读者体验、零冗余与图表/红队交付完整性",
         passed=True,
         status="PASS",
-        detail="无独立重复 R-002 章节、SpecV1 已折叠、摘要无裸 URL，红队与图表交付校验全部通过。",
+        detail="无独立重复 R-002 章节、SpecV1 已折叠、摘要无裸 URL、多资产 TL;DR 适用范围与结论块决策含义校验通过，红队与图表交付完整。",
     )
 
 

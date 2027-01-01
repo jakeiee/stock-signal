@@ -19,4 +19,4 @@
 ## 3. 飞书三表工作台约定
 - Base Token：`FI9kbXZO2aGXnOs3b0ccdkfYnmg`（`source_of_truth`: `config/decision_sync.json`）。
 - 表 1 `articles`（`tblpqvJgbNn6OHYD`）：`待分诊收件箱` 视图优先依赖 `核心主张`/`可保留的证据`/`反例与局限`/`改判条件`/`下一步核查` 等展示列；新建行仅填充空单元格，严禁覆写已有人工内容与人类列（`R0分诊动作`/`评估进度`/`我的初判`/`我的结论`/`AI 参考评读`）。
-- 表 3 `rules`（`tblhPjPdxhNUYt2g`）：脚本仅可创建 `审批与生命周期="草案待审"` 的候选补丁；人工审批为 `已注入生效` / `升维为代码校验` 后经 `--sync-guardrails` 只读导出至 `cache_data/active_guardrails.json`。
+- 表 3 `rules`（`tblhPjPdxhNUYt2g`）：脚本仅可创建 `审批与生命周期="草案待审"` 的候选补丁；人工审批为 `已注入生效` / `升维为代码校验` 后经 `--sync-guardrails` 只读导出至 `cache_data/active_guardrails.json`。已于 `2027-01-01` 经写防火墙幂等提交 2 条基于 22 年全收益实证的规则草案（均为 `草案待审`）：`R-011 真固收痛感锚定、黄金独立分桶与高波赛道禁入核心再平衡`（`reczz28sZf4jsvd6`）与 `R-012 高溢价美股QDII低溢价海外分散备选与观察期禁追高预案`（`reczz28sZf7IHgMK`）；同时 `LINT-05` 已固化多资产框架 TL;DR 适用范围校验（禁单只高波 ETF 冒充主标的）与结论块决策含义（So What）门禁。

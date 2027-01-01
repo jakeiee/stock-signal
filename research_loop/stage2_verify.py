@@ -1348,12 +1348,35 @@ def _build_tldr_action_hint(brief: ResearchBrief) -> str:
     return f"实证与护栏均已通过，可按目标组合纪律与既定触发线分批推进{obs_suffix}。"
 
 
+def _is_multi_asset_framework_brief(brief: ResearchBrief, thesis: ThesisCard) -> bool:
+    """判定简报是否属于多资产组合框架（避免 TL;DR 误将单只高波反例 ETF 显示为框架主标的）。"""
+    cf = brief.counterfactual_study if isinstance(brief.counterfactual_study, Mapping) else None
+    if cf and str(cf.get("mode") or "") == "rebalance_portfolio":
+        return True
+    topic = str(getattr(thesis, "topic", "") or "").strip()
+    stance = str(brief.direction or getattr(thesis, "direction", "") or "").strip().upper()
+    if topic == "资产配置" or stance == "FRAMEWORK":
+        asset_set = {str(a).strip() for a in (getattr(thesis, "assets", None) or []) if str(a).strip()}
+        for ev in (brief.evidence or []):
+            sid = str(getattr(ev, "series_id", "") or "").strip()
+            if sid:
+                asset_set.add(sid)
+        if len(asset_set) >= 3:
+            return True
+    return False
+
+
 def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> str:
     """按「一条完整投研推理主线」将 `ResearchBrief` 渲染为 5+1 结构的人类可读 Markdown 报告。"""
     verdict_cn = _VERDICT_LABELS.get(brief.verdict, brief.verdict)
     dir_cn = _DIRECTION_LABELS.get(brief.direction, brief.direction)
     hor_cn = _HORIZON_LABELS.get(brief.horizon, brief.horizon)
     primary_cn = _display_series(brief.primary_asset)
+    target_scope_s = (
+        "适用范围：多资产组合框架（固收 + 跨市场权益 + 商品）"
+        if _is_multi_asset_framework_brief(brief, thesis)
+        else f"主标的：{primary_cn}"
+    )
     rt = normalize_redteam_review(brief.redteam_review)
 
     one_liner = (
@@ -1369,7 +1392,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
         "",
         "> **TL;DR 决策卡**",
         f"> - **综合结论**：**{verdict_cn}** | **核验截面**：`{brief.as_of}`",
-        f"> - **信源与定位**：`{brief.source_key}` (Tier {thesis.source_tier}){score_s} | 主题：`{thesis.topic}` | 方向/周期：{dir_cn} / {hor_cn} | 主标的：{primary_cn}",
+        f"> - **信源与定位**：`{brief.source_key}` (Tier {thesis.source_tier}){score_s} | 主题：`{thesis.topic}` | 方向/周期：{dir_cn} / {hor_cn} | {target_scope_s}",
         f"> - **一句话结论**：{one_liner}",
         f"> - **当下最直接行动**：{action_hint}",
         f"> - **追踪标识**：`brief_id={brief.brief_id}` | `article_id={brief.article_id}` | `thesis_id={brief.thesis_id}` | 红队模式：`{brief.llm_redteam_status}`",

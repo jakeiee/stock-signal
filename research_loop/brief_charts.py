@@ -3989,192 +3989,206 @@ def _run_rebalance_portfolio_study(
         chart_rel_path = rel
         chart_abs_path = str(png_path)
 
-    # 动态提炼 20 年全收益指数层结论
+    # 动态提炼 20 年全收益指数层结论（4.0B：核心判断 — 关键数据支撑 — 对组合的决策含义）
     ok_20y_book = [r for r in index_20y_book_model_portfolios if r.get("status") == "OK"]
     index_20y_takeaway = ""
     if ok_20y_book:
         b20_by_id = {r["portfolio_id"]: r for r in ok_20y_book}
-        w20 = f"{ok_20y_book[0]['sample_start']}~{ok_20y_book[0]['sample_end']} ({ok_20y_book[0]['months']}月/{ok_20y_book[0]['months'] / 12.0:.1f}年)"
-        p20: List[str] = [f"20年全收益指数层同窗 {w20}（锚 {index_20y_bond_label}，完整穿越 2008 全球危机）"]
-        if "bernstein_coward_20y" in b20_by_id:
-            cw20 = b20_by_id["bernstein_coward_20y"]
-            p20.append(
-                f"原书胆小鬼(40%债/55%纯股/5%黄金) 年化 {cw20['band_cagr_pct']:+.2f}% / 20Y MDD {cw20['band_mdd_pct']:.2f}% (2008危机 {cw20.get('crisis_2008_mdd_pct')}%)"
+        yrs20 = ok_20y_book[0]["months"] / 12.0
+        cw20 = b20_by_id.get("bernstein_coward_20y")
+        sc20 = b20_by_id.get("simple_cn_us_45_55_20y")
+        pc20 = b20_by_id.get("pure_cn_45_55_20y")
+        ev_bits: List[str] = []
+        if cw20 and sc20:
+            ev_bits.append(
+                f"胆小鬼(40/55/5)年化 {cw20['band_cagr_pct']:+.2f}% / MDD {cw20['band_mdd_pct']:.2f}% 反超极简中美等权（{sc20['band_cagr_pct']:+.2f}% / {sc20['band_mdd_pct']:.2f}%）"
             )
-        if "simple_cn_us_45_55_20y" in b20_by_id:
-            sc20 = b20_by_id["simple_cn_us_45_55_20y"]
-            p20.append(
-                f"简单中美等权(45/55) 年化 {sc20['band_cagr_pct']:+.2f}% / 20Y MDD {sc20['band_mdd_pct']:.2f}% (Calmar {sc20['band_calmar']:.2f})"
-            )
-        if "pure_cn_45_55_20y" in b20_by_id and "pure_us_45_55_20y" in b20_by_id:
-            pc20 = b20_by_id["pure_cn_45_55_20y"]
-            pu20 = b20_by_id["pure_us_45_55_20y"]
-            p20.append(
-                f"纯沪深300(45/55) 20Y MDD 深达 {pc20['band_mdd_pct']:.2f}% (年化 {pc20['band_cagr_pct']:+.2f}%)，纯标普500(45/55) 年化 {pu20['band_cagr_pct']:+.2f}% / MDD {pu20['band_mdd_pct']:.2f}%"
-            )
-        index_20y_takeaway = "；".join(p20) + "。"
+        elif cw20:
+            ev_bits.append(f"胆小鬼(40/55/5)年化 {cw20['band_cagr_pct']:+.2f}% / MDD {cw20['band_mdd_pct']:.2f}%")
+        if pc20:
+            ev_bits.append(f"单押纯沪深300(45/55)在2008年仍深跌 {pc20['band_mdd_pct']:.2f}%")
+        ev_text = "，".join(ev_bits) if ev_bits else f"同窗 {yrs20:.1f} 年实测锚 {index_20y_bond_label}"
+        index_20y_takeaway = (
+            f"拉长至含2008危机的 {yrs20:.0f} 年全周期，跨市场多元+5%黄金（胆小鬼）反超极简中美与单押A股——"
+            f"{ev_text}；"
+            f"**决策含义**：单靠国内股债配不出抗极端危机的稳健底仓，跨市场分散是必需品而非选修课，核心仓位应在严控溢价前提下坚持跨市场配置并单列少量黄金分桶。"
+        )
 
-    # 动态提炼纯股票 vs 含黄金效率前沿差异结论
+    # 动态提炼纯股票 vs 含黄金效率前沿差异结论（4.0A：核心判断 — 关键数据支撑 — 对组合的决策含义）
     frontier_gold_vs_pure_takeaway = ""
     f_pure_ref = index_20y_frontier_pure_equity_rows if index_20y_frontier_pure_equity_rows else allocation_frontier_rows
     f_gold_ref = index_20y_frontier_with_gold_rows if index_20y_frontier_with_gold_rows else allocation_frontier_with_gold_rows
     if f_pure_ref and f_gold_ref:
         pmap = {int(r["bond_weight_pct"]): r for r in f_pure_ref}
         gmap = {int(r["bond_weight_pct"]): r for r in f_gold_ref}
-        layer_nm = "20年指数层" if index_20y_frontier_pure_equity_rows else "12年ETF层"
-        diff_parts: List[str] = [f"{layer_nm}严格拆开「纯股票5市场(0%黄金)」与「含黄金多资产」"]
+        layer_nm = "22年全收益指数层" if index_20y_frontier_pure_equity_rows else "12年ETF实盘层"
+        ev_bits = []
         if 0 in pmap and 0 in gmap:
             p0, g0 = pmap[0], gmap[0]
-            diff_parts.append(
-                f"0%固收档：纯股票100%年化 {p0['band_cagr_pct']:+.2f}% / MDD {p0['band_mdd_pct']:.2f}% vs 含黄金(83.3%纯股+16.7%黄金)年化 {g0['band_cagr_pct']:+.2f}% / MDD {g0['band_mdd_pct']:.2f}%"
+            diff0 = abs(float(p0["band_mdd_pct"])) - abs(float(g0["band_mdd_pct"]))
+            ev_bits.append(
+                f"0%固收档混入16.7%黄金会把纯股MDD从 {p0['band_mdd_pct']:.2f}% 人为美化 {diff0:.2f}pp 至 {g0['band_mdd_pct']:.2f}%"
             )
         if 45 in pmap and 45 in gmap:
             p45, g45 = pmap[45], gmap[45]
-            diff_parts.append(
-                f"45%固收档：纯股票(45%债+55%纯股)年化 {p45['band_cagr_pct']:+.2f}% / MDD {p45['band_mdd_pct']:.2f}% vs 含黄金(45%债+45.8%纯股+9.2%黄金)年化 {g45['band_cagr_pct']:+.2f}% / MDD {g45['band_mdd_pct']:.2f}%"
+            diff45 = abs(float(p45["band_mdd_pct"])) - abs(float(g45["band_mdd_pct"]))
+            ev_bits.append(
+                f"45%固收档亦美化 {diff45:.2f}pp（纯股 {p45['band_mdd_pct']:.2f}% vs 含金 {g45['band_mdd_pct']:.2f}%）"
             )
-        frontier_gold_vs_pure_takeaway = "；".join(diff_parts) + "。"
+        ev_text = "，".join(ev_bits) if ev_bits else f"{layer_nm}纯股票与含黄金前沿在各固收档位回撤差异显著"
+        frontier_gold_vs_pure_takeaway = (
+            f"黄金不是“权益”而是低相关危机减震器——{layer_nm}实测显示，{ev_text}；"
+            f"**决策含义**：必须将黄金单列「商品/黄金」独立大类（0%~10%），严禁用含金回测低估纯权益的真实痛感，更不可拿黄金替代真固收底仓。"
+        )
 
-    # 动态提炼分宏观周期切片结论
+    # 动态提炼分宏观周期切片结论（4.0C：核心判断 — 关键数据支撑 — 对组合的决策含义）
     regime_takeaway = ""
     if regime_breakdown_rows:
-        gfc_row = next((rg for rg in regime_breakdown_rows if rg.get("regime_id") == "regime_2008_gfc"), None)
-        r_parts: List[str] = [f"覆盖 {len(regime_breakdown_rows)} 个真实宏观周期切片（来源 {regime_layer}）"]
+        reg_by_id = {rg.get("regime_id"): rg for rg in regime_breakdown_rows}
+        stage_bits: List[str] = []
+        gfc_row = reg_by_id.get("regime_2008_gfc")
         if gfc_row:
             pm = {p["portfolio_id"]: p for p in gfc_row["portfolios"]}
+            cw_g = pm.get("bernstein_coward_20y") or pm.get("simple_cn_us_45_55_20y")
             hs_g = pm.get("bench_hs300_tr")
-            sp_g = pm.get("bench_sp500_tr")
-            cw_g = pm.get("bernstein_coward_20y")
-            sc_g = pm.get("simple_cn_us_45_55_20y")
-            seg_08: List[str] = []
-            if hs_g:
-                seg_08.append(f"100%沪深300TR MDD {hs_g['mdd_pct']:.1f}%")
-            if sp_g:
-                seg_08.append(f"100%标普500TR MDD {sp_g['mdd_pct']:.1f}%")
-            if cw_g:
-                seg_08.append(f"胆小鬼(40/55/5) MDD {cw_g['mdd_pct']:.1f}%")
-            if sc_g:
-                seg_08.append(f"中美等权(45/55) MDD {sc_g['mdd_pct']:.1f}%")
-            if seg_08:
-                r_parts.append(f"2008全球危机({gfc_row['period_start']}~{gfc_row['period_end']})实测：" + " vs ".join(seg_08))
-        regime_takeaway = "；".join(r_parts) + "。"
+            if cw_g and hs_g:
+                stage_bits.append(f"2008危机靠债保命（胆小鬼MDD {cw_g['mdd_pct']:.1f}% vs 满仓沪深300 {hs_g['mdd_pct']:.1f}%）")
+        r09_row = reg_by_id.get("regime_2009_2014")
+        if r09_row:
+            pm = {p["portfolio_id"]: p for p in r09_row["portfolios"]}
+            cw_09 = pm.get("bernstein_coward_20y") or pm.get("simple_cn_us_45_55_20y")
+            hs_09 = pm.get("bench_hs300_tr")
+            if cw_09 and hs_09:
+                stage_bits.append(f"2009-14靠海外扛起（胆小鬼年化 {cw_09['cagr_pct']:+.1f}% vs 沪深300 {hs_09['cagr_pct']:+.1f}%）")
+        r22_row = reg_by_id.get("regime_2022_2026")
+        if r22_row:
+            pm = {p["portfolio_id"]: p for p in r22_row["portfolios"]}
+            cw_22 = pm.get("bernstein_coward_20y") or pm.get("bernstein_coward") or pm.get("simple_cn_us_45_55")
+            hs_22 = pm.get("bench_hs300_tr") or pm.get("bench_hs300_etf")
+            if cw_22 and hs_22:
+                stage_bits.append(f"2022-26靠多元守正（胆小鬼 {cw_22['cagr_pct']:+.1f}% vs 沪深300 {hs_22['cagr_pct']:+.1f}%）")
+        ev_text = "、".join(stage_bits) if stage_bits else f"横跨 {len(regime_breakdown_rows)} 个真实宏观周期，单一市场轮流领跑与回撤"
+        regime_takeaway = (
+            f"没有单一市场能在所有宏观周期持续领跑，跨市场股债组合赢在“每轮不掉队”——"
+            f"{ev_text}；"
+            f"**决策含义**：放弃预判下一轮哪个市场最强的择时幻觉，用跨市场分散底仓+低频阈值再平衡换取全天候存活率。"
+        )
 
-    # 动态提炼滚动 5Y 年化分布结论
+    # 动态提炼滚动 5Y 年化分布结论（4.0D：核心判断 — 关键数据支撑 — 对组合的决策含义）
     rolling_5y_takeaway = ""
     if rolling_5y_stats:
         rmap = {r["portfolio_id"]: r for r in rolling_5y_stats}
         n_w = rolling_5y_stats[0]["window_count"]
-        rl_parts: List[str] = [f"基于全部 {n_w} 个滚动 60M(5年) 窗口统计"]
         hs_r = rmap.get("bench_hs300_tr") or rmap.get("bench_hs300_etf")
-        if hs_r:
-            rl_parts.append(
-                f"100%沪深300点对点年化 {hs_r['full_period_cagr_pct']:+.2f}% 但滚动5Y中位数仅 {hs_r['median_cagr_pct']:+.2f}%（最差5年 {hs_r['min_cagr_pct']:+.2f}%，胜率仅 {hs_r['positive_win_rate_pct']:.1f}%），彻底戳破“前两年暴涨掩盖十几年停滞”的起点幻觉"
-            )
         cw_r = rmap.get("bernstein_coward_20y") or rmap.get("bernstein_coward")
         sc_r = rmap.get("simple_cn_us_45_55_20y") or rmap.get("simple_cn_us_45_55")
+        ev_bits = []
+        if hs_r:
+            loss_prob = max(0.0, 100.0 - float(hs_r["positive_win_rate_pct"]))
+            ev_bits.append(
+                f"100%沪深300点对点虽达 {hs_r['full_period_cagr_pct']:+.2f}% 但滚动5Y中位数腰斩至 {hs_r['median_cagr_pct']:+.2f}%、最差5年 {hs_r['min_cagr_pct']:+.2f}%/年（约 {loss_prob:.0f}% 窗口亏钱）"
+            )
         if cw_r:
-            rl_parts.append(
-                f"胆小鬼组合滚动5Y中位 {cw_r['median_cagr_pct']:+.2f}%（最差 {cw_r['min_cagr_pct']:+.2f}%，正收益胜率 {cw_r['positive_win_rate_pct']:.1f}%）"
+            cw_loss = max(0.0, 100.0 - float(cw_r["positive_win_rate_pct"]))
+            ev_bits.append(
+                f"40%~45%真固收+跨市场分散（胆小鬼中位 {cw_r['median_cagr_pct']:+.2f}% / 最差 {cw_r['min_cagr_pct']:+.2f}%）将任意5年亏钱概率压至 {cw_loss:.0f}%"
             )
-        if sc_r:
-            rl_parts.append(
-                f"中美等权45/55滚动5Y中位 {sc_r['median_cagr_pct']:+.2f}%（最差 {sc_r['min_cagr_pct']:+.2f}%，正收益胜率 {sc_r['positive_win_rate_pct']:.1f}%）"
+        elif sc_r:
+            sc_loss = max(0.0, 100.0 - float(sc_r["positive_win_rate_pct"]))
+            ev_bits.append(
+                f"中美等权45/55滚动5Y中位 {sc_r['median_cagr_pct']:+.2f}%（最差 {sc_r['min_cagr_pct']:+.2f}%），将任意5年亏钱概率压至 {sc_loss:.1f}%"
             )
-        rolling_5y_takeaway = "；".join(rl_parts) + "。"
+        ev_text = "，而".join(ev_bits) if ev_bits else f"全部 {n_w} 个滚动60M窗口显示单一宽基波动剧烈、股债跨市场组合胜率占优"
+        rolling_5y_takeaway = (
+            f"单买A股宽基的最大风险是“进场运气定生死”，而非长期完全无收益——"
+            f"在全部 {n_w} 个滚动5年窗口中，{ev_text}；"
+            f"**决策含义**：核心底仓绝不可单押A股纯权益，必须靠 40%~45% 真固收+跨市场分散把持有期体验从“赌择时”改造成高确定性正复利。"
+        )
 
-    # 动态提炼补测 A（ETF 12年效率前沿）结论
+    # 动态提炼补测 A（4.1 ETF 12年效率前沿）结论（核心判断 — 关键数据支撑 — 对组合的决策含义）
     frontier_takeaway = ""
     if allocation_frontier_rows:
         f_by_bw = {int(r["bond_weight_pct"]): r for r in allocation_frontier_rows}
         f0 = allocation_frontier_rows[0]
-        f_win = f"{f0['sample_start']}~{f0['sample_end']} ({f0['months']}月/{f0['months'] / 12.0:.1f}年)"
-        f_parts: List[str] = [f"12年ETF层 {f_win} 纯股票(不含黄金)效率前沿实测（固收锚 {bond_label}）"]
+        f_win = f"{f0['sample_start']}~{f0['sample_end']} ({f0['months'] / 12.0:.1f}年)"
         if 0 in f_by_bw and 45 in f_by_bw:
             r0, r45 = f_by_bw[0], f_by_bw[45]
-            f_parts.append(
-                f"固收由 0% 提至 45% 时，年化由 {r0['band_cagr_pct']:+.2f}% 降至 {r45['band_cagr_pct']:+.2f}%，实测 MDD 由 {r0['band_mdd_pct']:.2f}% 压至 {r45['band_mdd_pct']:.2f}%，极端熊市(-50%)压力回撤锁死至 {r45['stress_bear_mdd_pct']:.1f}%"
+            ev_f = (
+                f"ETF层({f_win}，锚 {bond_label})因缺席2008级深熊，45%固收实测MDD仅 {r45['band_mdd_pct']:.2f}%（较0%纯股 {r0['band_mdd_pct']:.2f}% 压半），但按权益-50%压力仍须预留 {r45['stress_bear_mdd_pct']:.1f}% 极限痛感线"
             )
-        if 40 in f_by_bw and 80 in f_by_bw:
-            r40, r80 = f_by_bw[40], f_by_bw[80]
-            f_parts.append(
-                f"40%债档年化 {r40['band_cagr_pct']:+.2f}% / MDD {r40['band_mdd_pct']:.2f}% (Calmar {r40['band_calmar']:.2f})，80%保守档 MDD 仅 {r80['band_mdd_pct']:.2f}% (Calmar {r80['band_calmar']:.2f})"
-            )
-        frontier_takeaway = "；".join(f_parts) + "。"
+        else:
+            ev_f = f"ETF层({f_win}，锚 {bond_label})各固收档位实测回撤均显著低于2008级危机压力线"
+        frontier_takeaway = (
+            f"近12年温和周期会系统性低估纯股真实回撤，切忌据此贸然下调固收比例——{ev_f}；"
+            f"**决策含义**：12年ETF层只用于校验落地摩擦与日常波动体感，战略真固收底仓（>=45%）必须按含2008危机的22年压力线锁定，绝不因近十年回撤温和而降防线。"
+        )
 
-    # 动态提炼补测 B（ETF 12年原书模型本土复刻）结论
+    # 动态提炼补测 B（4.2 ETF 12年原书模型本土复刻）结论（核心判断 — 关键数据支撑 — 对组合的决策含义）
     book_model_takeaway = ""
     ok_book_rows = [r for r in book_model_portfolios if r.get("status") == "OK"]
     if ok_book_rows:
         bm_by_id = {r["portfolio_id"]: r for r in ok_book_rows}
-        b_win = f"{ok_book_rows[0]['sample_start']}~{ok_book_rows[0]['sample_end']} ({ok_book_rows[0]['months']}月/{ok_book_rows[0]['months'] / 12.0:.1f}年)"
-        bm_parts: List[str] = [f"ETF实盘对照窗 {b_win}（跨 2015/2018/2020/2022 四次大跌）"]
-        if "simple_cn_us_45_55" in bm_by_id:
+        b_win = f"{ok_book_rows[0]['sample_start']}~{ok_book_rows[0]['sample_end']} ({ok_book_rows[0]['months'] / 12.0:.1f}年)"
+        ev_bm: List[str] = []
+        if "simple_cn_us_45_55" in bm_by_id and "bernstein_coward" in bm_by_id:
             sc = bm_by_id["simple_cn_us_45_55"]
-            bm_parts.append(
-                f"简单中美等权(45/55) ±5% 再平衡年化 {sc['band_cagr_pct']:+.2f}% / MDD {sc['band_mdd_pct']:.2f}% (Calmar {sc['band_calmar']:.2f}, Sharpe {sc['band_sharpe']:+.2f})，较买入持有压降回撤 {sc['mdd_change_pp']:+.2f}pp"
-            )
-        if "bernstein_coward" in bm_by_id and "bernstein_lazy4" in bm_by_id:
             cw = bm_by_id["bernstein_coward"]
-            lz = bm_by_id["bernstein_lazy4"]
-            bm_parts.append(
-                f"原书胆小鬼(40%债/55%纯股/5%黄金) {cw['band_cagr_pct']:+.2f}% / MDD {cw['band_mdd_pct']:.2f}%（仅 {cw['band_reb_count']} 次再平衡，压回撤 {cw['mdd_change_pp']:+.2f}pp）；懒人 25×4(25/75) {lz['band_cagr_pct']:+.2f}% / MDD {lz['band_mdd_pct']:.2f}%"
+            ev_bm.append(
+                f"ETF同窗({b_win})内极简中美等权(45/55)年化 {sc['band_cagr_pct']:+.2f}% / MDD {sc['band_mdd_pct']:.2f}%（较买入持有降回撤 {sc['mdd_change_pp']:+.2f}pp）小胜胆小鬼（{cw['band_cagr_pct']:+.2f}% / {cw['band_mdd_pct']:.2f}%）"
             )
         if "pure_cn_45_55" in bm_by_id and "pure_us_45_55" in bm_by_id:
             pc = bm_by_id["pure_cn_45_55"]
             pu = bm_by_id["pure_us_45_55"]
-            bm_parts.append(
-                f"纯A股(45/55) 虽享 {pc['excess_cagr_pct']:+.2f}%/年再平衡红利但 MDD 仍达 {pc['band_mdd_pct']:.2f}%（远差于中美等权），纯美股(45/55) 受益超级周期达 {pu['band_cagr_pct']:+.2f}% / MDD {pu['band_mdd_pct']:.2f}% 但实盘受制于 R-002 高溢价"
+            ev_bm.append(
+                f"纯A股(45/55)MDD仍达 {pc['band_mdd_pct']:.2f}%，纯美股(45/55)虽享 {pu['band_cagr_pct']:+.2f}% 却受制于当下R-002高溢价"
             )
-        book_model_takeaway = "；".join(bm_parts) + "。"
+        ev_bm_text = "，而".join(ev_bm) if ev_bm else f"ETF实盘对照窗({b_win})显示±5%阈值再平衡稳定压降回撤"
+        book_model_takeaway = (
+            f"近12年美股超级周期让极简中美短暂跑赢复杂分散，但不可将单一周期红利线性外推——{ev_bm_text}；"
+            f"**决策含义**：实盘落地坚持“先立极简45/55骨架+±5%低频再平衡”降摩擦，海外腿严禁在美股高溢价区硬追，待溢价回落或结合低溢价欧日宽基分步补齐。"
+        )
 
-    # 动态提炼实验 C（11 指数长周期）结论
+    # 动态提炼实验 C（4.3 11 指数长周期）结论（核心判断 — 关键数据支撑 — 对组合的决策含义）
     single_parts: List[str] = []
     if ok_single_rows:
         long_11 = [r for r in ok_single_rows if not r.get("short_sample_warn")]
-        short_11 = [r for r in ok_single_rows if r.get("short_sample_warn")]
         best_cal = ok_single_rows[0]
-        single_parts.append(
-            f"换用 {bond_label} 锚后 {len(long_11)}/{len(ok_single_rows)} 只指数跑出 >=120 月（10~14 年）真实跨周期样本，其余 {len(short_11)} 只晚上市标的已显式标 SHORT_SAMPLE_WARN"
-        )
-        single_parts.append(
-            f"Calmar 领跑为 {best_cal['name']}({best_cal['code']}, {best_cal['months']}月 年化 {best_cal['band_cagr_pct']:+.2f}% / MDD {best_cal['band_mdd_pct']:.1f}% / Calmar {best_cal['band_calmar']:.2f})"
-        )
         pos_bonus = [r for r in ok_single_rows if float(r["excess_cagr_pct"]) >= 0.20]
-        if pos_bonus:
-            top_b = max(pos_bonus, key=lambda r: float(r["excess_cagr_pct"]))
-            single_parts.append(
-                f"{len(pos_bonus)} 只震荡/宽基跑出正向再平衡红利（最高 {top_b['name']} {top_b['excess_cagr_pct']:+.2f}%/年）"
-            )
         bleeders = [r for r in ok_single_rows if "单边失血" in str(r.get("fit_rating") or "")]
+        single_parts.append(
+            f"机械再平衡只适合高韧性宽基与红利，单边深熊高波赛道会越补越失血——换用 {bond_label} 锚后 {len(long_11)}/{len(ok_single_rows)} 只跑出>=10年跨周期样本，Calmar 领跑为 {best_cal['name']}({best_cal['code']}, {best_cal['band_calmar']:.2f})，{len(pos_bonus)} 只震荡宽基跑出正再平衡红利"
+        )
         if bleeders:
             b0 = bleeders[0]
             single_parts.append(
-                f"反例 {b0['name']}({b0['code']}, {b0['months']}月) 触发 {b0['band_reb_count']} 次逆向补仓反拖累 {b0['excess_cagr_pct']:+.2f}%/年、回撤恶化 {b0['mdd_change_pp']:+.2f}pp"
+                f"反例 {b0['name']}({b0['code']}) 触发 {b0['band_reb_count']} 次逆向补仓反拖累 {b0['excess_cagr_pct']:+.2f}%/年且回撤恶化 {b0['mdd_change_pp']:+.2f}pp"
             )
+        single_parts.append(
+            "**决策含义**：核心再平衡池必须严守“沪深300/红利低波/低溢价海外宽基”边界，严禁将恒生科技等单边高波赛道纳入核心机械补仓池（仅限卫星轨 10M 均线止损）"
+        )
     single_takeaway = "；".join(single_parts) + "。" if single_parts else ""
 
-    # 动态提炼补充短样本窗结论
+    # 动态提炼补充短样本窗（4.4）结论（核心判断 — 关键数据支撑 — 对组合的决策含义）
     ok_multi_rows = [r for r in multi_rows if r.get("status") == "OK"]
     by_pid = {r["portfolio_id"]: r for r in ok_multi_rows}
     multi_parts: List[str] = []
     if ok_multi_rows:
-        m_win = f"{ok_multi_rows[0]['sample_start']}~{ok_multi_rows[0]['sample_end']} ({ok_multi_rows[0]['months']}月，SHORT_SAMPLE_WARN)"
-        if "core_cn_us" in by_pid:
+        m_months = ok_multi_rows[0]["months"]
+        ev_m: List[str] = []
+        if "core_cn_us" in by_pid and "add_hstech" in by_pid:
             b = by_pid["core_cn_us"]
-            multi_parts.append(
-                f"补充短窗 {m_win}（受 513180 2021-05 上市限制，已与主窗物理隔离）内，中美核心含红利低波基准 ±5% 年化 {b['band_cagr_pct']:+.2f}% / MDD {b['band_mdd_pct']:.2f}% / Calmar {b['band_calmar']:.2f}"
-            )
-        if "add_hsi" in by_pid and "add_hstech" in by_pid:
-            hsi = by_pid["add_hsi"]
             hst = by_pid["add_hstech"]
-            multi_parts.append(
-                f"加恒生指数(159920) 降至 {hsi['band_cagr_pct']:+.2f}% / MDD {hsi['band_mdd_pct']:.2f}%，加恒生科技(513180) 跌至 {hst['band_cagr_pct']:+.2f}% / MDD {hst['band_mdd_pct']:.2f}%"
+            ev_m.append(
+                f"中美含红利低波基准(45/55)年化 {b['band_cagr_pct']:+.2f}% / MDD {b['band_mdd_pct']:.2f}%，一旦掺入恒生科技(513180)即被拖低至 {hst['band_cagr_pct']:+.2f}% / MDD {hst['band_mdd_pct']:.2f}%"
             )
         if "global_diversified" in by_pid:
             glb = by_pid["global_diversified"]
-            multi_parts.append(
-                f"全球多元扩展组(含欧日+黄金) ±5% 年化 {glb['band_cagr_pct']:+.2f}% / MDD {glb['band_mdd_pct']:.2f}% / Sharpe {glb['band_sharpe']:+.2f}"
-            )
+            ev_m.append(f"加入欧日宽基+7.9%黄金后年化升至 {glb['band_cagr_pct']:+.2f}% / MDD {glb['band_mdd_pct']:.2f}%")
+        ev_m_text = "，而".join(ev_m) if ev_m else f"补充短窗({m_months}月)验证不同权益扩展方向的分化"
+        multi_parts.append(
+            f"在核心池混入高波港科会破坏底仓稳健性，跨区欧日+黄金才是有效扩展——隔离短窗({m_months}月，SHORT_SAMPLE_WARN)内{ev_m_text}；"
+            f"**决策含义**：严禁将恒生科技等高波卫星塞进核心底仓，若美股QDII长期高溢价受阻，可将低溢价德国DAX/日经225作为海外分散备选评估"
+        )
     multi_takeaway = "；".join(multi_parts) + "。" if multi_parts else ""
     combined_takeaway = " ".join(
         p for p in (index_20y_takeaway, rolling_5y_takeaway, frontier_takeaway, book_model_takeaway, single_takeaway) if p

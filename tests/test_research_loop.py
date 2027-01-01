@@ -4703,6 +4703,17 @@ class ResearchLoopTest(unittest.TestCase):
             entity_dict=self.entity_dict,
         )
         md = render_research_brief_markdown(brief, thesis)
+        self.assertIn("适用范围：多资产组合框架（固收 + 跨市场权益 + 商品）", md)
+        self.assertNotIn("主标的：恒生科技", md)
+        for tk_key in (
+            "frontier_gold_vs_pure_takeaway",
+            "index_20y_takeaway",
+            "regime_takeaway",
+            "rolling_5y_takeaway",
+            "frontier_takeaway",
+            "book_model_takeaway",
+        ):
+            self.assertIn("决策含义", study.get(tk_key, ""), msg=f"{tk_key} 缺少决策含义")
         self.assertIn("4.0 20 年全收益指数层", md)
         self.assertIn("4.0A 20 年全收益效率前沿：纯股票 5 市场（不含黄金）vs 含黄金多资产", md)
         self.assertIn("4.0C 分宏观周期切片", md)
@@ -4711,6 +4722,122 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertTrue(rep.passed, msg=rep.to_dict())
         self.assertEqual(8, rep.passed_count)
         self.assertEqual(8, rep.total_count)
+
+    def test_multi_asset_framework_tldr_scope_and_so_what_takeaways_linter(self) -> None:
+        """回归单测：多资产框架 TL;DR 禁显单只高波主标的 + 结论块必须含决策含义（So What）+ LINT-05 拦截。"""
+        from research_loop.brief_linter import lint_research_brief
+        from research_loop.stage1_triage import ThesisCard
+        from research_loop.stage2_verify import (
+            EvidenceItem,
+            ResearchBrief,
+            SpecProbeResult,
+            render_research_brief_markdown,
+        )
+
+        # Case A: rebalance_portfolio 框架，即使底层 primary_asset 误命中 513180，TL;DR 也须显示适用范围而非主标的
+        fw_brief = ResearchBrief(
+            brief_id="br_fw_scope_01",
+            article_id="art_fw_scope_01",
+            thesis_id="th_fw_scope_01",
+            as_of="2026-12-31",
+            title="《有效资产管理》拆解：股债固定比例底仓与阈值再平衡策略",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            primary_asset="etf:513180",
+            verdict="VETO",
+            llm_redteam_status="AGENT_NATIVE_REDTEAM",
+            executable_rules=[
+                "【原书核心策略规则】按最大痛感线锁定 45% 真固收 + 55% 跨市场纯股。",
+                "【中国本土化移植约束】QDII 溢价 >5% 触发 R-002 一票否决，暂泊短融 511360。",
+            ],
+            evidence=[
+                EvidenceItem("etf:511010", "latest", 147.4, "2026-12-30", "mock", "CNY", "OK"),
+                EvidenceItem("etf:510300", "latest", 4.1, "2026-12-30", "mock", "CNY", "OK"),
+                EvidenceItem("etf:513500", "latest", 1.8, "2026-12-30", "mock", "CNY", "OK"),
+            ],
+            spec_probe=SpecProbeResult(applicable=False),
+            counterfactual_study={"status": "OK", "mode": "rebalance_portfolio"},
+        )
+        fw_thesis = ThesisCard(
+            thesis_id="th_fw_scope_01",
+            article_id="art_fw_scope_01",
+            source_key="classic_book_study",
+            source_tier="A",
+            author_name="伯恩斯坦",
+            title=fw_brief.title,
+            published_at="2026-12-30",
+            canonical_url="",
+            topic="资产配置",
+            assets=["etf:511010", "etf:510300", "etf:513500", "etf:513180"],
+            primary_asset="etf:513180",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            core_summary="以短中期国债锚定痛感线并跨市场分散再平衡。",
+        )
+        fw_md = render_research_brief_markdown(fw_brief, fw_thesis)
+        self.assertIn("适用范围：多资产组合框架（固收 + 跨市场权益 + 商品）", fw_md)
+        self.assertNotIn("主标的：恒生科技", fw_md)
+        # 底层字段保持兼容不被破坏
+        self.assertEqual("etf:513180", fw_brief.primary_asset)
+
+        # Case B: 无 counterfactual_study，但 topic=="资产配置" / direction=="FRAMEWORK" 且命中 >=3 个跨资产标的
+        fw_no_cf_brief = ResearchBrief(**{**fw_brief.__dict__, "counterfactual_study": None})
+        fw_no_cf_md = render_research_brief_markdown(fw_no_cf_brief, fw_thesis)
+        self.assertIn("适用范围：多资产组合框架（固收 + 跨市场权益 + 商品）", fw_no_cf_md)
+        self.assertNotIn("主标的：", fw_no_cf_md)
+
+        # Case C: 普通单标的研报仍正常显示「主标的：...」
+        single_brief = ResearchBrief(
+            **{
+                **fw_brief.__dict__,
+                "direction": "BULLISH",
+                "horizon": "MEDIUM",
+                "primary_asset": "etf:510300",
+                "counterfactual_study": None,
+                "evidence": [EvidenceItem("etf:510300", "latest", 4.1, "2026-12-30", "mock", "CNY", "OK")],
+            }
+        )
+        single_thesis = ThesisCard(
+            **{
+                **fw_thesis.__dict__,
+                "topic": "宽基估值",
+                "direction": "BULLISH",
+                "assets": ["etf:510300"],
+                "primary_asset": "etf:510300",
+            }
+        )
+        single_md = render_research_brief_markdown(single_brief, single_thesis)
+        self.assertIn("主标的：沪深300ETF (510300)", single_md)
+        self.assertNotIn("适用范围：多资产组合框架", single_md)
+
+        # Case D: LINT-05 确定性拦截（1）TL;DR 误显主标的：恒生科技；（2）空洞结论占位；（3）纯抄表复述数字无决策含义
+        base_md = (
+            "# 投研核验简报：有效资产管理\n\n"
+            "> **TL;DR 决策卡**\n"
+            "> - **信源与定位**：`classic_book_study` (Tier A) | 主题：`资产配置` | 方向/周期：配置框架 / 常青原则 | 适用范围：多资产组合框架（固收 + 跨市场权益 + 商品）\n"
+            "> - **一句话结论**：22年全收益实证验证45%真固收痛感线与跨市场分散。\n\n"
+            "> **20 年全收益跨周期核心结论**：拉长至22年全周期，跨市场+5%黄金反超极简中美——胆小鬼年化+8.96%跑赢中美等权+8.45%；**决策含义**：单靠国内股债配不出稳健底仓，跨市场分散是必需品。\n"
+        )
+        self.assertNotIn("LINT-05", lint_research_brief(fw_brief, base_md).failed_rule_ids)
+
+        md_bad_tldr = base_md.replace(
+            "适用范围：多资产组合框架（固收 + 跨市场权益 + 商品）",
+            "主标的：恒生科技ETF (513180)",
+        )
+        self.assertIn("LINT-05", lint_research_brief(fw_brief, md_bad_tldr).failed_rule_ids)
+
+        md_hollow_tk = base_md.replace(
+            "拉长至22年全周期，跨市场+5%黄金反超极简中美——胆小鬼年化+8.96%跑赢中美等权+8.45%；**决策含义**：单靠国内股债配不出稳健底仓，跨市场分散是必需品。",
+            "待补充",
+        )
+        self.assertIn("LINT-05", lint_research_brief(fw_brief, md_hollow_tk).failed_rule_ids)
+
+        md_number_dump_tk = base_md.replace(
+            "拉长至22年全周期，跨市场+5%黄金反超极简中美——胆小鬼年化+8.96%跑赢中美等权+8.45%；**决策含义**：单靠国内股债配不出稳健底仓，跨市场分散是必需品。",
+            "20年全收益指数层同窗2004-12~2026-12，胆小鬼年化+8.96% / MDD -30.81%，中美等权年化+8.45% / MDD -30.30%。",
+        )
+        self.assertIn("LINT-05", lint_research_brief(fw_brief, md_number_dump_tk).failed_rule_ids)
 
 
 if __name__ == "__main__":
