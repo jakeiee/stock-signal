@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -730,13 +731,27 @@ class DecisionSyncService:
         return str(opts.get(internal_status, internal_status))
 
     def _load_holdings_codes(self) -> List[str]:
-        if not self.holdings_path.exists():
+        """按优先级加载当前持仓 ETF 代码：本地 config/holdings.json > 环境变量 HOLDINGS_JSON > 空列表。"""
+        data: Optional[Dict[str, Any]] = None
+        if self.holdings_path.exists():
+            try:
+                loaded = json.loads(self.holdings_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:
+                data = None
+        if data is None:
+            raw_env = os.getenv("HOLDINGS_JSON", "").strip()
+            if raw_env:
+                try:
+                    loaded = json.loads(raw_env)
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception:
+                    data = None
+        if not data:
             return []
-        try:
-            data = json.loads(self.holdings_path.read_text(encoding="utf-8"))
-            return [str(h["code"]).strip() for h in data.get("holdings", []) if h.get("code")]
-        except Exception:
-            return []
+        return [str(h["code"]).strip() for h in data.get("holdings", []) if isinstance(h, dict) and h.get("code")]
 
     # ── 1. Schema 与环境探活（--check）───────────────────────────────────────
 
@@ -1246,16 +1261,35 @@ class DecisionSyncService:
 
         # 季度末或显式开启 --include-fnr 时扫描核心大类 ETF 池（不依赖表 1 无代码列）
         fnr_candidates: List[Dict[str, Any]] = []
+        fnr_meta: Optional[Dict[str, Any]] = None
         month_num = int(as_of[5:7])
         if include_fnr or month_num in {3, 6, 9, 12}:
-            fnr_candidates = scan_quarterly_fnr(
+            core_pool = self.config.get("core_etf_fnr_pool", [])
+            held_codes = self._load_holdings_codes()
+            held_set = {str(c).strip() for c in held_codes}
+            pool_codes = [str(item.get("code", "")).strip() for item in core_pool if item.get("code")]
+            excluded_held = sum(1 for c in pool_codes if c in held_set)
+            eligible_count = len(pool_codes) - excluded_held
+            all_ranked = scan_quarterly_fnr(
                 as_of=as_of,
-                core_etf_pool=self.config.get("core_etf_fnr_pool", []),
-                holdings_codes=self._load_holdings_codes(),
+                core_etf_pool=core_pool,
+                holdings_codes=held_codes,
                 provider=self.series_provider,
+                top_n=max(len(pool_codes), 5),
             )
+            fnr_candidates = all_ranked[:5]
+            fnr_meta = {
+                "pool_total": len(pool_codes),
+                "excluded_held": excluded_held,
+                "eligible_count": eligible_count,
+                "fetched_count": len(all_ranked),
+                "holdings_loaded": bool(held_codes),
+            }
             if fnr_candidates:
-                md_report += "\n## 季度 FNR 踏空审计（核心大类 ETF 未持有涨幅 Top 5）\n\n"
+                md_report += (
+                    f"\n## 季度 FNR 踏空审计（核心大类 ETF 未持有涨幅 Top 5｜覆盖 {len(all_ranked)}/{eligible_count} 只，"
+                    f"已剔除 {excluded_held} 只持仓）\n\n"
+                )
                 md_lines = [
                     "| 代码 | 名称 | 分类 | 区间 | 近季含息涨幅 |",
                     "| :--- | :--- | :--- | :--- | :--- |",
@@ -1277,6 +1311,7 @@ class DecisionSyncService:
             summary=kpi_summary,
             canary_target=canary_target,
             fnr_candidates=fnr_candidates or None,
+            fnr_meta=fnr_meta,
         )
         alert_result = send_webhook_card(card, webhook_url=self.webhook_url, dry_run=dry_run)
         alerts_sent = 1 if alert_result.get("sent") else 0
@@ -1292,6 +1327,7 @@ class DecisionSyncService:
             "canary_target": canary_target,
             "canary_patch": canary_patch_record,
             "fnr_candidates": fnr_candidates,
+            "fnr_meta": fnr_meta,
             "alerts_sent": alerts_sent,
             "alert_result": alert_result,
         }

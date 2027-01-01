@@ -524,13 +524,15 @@ def render_feishu_card(brief: Dict[str, Any]) -> Dict[str, Any]:
             "",
         ])
 
+    sec_buy = "三" if holdings_ok else "二"
+    sec_act = "四" if holdings_ok else "三"
     lines.extend([
-        "**三、永续宽基买点与宏观锚（R-004 / R-007）**",
+        f"**{sec_buy}、永续宽基买点与宏观锚（R-004 / R-007）**",
         f"- `510300` 沪深300：`{c3['price'] or 'DATA_UNAVAILABLE'}`｜5Y `PB+ERP` 贵度 **`{c3v.get('pb_erp_5y_expensiveness')}%`**（{c3v.get('signal_zone')}）→ {'🟢 已触发' if c3['triggered'] else '⏸️ 未触发'}",
         f"- `512890` 红利低波：`{hd['price'] or 'DATA_UNAVAILABLE'}`｜中证调和 **PE2=`{hdv.get('pe2')}`** / **股息率2=`{hdv.get('dy2')}%`** → {'🟢 已触发' if hd['triggered'] else '⏸️ 未触发'}",
         f"- 宏观锚：美10Y实际利率 `DFII10={mc.get('dfii10', 'DATA_UNAVAILABLE')}%`｜`DXY={mc.get('dxy', 'DATA_UNAVAILABLE')}`｜短融 `511360={brief['core_buy_monitors']['511360']['price']}`",
         "",
-        "**四、本月交易指令（最多 2 笔）**",
+        f"**{sec_act}、本月交易指令（最多 2 笔）**",
     ])
     for idx, act in enumerate(brief["actions_max_2"], 1):
         lines.append(f"{idx}. {act}")

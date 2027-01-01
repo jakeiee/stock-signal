@@ -82,22 +82,60 @@ def build_monthly_kpi_card(
     summary: Dict[str, Any],
     canary_target: Optional[Dict[str, Any]] = None,
     fnr_candidates: Optional[List[Dict[str, Any]]] = None,
+    fnr_meta: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     lines = [f"统计月份：**{month_key}**（双轨分离：R2 实盘 vs R1 纯预测）", ""]
     r2 = summary.get("R2", {})
     r1 = summary.get("R1", {})
-    lines.append(
-        f"**R2/R2+ 实盘轨道**（已结算 N={r2.get('settled_count', 0)}）\n"
-        f"- 决策卫生达标率：{r2.get('hygiene_rate', 'N/A')} | 纪律执行率：{r2.get('discipline_rate', 'N/A')}\n"
-        f"- 平均 Brier：{r2.get('avg_brier', 'N/A')} | 相对纸面组合平均 Alpha：{r2.get('avg_alpha_vs_paper', 'N/A')}"
-    )
-    if r2.get("small_sample_notice"):
-        lines.append(f"- ⚠️ {r2['small_sample_notice']}")
+
+    r2_total = int(r2.get("total_count", 0))
+    r2_settled = int(r2.get("settled_count", 0))
+    r2_pending = int(r2.get("pending_count", max(r2_total - r2_settled, 0)))
+    if r2_total == 0:
+        lines.append(
+            "**R2/R2+ 实盘轨道**（建档 0 条）\n"
+            "- 暂无实盘决策记录（观察期内尚未执行实盘调仓）"
+        )
+    elif r2_settled == 0:
+        due_note = f"，最近到期 `{r2['nearest_due_date']}`" if r2.get("nearest_due_date") else ""
+        lines.append(
+            f"**R2/R2+ 实盘轨道**（建档 {r2_total} 条｜在途 {r2_pending} 条｜已结算 0 条）\n"
+            f"- 过程卫生：决策卫生 {r2.get('hygiene_rate', 'N/A')} | 失效线填写 {r2.get('kill_fill_rate', 'N/A')} | 纪律 {r2.get('discipline_rate', 'N/A')}\n"
+            f"- 监控进展：正常监控 {r2.get('watching_count', 0)} / 已触发 {r2.get('triggered_count', 0)}{due_note}（待到期后计算 Brier / Alpha）"
+        )
+    else:
+        lines.append(
+            f"**R2/R2+ 实盘轨道**（建档 {r2_total} 条｜已结算 N={r2_settled}）\n"
+            f"- 决策卫生达标率：{r2.get('hygiene_rate', 'N/A')} | 纪律执行率：{r2.get('discipline_rate', 'N/A')}\n"
+            f"- 平均 Brier：{r2.get('avg_brier', 'N/A')} | 相对纸面组合平均 Alpha：{r2.get('avg_alpha_vs_paper', 'N/A')}"
+        )
+        if r2.get("small_sample_notice"):
+            lines.append(f"- ⚠️ {r2['small_sample_notice']}")
+
     lines.append("")
-    lines.append(
-        f"**R1 纯预测轨道**（已结算 N={r1.get('settled_count', 0)}）\n"
-        f"- 平均 Brier：{r1.get('avg_brier', 'N/A')} | 命中率：{r1.get('hit_rate', 'N/A')}"
-    )
+    r1_total = int(r1.get("total_count", 0))
+    r1_settled = int(r1.get("settled_count", 0))
+    r1_pending = int(r1.get("pending_count", max(r1_total - r1_settled, 0)))
+    if r1_total == 0:
+        lines.append(
+            "**R1 纯预测轨道**（建档 0 条）\n"
+            "- 暂无预测命题建档"
+        )
+    elif r1_settled == 0:
+        due_note = f"，最近到期 `{r1['nearest_due_date']}`" if r1.get("nearest_due_date") else ""
+        lines.append(
+            f"**R1 纯预测轨道**（建档 {r1_total} 条｜在途 {r1_pending} 条｜已结算 0 条）\n"
+            f"- 过程卫生：决策卫生 {r1.get('hygiene_rate', 'N/A')} | 失效线填写 {r1.get('kill_fill_rate', 'N/A')} | 监控中 {r1.get('watching_count', 0)} / 已触发 {r1.get('triggered_count', 0)}\n"
+            f"- 结算校准：尚无到期结算命题{due_note}（到期后自动计算 Brier 与命中率）"
+        )
+    else:
+        lines.append(
+            f"**R1 纯预测轨道**（建档 {r1_total} 条｜已结算 N={r1_settled}）\n"
+            f"- 决策卫生：{r1.get('hygiene_rate', 'N/A')} | 平均 Brier：{r1.get('avg_brier', 'N/A')} | 命中率：{r1.get('hit_rate', 'N/A')}"
+        )
+        if r1.get("small_sample_notice"):
+            lines.append(f"- ⚠️ {r1['small_sample_notice']}")
+
     if canary_target:
         lines.append("")
         lines.append(
@@ -106,10 +144,18 @@ def build_monthly_kpi_card(
         )
     if fnr_candidates:
         lines.append("")
-        lines.append("🔍 **季度 FNR 踏空审计（核心大类 ETF 未持有涨幅 Top 5）**：")
+        if fnr_meta:
+            coverage = (
+                f"｜覆盖 {fnr_meta.get('fetched_count', len(fnr_candidates))}/"
+                f"{fnr_meta.get('eligible_count', len(fnr_candidates))} 只，"
+                f"已剔除 {fnr_meta.get('excluded_held', 0)} 只持仓"
+            )
+        else:
+            coverage = ""
+        lines.append(f"🔍 **季度 FNR 踏空审计（核心大类 ETF 未持有涨幅 Top 5{coverage}）**：")
         for c in fnr_candidates:
             lines.append(
-                f"- `{c['code']}` {c['name']}：近季含息 **{c['return_pct']:.2f}%**（截至 {c['data_date']}）"
+                f"- `{c['code']}` {c['name']}：近季含息 **{c['return_pct']:+.2f}%**（截至 {c['data_date']}）"
             )
     return _build_card(
         title=f"📊 月度双轨投资记分卡 | {month_key}",

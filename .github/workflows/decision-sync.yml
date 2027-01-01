@@ -63,6 +63,7 @@ jobs:
       FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
       FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
       FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+      HOLDINGS_JSON: ${{ secrets.HOLDINGS_JSON }}
 
     steps:
       - name: 检出代码

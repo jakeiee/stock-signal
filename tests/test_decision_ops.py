@@ -2076,5 +2076,86 @@ class LongHorizonIndicesAndSettlementTest(unittest.TestCase):
                 self.assertEqual("DATA_UNAVAILABLE", miss_win.status)
 
 
+class MonthlyScorecardAndHoldingsEnvTest(unittest.TestCase):
+    def test_load_holdings_codes_falls_back_to_env_secret(self):
+        import os
+
+        config = load_sync_config(DEFAULT_CONFIG_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            svc = DecisionSyncService(
+                bitable=SimpleNamespace(),
+                config=config,
+                series_provider=FakeSeriesProvider({}),
+                audit_ledger=SyncAuditLedger(Path(td) / "audit.db"),
+                holdings_path=Path(td) / "missing_holdings.json",
+                outputs_dir=Path(td) / "outputs",
+            )
+            payload = json.dumps({"holdings": [{"code": "562500"}, {"code": "513180"}]})
+            with patch.dict(os.environ, {"HOLDINGS_JSON": payload}):
+                codes = svc._load_holdings_codes()
+            self.assertEqual(["562500", "513180"], codes)
+
+        wf = (Path(__file__).parents[1] / ".github" / "workflows" / "decision-sync.yml").read_text(encoding="utf-8")
+        self.assertIn("HOLDINGS_JSON: ${{ secrets.HOLDINGS_JSON }}", wf)
+
+    def test_monthly_kpi_card_shows_in_flight_metrics_instead_of_na_wall(self):
+        from decision_ops.alert_card import build_monthly_kpi_card
+
+        config = load_sync_config(DEFAULT_CONFIG_PATH)
+        fnames = {k: v["name"] for k, v in config["field_map"]["decisions"].items()}
+        records = [
+            {
+                "record_id": "recR1_1",
+                "fields": {
+                    fnames["risk_tier"]: "R1-预测验证",
+                    fnames["kill_condition_text"]: "价格破位",
+                    fnames["prob_bucket"]: "70%",
+                    fnames["auto_kill_status"]: "WATCHING",
+                    fnames["due_date"]: "2027-06-26",
+                },
+            },
+            {
+                "record_id": "recR1_2",
+                "fields": {
+                    fnames["risk_tier"]: "R1-预测验证",
+                    fnames["kill_condition_text"]: "估值触发",
+                    fnames["prob_bucket"]: "60%",
+                    fnames["auto_kill_status"]: "WATCHING",
+                    fnames["due_date"]: "2027-01-31",
+                },
+            },
+            {
+                "record_id": "recEmpty",
+                "fields": {},
+            },
+        ]
+        summary, md = compute_monthly_kpi(records, month_key="2026-12", field_names=fnames)
+        self.assertEqual(1, summary["unclassified_count"])
+        self.assertEqual(2, summary["R1"]["total_count"])
+        self.assertEqual(2, summary["R1"]["pending_count"])
+        self.assertEqual(2, summary["R1"]["watching_count"])
+        self.assertEqual("2027-01-31", summary["R1"]["nearest_due_date"])
+        self.assertEqual("100.0%", summary["R1"]["hygiene_rate"])
+        self.assertIn("2027-01-31", md)
+
+        card = build_monthly_kpi_card(
+            month_key="2026-12",
+            summary=summary,
+            fnr_candidates=[
+                {"code": "512890", "name": "红利低波ETF", "return_pct": 5.27, "data_date": "2026-12-29"}
+            ],
+            fnr_meta={"fetched_count": 14, "eligible_count": 14, "excluded_held": 4},
+        )
+        body = card["card"]["elements"][0]["content"]
+        self.assertIn("建档 0 条", body)
+        self.assertIn("暂无实盘决策记录", body)
+        self.assertIn("建档 2 条｜在途 2 条｜已结算 0 条", body)
+        self.assertIn("决策卫生 100.0%", body)
+        self.assertIn("2027-01-31", body)
+        self.assertIn("覆盖 14/14 只，已剔除 4 只持仓", body)
+        self.assertIn("+5.27%", body)
+        self.assertNotIn("平均 Brier：N/A", body)
+
+
 if __name__ == "__main__":
     unittest.main()

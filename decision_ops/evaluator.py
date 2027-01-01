@@ -12,7 +12,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -1579,6 +1579,28 @@ def scan_quarterly_fnr(
     return ranked[:top_n]
 
 
+def _parse_feishu_date_iso(value: Any) -> Optional[str]:
+    """将飞书日期单元格（毫秒/秒时间戳或 YYYY-MM-DD 文本）标准化为 YYYY-MM-DD。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        ts = float(value)
+        if ts > 1e11:
+            ts /= 1000.0
+        if ts <= 0:
+            return None
+        tz_cn = timezone(timedelta(hours=8))
+        return datetime.fromtimestamp(ts, tz=tz_cn).date().isoformat()
+    text = _unwrap_cell(value).strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return _parse_feishu_date_iso(int(text))
+    norm = text.replace("/", "-")
+    dt = _parse_iso_date_safe(norm)
+    return dt.isoformat() if dt else None
+
+
 def _classify_track(risk_value: str) -> Optional[str]:
     v = str(risk_value or "").strip()
     if v.startswith("R2"):
@@ -1596,14 +1618,17 @@ def compute_monthly_kpi(
 ) -> Tuple[Dict[str, Any], str]:
     """按 R2 实盘 vs R1 纯预测双轨聚合过程与校准 KPI，并渲染月度 Markdown 记分卡。"""
     tracks: Dict[str, List[Mapping[str, Any]]] = {"R2": [], "R1": []}
+    unclassified_count = 0
     risk_col = field_names["risk_tier"]
     for rec in records:
         fields = rec.get("fields") or {}
         track = _classify_track(_unwrap_cell(fields.get(risk_col)))
         if track:
             tracks[track].append(fields)
+        else:
+            unclassified_count += 1
 
-    summary: Dict[str, Any] = {"month": month_key}
+    summary: Dict[str, Any] = {"month": month_key, "unclassified_count": unclassified_count}
 
     for track_name, items in tracks.items():
         total = len(items)
@@ -1613,6 +1638,10 @@ def compute_monthly_kpi(
         discipline_ok = 0
         dissent_denom = 0
         dissent_cnt = 0
+        watching_count = 0
+        triggered_count = 0
+        pending_due_dates: List[str] = []
+        in_flight_return_count = 0
 
         settled_outcomes: List[float] = []
         briers: List[float] = []
@@ -1643,6 +1672,12 @@ def compute_monthly_kpi(
                 dissent_denom += 1
                 if "修正" in dissent or "反驳" in dissent:
                     dissent_cnt += 1
+
+            kill_status = _unwrap_cell(f.get(field_names.get("auto_kill_status", ""))).upper()
+            if "TRIGGERED" in kill_status:
+                triggered_count += 1
+            elif "WATCHING" in kill_status:
+                watching_count += 1
 
             outcome_raw = _unwrap_cell(f.get(field_names.get("auto_actual_outcome", "")))
             y: Optional[float] = None
@@ -1676,12 +1711,21 @@ def compute_monthly_kpi(
                     quadrants["Q3"] += 1
                 elif bad_reason and y == 0.0:
                     quadrants["Q4"] += 1
+            else:
+                due_iso = _parse_feishu_date_iso(f.get(field_names.get("due_date", "")))
+                if due_iso:
+                    pending_due_dates.append(due_iso)
+                ret_val = f.get(field_names.get("auto_return_pct", ""))
+                if isinstance(ret_val, (int, float)):
+                    in_flight_return_count += 1
 
             alpha_val = f.get(field_names.get("auto_alpha_vs_paper", ""))
             if isinstance(alpha_val, (int, float)):
                 alphas.append(float(alpha_val))
 
         settled_n = len(settled_outcomes)
+        pending_n = max(total - settled_n, 0)
+        nearest_due = min(pending_due_dates) if pending_due_dates else None
         small_sample = (
             f"小样本观察期（N={settled_n} < 20），Brier/Alpha 仅记录观察，严禁据此改规则或参数"
             if settled_n < 20
@@ -1696,6 +1740,11 @@ def compute_monthly_kpi(
         summary[track_name] = {
             "total_count": total,
             "settled_count": settled_n,
+            "pending_count": pending_n,
+            "watching_count": watching_count,
+            "triggered_count": triggered_count,
+            "nearest_due_date": nearest_due,
+            "in_flight_return_count": in_flight_return_count,
             "hygiene_rate": f"{hygiene_ok / total * 100:.1f}%" if total else "N/A",
             "kill_fill_rate": f"{kill_filled / total * 100:.1f}%" if total else "N/A",
             "discipline_rate": f"{discipline_ok / discipline_denom * 100:.1f}%" if discipline_denom else "N/A",
@@ -1723,7 +1772,9 @@ def compute_monthly_kpi(
                 "",
                 "| 指标 | 数值 |",
                 "| :--- | :--- |",
-                f"| 总条目 / 已客观结算 | {s['total_count']} / {s['settled_count']} |",
+                f"| 总条目 / 在途待结算 / 已客观结算 | {s['total_count']} / {s['pending_count']} / {s['settled_count']} |",
+                f"| 监控中 / 已触发失效线 | {s['watching_count']} / {s['triggered_count']} |",
+                f"| 最近到期复盘日 | {s['nearest_due_date'] or '暂无'} |",
                 f"| 决策卫生达标率 | {s['hygiene_rate']} |",
                 f"| 客观失效线填写率 | {s['kill_fill_rate']} |",
                 f"| 纪律执行率 | {s['discipline_rate']} |",
