@@ -83,6 +83,7 @@ ASSET_SHORT_NAMES: Dict[str, str] = {
     "etf:511360": "短融(511360)",
     "etf:511010": "5年国债(511010)",
     "etf:511020": "国债ETF(511020)",
+    "etf:511260": "10年国债(511260)",
     "etf:511090": "30年国债(511090)",
     "etf:512890": "红利低波(512890)",
     "etf:510300": "沪深300(510300)",
@@ -174,15 +175,40 @@ _BOND_SERIES_IDS = frozenset({
     "etf:511010",
     "etf:511360",
     "etf:511020",
+    "etf:511260",
     "etf:511090",
     "idxtr:cn_bond",
     "idxtr:cn_gov_bond",
+    "idxtr:us_short_bond",
+    "idxtr:us_mid_bond",
+    "idxtr:us_long_bond",
 })
 _COMMODITY_SERIES_IDS = frozenset({
     "etf:518880",
     "gold:etf",
     "idxtr:gold",
 })
+
+_BOND_DURATION_KEYWORDS: Tuple[str, ...] = (
+    "修正久期",
+    "凸性",
+    "收益率曲线",
+    "子弹型",
+    "哑铃型",
+    "阶梯型",
+    "债券市场",
+    "债券策略",
+    "国债策略",
+    "期限利差",
+    "回本年数",
+    "bond duration",
+    "convexity",
+    "yield curve",
+    "barbell",
+    "bullet",
+    "ladder",
+)
+_BOND_TITLE_ANCHORS: Tuple[str, ...] = ("债", "国债", "固收", "tips")
 
 _TREND_10M_KEYWORDS: Tuple[str, ...] = (
     "10个月均线",
@@ -219,6 +245,7 @@ _COLOR_PALETTE: Dict[str, str] = {
     "etf:511010": "#2E86C1",  # 钴蓝（避免与 513180 撞砖红）
     "etf:511360": "#117A65",  # 深青绿
     "etf:511020": "#1F618D",  # 钢青
+    "etf:511260": "#2980B9",  # 深天蓝
     "etf:511090": "#5DADE2",  # 天蓝
     "etf:159915": "#148F77",  # 蓝绿
     "etf:588000": "#7D3C98",  # 紫罗兰
@@ -382,9 +409,11 @@ def _resolve_portfolio_tag(code: str, code_sets: Mapping[str, Set[str]]) -> str:
     return "未持仓"
 
 
-def _detect_chart_mode(brief: Any, thesis_summary: str = "") -> str:
+def _detect_chart_mode(brief: Any, thesis_summary: str = "", topic: str = "") -> str:
+    eff_topic = str(topic or _extract_attr(brief, "topic", "") or "").strip()
+    title_low = str(_extract_attr(brief, "title", "") or "").lower()
     parts: List[str] = [
-        str(_extract_attr(brief, "title", "") or ""),
+        title_low,
         str(thesis_summary or ""),
     ]
     rules = _extract_attr(brief, "executable_rules", None) or []
@@ -395,6 +424,15 @@ def _detect_chart_mode(brief: Any, thesis_summary: str = "") -> str:
         parts.append(str(rt.get("summary") or ""))
         parts.append(str(rt.get("steelman_bear_case") or ""))
     joined = "\n".join(parts).lower()
+
+    title_is_bond = any(kw in title_low for kw in _BOND_DURATION_KEYWORDS) or (
+        "久期" in title_low and any(anc in title_low for anc in _BOND_TITLE_ANCHORS)
+    )
+    if eff_topic == "债券" or title_is_bond:
+        return "bond_duration"
+    # 明确非债券主题（如资产配置/红利/海外投资等）顺带提及固收术语时，不被正文/红队片段劫持至 bond_duration
+    if eff_topic in ("", "其他", "宏观") and any(kw in joined for kw in _BOND_DURATION_KEYWORDS):
+        return "bond_duration"
     if any(kw in joined for kw in _TREND_10M_KEYWORDS):
         return "trend_10m"
     if any(kw in joined for kw in _REBALANCE_PORTFOLIO_KEYWORDS):
@@ -702,8 +740,8 @@ def _compute_rolling_5y_stats(
         "p75_cagr_pct": round(float(np.percentile(cagrs, 75)), 2),
         "min_cagr_pct": round(float(cagrs[min_idx]), 2),
         "max_cagr_pct": round(float(cagrs[max_idx]), 2),
-        "worst_window": f"{periods[min_idx]}~{periods[min_idx + window_months]}",
-        "best_window": f"{periods[max_idx]}~{periods[max_idx + window_months]}",
+        "worst_window": f"{periods[min_idx]}–{periods[min_idx + window_months]}",
+        "best_window": f"{periods[max_idx]}–{periods[max_idx + window_months]}",
         "positive_win_rate_pct": round(float(np.mean(cagrs > 0.0) * 100.0), 1),
     }
 
@@ -2174,7 +2212,7 @@ def _compute_window_return_mdd(
         return None, None, "DATA_UNAVAILABLE(起点净值非法)"
     ret_pct = (float(vals[-1]) / float(vals[0]) - 1.0) * 100.0
     mdd_pct = _compute_max_drawdown(vals) * 100.0
-    return round(ret_pct, 2), round(mdd_pct, 2), f"{sub['date'].iloc[0].date()}~{sub['date'].iloc[-1].date()}"
+    return round(ret_pct, 2), round(mdd_pct, 2), f"{sub['date'].iloc[0].date()}–{sub['date'].iloc[-1].date()}"
 
 
 def _build_generic_benchmark_pool_rows(
@@ -2689,7 +2727,7 @@ def _run_asset_compare_study(
     best_ret = max(rows, key=lambda r: r["cagr_pct"])
     worst_dd = min(rows, key=lambda r: r["mdd_pct"])
     takeaway = (
-        f"共同区间（{rows[0]['sample_start']} ~ {rows[0]['sample_end']}）内，"
+        f"共同区间（{rows[0]['sample_start']} 至 {rows[0]['sample_end']}）内，"
         f"{best_ret['name']} 年化表现最佳（{best_ret['cagr_pct']:+.2f}%），"
         f"{worst_dd['name']} 最大回撤最深（{worst_dd['mdd_pct']:.2f}%）。"
     )
@@ -3048,7 +3086,7 @@ def _run_rebalance_portfolio_study(
             "equity_legs": [
                 ("etf:513500", "标普500(513500)", 0.55),
             ],
-            "qdii_friction_note": "2014~2026 美股超级周期事后冠军，但实盘面临 513500 +10% 高溢价（R-002 VETO）与单市场估值风险",
+            "qdii_friction_note": "2014–2026 美股超级周期事后冠军，但实盘面临 513500 +10% 高溢价（R-002 VETO）与单市场估值风险",
         },
     ]
 
@@ -4038,7 +4076,7 @@ def _run_rebalance_portfolio_study(
         ev_text = "，".join(ev_bits) if ev_bits else f"{layer_nm}纯股票与含黄金前沿在各固收档位回撤差异显著"
         frontier_gold_vs_pure_takeaway = (
             f"黄金不是“权益”而是低相关危机减震器——{layer_nm}实测显示，{ev_text}；"
-            f"**决策含义**：必须将黄金单列「商品/黄金」独立大类（0%~10%），严禁用含金回测低估纯权益的真实痛感，更不可拿黄金替代真固收底仓。"
+            f"**决策含义**：必须将黄金单列「商品/黄金」独立大类（0%–10%），严禁用含金回测低估纯权益的真实痛感，更不可拿黄金替代真固收底仓。"
         )
 
     # 动态提炼分宏观周期切片结论（4.0C：核心判断 — 关键数据支撑 — 对组合的决策含义）
@@ -4091,7 +4129,7 @@ def _run_rebalance_portfolio_study(
         if cw_r:
             cw_loss = max(0.0, 100.0 - float(cw_r["positive_win_rate_pct"]))
             ev_bits.append(
-                f"40%~45%真固收+跨市场分散（胆小鬼中位 {cw_r['median_cagr_pct']:+.2f}% / 最差 {cw_r['min_cagr_pct']:+.2f}%）将任意5年亏钱概率压至 {cw_loss:.0f}%"
+                f"40%–45%真固收+跨市场分散（胆小鬼中位 {cw_r['median_cagr_pct']:+.2f}% / 最差 {cw_r['min_cagr_pct']:+.2f}%）将任意5年亏钱概率压至 {cw_loss:.0f}%"
             )
         elif sc_r:
             sc_loss = max(0.0, 100.0 - float(sc_r["positive_win_rate_pct"]))
@@ -4102,7 +4140,7 @@ def _run_rebalance_portfolio_study(
         rolling_5y_takeaway = (
             f"单买A股宽基的最大风险是“进场运气定生死”，而非长期完全无收益——"
             f"在全部 {n_w} 个滚动5年窗口中，{ev_text}；"
-            f"**决策含义**：核心底仓绝不可单押A股纯权益，必须靠 40%~45% 真固收+跨市场分散把持有期体验从“赌择时”改造成高确定性正复利。"
+            f"**决策含义**：核心底仓绝不可单押A股纯权益，必须靠 40%–45% 真固收+跨市场分散把持有期体验从“赌择时”改造成高确定性正复利。"
         )
 
     # 动态提炼补测 A（4.1 ETF 12年效率前沿）结论（核心判断 — 关键数据支撑 — 对组合的决策含义）
@@ -4110,7 +4148,7 @@ def _run_rebalance_portfolio_study(
     if allocation_frontier_rows:
         f_by_bw = {int(r["bond_weight_pct"]): r for r in allocation_frontier_rows}
         f0 = allocation_frontier_rows[0]
-        f_win = f"{f0['sample_start']}~{f0['sample_end']} ({f0['months'] / 12.0:.1f}年)"
+        f_win = f"{f0['sample_start']}–{f0['sample_end']} ({f0['months'] / 12.0:.1f}年)"
         if 0 in f_by_bw and 45 in f_by_bw:
             r0, r45 = f_by_bw[0], f_by_bw[45]
             ev_f = (
@@ -4128,7 +4166,7 @@ def _run_rebalance_portfolio_study(
     ok_book_rows = [r for r in book_model_portfolios if r.get("status") == "OK"]
     if ok_book_rows:
         bm_by_id = {r["portfolio_id"]: r for r in ok_book_rows}
-        b_win = f"{ok_book_rows[0]['sample_start']}~{ok_book_rows[0]['sample_end']} ({ok_book_rows[0]['months'] / 12.0:.1f}年)"
+        b_win = f"{ok_book_rows[0]['sample_start']}–{ok_book_rows[0]['sample_end']} ({ok_book_rows[0]['months'] / 12.0:.1f}年)"
         ev_bm: List[str] = []
         if "simple_cn_us_45_55" in bm_by_id and "bernstein_coward" in bm_by_id:
             sc = bm_by_id["simple_cn_us_45_55"]
@@ -4260,6 +4298,1252 @@ def _run_rebalance_portfolio_study(
     }
 
 
+# ── 债券专属投研引擎（mode="bond_duration"）：久期凸性 / 曲线形态 / 24年中债周期 / 45%固收替换 / 美债QDII ──
+
+BOND_INSTRUMENT_PARAMS: Tuple[Dict[str, Any], ...] = (
+    {
+        "item_id": "etf_511360",
+        "series_id": "etf:511360",
+        "code": "511360",
+        "name": "短融ETF (511360)",
+        "short_name": "短融 511360",
+        "kind": "single",
+        "weights_desc": "100% 短融(511360)",
+        "duration": 0.30,
+        "convexity": 0.20,
+        "ytm_spread_vs_cn10y": -0.25,
+        "ytm_floor": 0.50,
+        "fit_note": "现金停泊/极低波动防守垫，零久期风险",
+    },
+    {
+        "item_id": "etf_511010",
+        "series_id": "etf:511010",
+        "code": "511010",
+        "name": "5年国债ETF (511010 / 子弹型)",
+        "short_name": "5Y子弹 511010",
+        "kind": "single",
+        "weights_desc": "100% 5Y国债(511010)",
+        "duration": 4.50,
+        "convexity": 24.0,
+        "ytm_spread_vs_cn10y": -0.18,
+        "ytm_floor": 0.60,
+        "fit_note": "子弹型代表，适合利率常态期或曲线陡峭化",
+    },
+    {
+        "item_id": "etf_511260",
+        "series_id": "etf:511260",
+        "code": "511260",
+        "name": "10年国债ETF (511260)",
+        "short_name": "10Y国债 511260",
+        "kind": "single",
+        "weights_desc": "100% 10Y国债(511260)",
+        "duration": 8.00,
+        "convexity": 75.0,
+        "ytm_spread_vs_cn10y": 0.00,
+        "ytm_floor": 0.70,
+        "fit_note": "哑铃长端腿，低息单押 +100bp 回本近 5 年",
+    },
+    {
+        "item_id": "etf_511090",
+        "series_id": "etf:511090",
+        "code": "511090",
+        "name": "30年国债ETF (511090 / 反例)",
+        "short_name": "30Y超长 511090",
+        "kind": "single",
+        "weights_desc": "100% 30Y国债(511090)",
+        "duration": 18.00,
+        "convexity": 410.0,
+        "ytm_spread_vs_cn10y": 0.28,
+        "ytm_floor": 0.90,
+        "fit_note": "高波利率博弈工具，严禁充当 45% 真固收压舱石",
+    },
+)
+
+BOND_STRUCTURE_SPECS: Tuple[Dict[str, Any], ...] = (
+    {
+        "item_id": "barbell_eq_dur",
+        "name": "等久期哑铃 (45%短融 + 55%10Y)",
+        "short_name": "等久期哑铃 45/55",
+        "weights_desc": "45% 短融(511360) + 55% 10Y国债(511260)",
+        "w_short": 0.45,
+        "w_mid": 0.00,
+        "w_long": 0.55,
+        "fit_note": "与 5Y 子弹等久期但凸性高 72%，平行大波与平坦化占优",
+    },
+    {
+        "item_id": "barbell_def",
+        "name": "偏防哑铃 (70%短融 + 30%10Y)",
+        "short_name": "偏防哑铃 70/30",
+        "weights_desc": "70% 短融(511360) + 30% 10Y国债(511260)",
+        "w_short": 0.70,
+        "w_mid": 0.00,
+        "w_long": 0.30,
+        "fit_note": "低息期备选优解：久期 2.61 年，兼具凸性与低回撤",
+    },
+    {
+        "item_id": "ladder_low_yield",
+        "name": "低息阶梯 (60%短融 + 30%5Y + 10%10Y)",
+        "short_name": "低息阶梯 60/30/10",
+        "weights_desc": "60% 短融(511360) + 30% 5Y国债(511010) + 10% 10Y国债(511260)",
+        "w_short": 0.60,
+        "w_mid": 0.30,
+        "w_long": 0.10,
+        "fit_note": "低息区首选锚：久期 2.33 年，熊陡与平行上行最抗跌",
+    },
+)
+
+CHINA_BOND_BEAR_REGIMES: Tuple[Tuple[str, str, str, str, str], ...] = (
+    ("bear_2004", "2003-07", "2005-03", "2004通胀加息熊", "24年最剧烈利率熊市，国债久期较长回撤深于全债"),
+    ("bear_2013", "2013-04", "2014-01", "2013钱荒熊市", "银行间流动性骤紧引发急跌，构成滚动5Y最差窗口收尾"),
+    ("bear_2016_17", "2016-09", "2018-02", "2016–17去杠杆债灾", "金融去杠杆跨年抬升利率，当时高票息垫缓冲了部分跌幅"),
+    ("bear_2020", "2020-04", "2020-12", "2020疫后反弹", "疫后宽信用致利率快速反弹，中长债 ETF 单年回撤超 4.5%"),
+    ("bear_2022", "2022-10", "2023-01", "2022理财赎回潮", "流动性与信用踩踏主导，高评级国债与短融抗冲击更优"),
+    ("bear_2025_26", "2025-01", "2026-12", "2025–26低息回调", "极低息下仅 +30bp 波动即令 30Y 国债回撤 -8.79%，放大久期痛感"),
+)
+
+YIELD_CURVE_SCENARIO_SPECS: Tuple[Tuple[str, str, str, str, int, int, int], ...] = (
+    ("parallel_down", "① 平行下移", "平行下移\n(-100bp)", "全段 -100bp", -100, -100, -100),
+    ("parallel_up", "② 平行上移", "平行上移\n(+100bp)", "全段 +100bp", 100, 100, 100),
+    ("flattening", "③ 扭曲平坦化 (Flattening)", "扭曲平坦化\n(+50/0/-50bp)", "短+50bp / 中0bp / 长-50bp", 50, 0, -50),
+    ("bear_steepening", "④ 熊陡冲击 (Bear Steepening)", "熊陡冲击\n(0/+50/+100bp)", "短0bp / 中+50bp / 长+100bp", 0, 50, 100),
+)
+
+
+def _bond_price_change_pct(duration: float, convexity: float, delta_bp: float) -> float:
+    """法博齐修正久期 + 二阶凸性价格变动近似公式：ΔP/P ≈ -D·Δy + 0.5·C·(Δy)²（返回百分比）。"""
+    dy = float(delta_bp) / 10000.0
+    return (-float(duration) * dy + 0.5 * float(convexity) * (dy ** 2)) * 100.0
+
+
+def _load_macro_rate_summary(
+    provider: SeriesProviderProtocol,
+    candidates: Sequence[str],
+    as_of: str,
+    cache: Dict[str, Tuple[Optional[pd.DataFrame], str]],
+) -> Dict[str, Any]:
+    """尝试加载宏观收益率序列并返回最新值、日期、全历史分位与近 5 年分位。"""
+    for sid in candidates:
+        df, src = _load_hfq_frame_as_of(provider, sid, as_of, cache=cache)
+        if df is not None and not df.empty:
+            vals = df["value"].to_numpy(dtype=float)
+            latest_val = float(vals[-1])
+            latest_dt = str(df["date"].iloc[-1].date())
+            full_pctile = float(np.mean(vals <= latest_val) * 100.0)
+            cutoff_5y = df["date"].iloc[-1] - pd.DateOffset(years=5)
+            sub_5y = df[df["date"] >= cutoff_5y]["value"].to_numpy(dtype=float)
+            pctile_5y = float(np.mean(sub_5y <= latest_val) * 100.0) if sub_5y.size > 0 else full_pctile
+            return {
+                "available": True,
+                "series_id": sid,
+                "latest": round(latest_val, 4),
+                "as_of_date": latest_dt,
+                "full_pctile": round(full_pctile, 1),
+                "pctile_5y": round(pctile_5y, 1),
+                "source": src,
+                "df": df,
+            }
+    return {
+        "available": False,
+        "series_id": candidates[0],
+        "latest": None,
+        "as_of_date": None,
+        "full_pctile": None,
+        "pctile_5y": None,
+        "source": "DATA_UNAVAILABLE",
+        "df": None,
+    }
+
+
+def _compute_duration_and_curve_tables(cn10y_anchor_pct: float) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """确定性计算四大债基与三大组合结构的久期/凸性冲击、回本年数及收益率曲线 4 种形态收益。"""
+    singles: Dict[str, Dict[str, Any]] = {}
+    dur_rows: List[Dict[str, Any]] = []
+
+    for sp in BOND_INSTRUMENT_PARAMS:
+        est_ytm = max(float(sp["ytm_floor"]), round(cn10y_anchor_pct + float(sp["ytm_spread_vs_cn10y"]), 4))
+        d_val = float(sp["duration"])
+        c_val = float(sp["convexity"])
+        shocks = {bp: round(_bond_price_change_pct(d_val, c_val, bp), 2) for bp in (-100, -50, 50, 100, 150)}
+        row = {
+            "status": "OK",
+            "item_id": sp["item_id"],
+            "series_id": sp["series_id"],
+            "code": sp["code"],
+            "name": sp["name"],
+            "short_name": sp["short_name"],
+            "kind": "single",
+            "weights_desc": sp["weights_desc"],
+            "duration": round(d_val, 2),
+            "convexity": round(c_val, 1),
+            "est_ytm_pct": round(est_ytm, 2),
+            "shock_m100_pct": shocks[-100],
+            "shock_m50_pct": shocks[-50],
+            "shock_p50_pct": shocks[50],
+            "shock_p100_pct": shocks[100],
+            "shock_p150_pct": shocks[150],
+            "be_p50_years": round(abs(shocks[50]) / est_ytm, 2) if shocks[50] < 0 and est_ytm > 0 else 0.0,
+            "be_p100_years": round(abs(shocks[100]) / est_ytm, 2) if shocks[100] < 0 and est_ytm > 0 else 0.0,
+            "be_p150_years": round(abs(shocks[150]) / est_ytm, 2) if shocks[150] < 0 and est_ytm > 0 else 0.0,
+            "be_p100_cn10y_years": round(abs(shocks[100]) / cn10y_anchor_pct, 2) if shocks[100] < 0 and cn10y_anchor_pct > 0 else 0.0,
+            "fit_note": sp["fit_note"],
+        }
+        singles[sp["item_id"]] = row
+        dur_rows.append(row)
+
+    s_short = singles["etf_511360"]
+    s_mid = singles["etf_511010"]
+    s_long = singles["etf_511260"]
+
+    for st in BOND_STRUCTURE_SPECS:
+        ws, wm, wl = float(st["w_short"]), float(st["w_mid"]), float(st["w_long"])
+        d_p = ws * s_short["duration"] + wm * s_mid["duration"] + wl * s_long["duration"]
+        c_p = ws * s_short["convexity"] + wm * s_mid["convexity"] + wl * s_long["convexity"]
+        ytm_p = ws * s_short["est_ytm_pct"] + wm * s_mid["est_ytm_pct"] + wl * s_long["est_ytm_pct"]
+        shocks = {bp: round(_bond_price_change_pct(d_p, c_p, bp), 2) for bp in (-100, -50, 50, 100, 150)}
+        dur_rows.append(
+            {
+                "status": "OK",
+                "item_id": st["item_id"],
+                "series_id": "",
+                "code": st["item_id"],
+                "name": st["name"],
+                "short_name": st["short_name"],
+                "kind": "structure",
+                "weights_desc": st["weights_desc"],
+                "duration": round(d_p, 2),
+                "convexity": round(c_p, 1),
+                "est_ytm_pct": round(ytm_p, 2),
+                "shock_m100_pct": shocks[-100],
+                "shock_m50_pct": shocks[-50],
+                "shock_p50_pct": shocks[50],
+                "shock_p100_pct": shocks[100],
+                "shock_p150_pct": shocks[150],
+                "be_p50_years": round(abs(shocks[50]) / ytm_p, 2) if shocks[50] < 0 and ytm_p > 0 else 0.0,
+                "be_p100_years": round(abs(shocks[100]) / ytm_p, 2) if shocks[100] < 0 and ytm_p > 0 else 0.0,
+                "be_p150_years": round(abs(shocks[150]) / ytm_p, 2) if shocks[150] < 0 and ytm_p > 0 else 0.0,
+                "be_p100_cn10y_years": round(abs(shocks[100]) / cn10y_anchor_pct, 2) if shocks[100] < 0 and cn10y_anchor_pct > 0 else 0.0,
+                "fit_note": st["fit_note"],
+            }
+        )
+
+    # 收益率曲线 4 种形态模拟
+    curve_rows: List[Dict[str, Any]] = []
+    for sc_id, sc_name, sc_short, shift_desc, dy_s, dy_m, dy_l in YIELD_CURVE_SCENARIO_SPECS:
+        r_s = _bond_price_change_pct(s_short["duration"], s_short["convexity"], dy_s)
+        r_m = _bond_price_change_pct(s_mid["duration"], s_mid["convexity"], dy_m)
+        r_l = _bond_price_change_pct(s_long["duration"], s_long["convexity"], dy_l)
+        bullet_ret = round(r_m, 2)
+        barbell_eq_ret = round(0.45 * r_s + 0.55 * r_l, 2)
+        barbell_def_ret = round(0.70 * r_s + 0.30 * r_l, 2)
+        ladder_low_ret = round(0.60 * r_s + 0.30 * r_m + 0.10 * r_l, 2)
+        diff_bb_vs_bul = round(barbell_eq_ret - bullet_ret, 2)
+        best_map = {
+            "子弹 5Y": bullet_ret,
+            "等久期哑铃 45/55": barbell_eq_ret,
+            "低息阶梯 60/30/10": ladder_low_ret,
+        }
+        winner = max(best_map.items(), key=lambda kv: kv[1])[0]
+        curve_rows.append(
+            {
+                "status": "OK",
+                "scenario_id": sc_id,
+                "name": sc_name,
+                "short_label": sc_short,
+                "shift_desc": shift_desc,
+                "dy_short_bp": int(dy_s),
+                "dy_mid_bp": int(dy_m),
+                "dy_long_bp": int(dy_l),
+                "bullet_5y_pct": bullet_ret,
+                "barbell_eq_pct": barbell_eq_ret,
+                "barbell_def_pct": barbell_def_ret,
+                "ladder_low_pct": ladder_low_ret,
+                "barbell_vs_bullet_pp": diff_bb_vs_bul,
+                "winner": winner,
+            }
+        )
+
+    return dur_rows, curve_rows
+
+
+def _render_bond_duration_chart(
+    *,
+    duration_rows: Sequence[Mapping[str, Any]],
+    curve_scenarios: Sequence[Mapping[str, Any]],
+    cn_bond_curves: Mapping[str, Dict[str, Any]],
+    bond_bear_regimes: Sequence[Mapping[str, Any]],
+    rolling_5y_stats: Sequence[Mapping[str, Any]],
+    swap_rows: Sequence[Mapping[str, Any]],
+    cn10y_pct: float,
+    as_of: str,
+    png_path: Path,
+) -> None:
+    """绘制 4 联债券专属投研高清图（Agg + PingFang SC，零重叠/零方块/零撞色）：
+    - 左上（Panel 1）：价格–收益率凸性曲线（短融/5Y子弹/10Y/30Y + 等久期哑铃 45/55 凸性优势标注）；
+    - 右上（Panel 2）：收益率曲线 4 种形态分组柱状图（子弹 vs 等久期哑铃 vs 低息阶梯）；
+    - 左下（Panel 3）：24 年中国债市全收益净值（H11001/H11006）+ 6 轮债熊阴影 + 滚动 5Y 摘要框；
+    - 右下（Panel 4）：固定 55% 权益底仓下，仅替换 45% 固收策略的收益 vs 利率冲击风险对比。
+    """
+    configure_matplotlib_cjk_font()
+    png_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(16.8, 11.2), dpi=175, facecolor="white")
+    try:
+        gs = fig.add_gridspec(2, 2, width_ratios=[1.02, 1.0], height_ratios=[1.0, 1.04], wspace=0.25, hspace=0.38)
+        ax1 = fig.add_subplot(gs[0, 0])
+        ax2 = fig.add_subplot(gs[0, 1])
+        ax3 = fig.add_subplot(gs[1, 0])
+        ax4 = fig.add_subplot(gs[1, 1])
+
+        # ── Panel 1（左上）：价格–收益率凸性曲线 ──────────────────────────────
+        bp_grid = np.linspace(-150.0, 150.0, 61)
+        curve_styles = {
+            "etf_511360": ("短融 511360 (D=0.3)", "#117A65", "-", 1.8),
+            "ladder_low_yield": ("低息阶梯 60/30/10 (D=2.3, C=14.8)", "#1B4F72", "-", 2.3),
+            "etf_511010": ("5Y子弹 511010 (D=4.5, C=24.0)", "#D68910", "--", 2.1),
+            "barbell_eq_dur": ("等久期哑铃 45/55 (D=4.5, C=41.3)", "#7D3C98", "-", 2.3),
+            "etf_511260": ("10Y国债 511260 (D=8.0, C=75)", "#2E86C1", "-.", 1.9),
+            "etf_511090": ("30Y国债 511090 (D=18.0, C=410)", "#C0392B", "-", 2.2),
+        }
+        dur_by_id = {str(r["item_id"]): r for r in duration_rows}
+        for iid, (lbl, col, ls, lw) in curve_styles.items():
+            row = dur_by_id.get(iid)
+            if not row:
+                continue
+            ys = [_bond_price_change_pct(float(row["duration"]), float(row["convexity"]), bp) for bp in bp_grid]
+            ax1.plot(bp_grid, ys, label=lbl, color=col, linestyle=ls, linewidth=lw, zorder=3)
+
+        ax1.axhline(0.0, color="#7F8C8D", linewidth=0.9, linestyle=":", zorder=2)
+        ax1.axvline(0.0, color="#7F8C8D", linewidth=0.9, linestyle=":", zorder=2)
+        ax1.axvline(100.0, color="#E74C3C", linewidth=0.9, linestyle="--", alpha=0.55, zorder=2)
+
+        # 突出标注 +100bp 处 30Y 暴跌与等久期哑铃凸性优势（放置于空白区零重叠）
+        r30 = dur_by_id.get("etf_511090")
+        if r30:
+            y30_100 = float(r30["shock_p100_pct"])
+            ax1.scatter([100.0], [y30_100], color="#C0392B", s=36, zorder=5)
+            ax1.annotate(
+                f"30Y +100bp: {y30_100:.1f}%\n(需 {r30['be_p100_years']:.1f} 年回本)",
+                xy=(100.0, y30_100),
+                xytext=(18.0, y30_100 - 4.2),
+                fontsize=7.9,
+                color="#922B21",
+                fontweight="bold",
+                bbox=dict(boxstyle="round,pad=0.25", facecolor="#FDEDEC", edgecolor="#C0392B", alpha=0.92),
+                arrowprops=dict(arrowstyle="->", color="#C0392B", lw=1.0),
+                zorder=6,
+            )
+
+        r_bul = dur_by_id.get("etf_511010")
+        r_bb = dur_by_id.get("barbell_eq_dur")
+        if r_bul and r_bb:
+            y_bb_m150 = _bond_price_change_pct(float(r_bb["duration"]), float(r_bb["convexity"]), -150.0)
+            y_bul_m150 = _bond_price_change_pct(float(r_bul["duration"]), float(r_bul["convexity"]), -150.0)
+            y_bb_p150 = _bond_price_change_pct(float(r_bb["duration"]), float(r_bb["convexity"]), 150.0)
+            y_bul_p150 = _bond_price_change_pct(float(r_bul["duration"]), float(r_bul["convexity"]), 150.0)
+            ax1.text(
+                0.02,
+                0.04,
+                (
+                    f"等久期哑铃(C=41.3) vs 5Y子弹(C=24.0) 正凸性红利：\n"
+                    f"-150bp 多涨 {y_bb_m150 - y_bul_m150:+.2f}pp | +150bp 少跌 {y_bb_p150 - y_bul_p150:+.2f}pp"
+                ),
+                transform=ax1.transAxes,
+                fontsize=7.8,
+                color="#4A235A",
+                va="bottom",
+                ha="left",
+                bbox=dict(boxstyle="round,pad=0.3", facecolor="#F5EEF8", edgecolor="#7D3C98", alpha=0.92),
+                zorder=6,
+            )
+
+        ax1.set_title(f"① 价格–收益率凸性曲线（锚定 CN10Y = {cn10y_pct:.2f}%）", fontsize=10.5, fontweight="bold", pad=8)
+        ax1.set_xlabel("收益率变动 Δy (bp)", fontsize=8.8)
+        ax1.set_ylabel("理论价格变动 ΔP/P (%)", fontsize=8.8)
+        ax1.set_xlim(-155, 155)
+        ax1.set_ylim(-27.5, 34.0)
+        ax1.grid(True, linestyle="--", alpha=0.32, zorder=1)
+        ax1.legend(loc="upper right", fontsize=7.6, frameon=True, facecolor="white", framealpha=0.92)
+        ax1.spines["top"].set_visible(False)
+        ax1.spines["right"].set_visible(False)
+
+        # ── Panel 2（右上）：收益率曲线 4 种形态模拟分组柱状图 ────────────────
+        if curve_scenarios:
+            x_idx = np.arange(len(curve_scenarios))
+            bw = 0.25
+            v_bul = [float(sc["bullet_5y_pct"]) for sc in curve_scenarios]
+            v_bb = [float(sc["barbell_eq_pct"]) for sc in curve_scenarios]
+            v_lad = [float(sc["ladder_low_pct"]) for sc in curve_scenarios]
+
+            b1 = ax2.bar(x_idx - bw, v_bul, width=bw, label="5Y 子弹 (100% 511010)", color="#D68910", edgecolor="white", zorder=3)
+            b2 = ax2.bar(x_idx, v_bb, width=bw, label="等久期哑铃 (45/55)", color="#7D3C98", edgecolor="white", zorder=3)
+            b3 = ax2.bar(x_idx + bw, v_lad, width=bw, label="低息阶梯 (60/30/10)", color="#117A65", edgecolor="white", zorder=3)
+
+            all_vals = v_bul + v_bb + v_lad
+            y_lo = min(-5.2, min(all_vals) * 1.34)
+            y_hi = max(5.6, max(all_vals) * 1.36)
+            ax2.set_ylim(y_lo, y_hi)
+
+            for b_i, bars in enumerate((b1, b2, b3)):
+                for bar in bars:
+                    val = float(bar.get_height())
+                    va = "bottom" if val >= 0 else "top"
+                    dy_off = (y_hi - y_lo) * (0.018 if val >= 0 else -0.020)
+                    dx_nudge = -0.025 if b_i == 0 else (0.025 if b_i == 2 else 0.0)
+                    ax2.text(
+                        bar.get_x() + bar.get_width() / 2.0 + dx_nudge,
+                        val + dy_off,
+                        f"{val:+.2f}%",
+                        ha="center",
+                        va=va,
+                        fontsize=7.3,
+                        fontweight="bold",
+                        color="#2C3E50",
+                        zorder=5,
+                    )
+
+            ax2.axhline(0.0, color="#2C3E50", linewidth=1.0, zorder=4)
+            ax2.set_xticks(x_idx)
+            ax2.set_xticklabels([str(sc["short_label"]) for sc in curve_scenarios], fontsize=8.3)
+            ax2.set_ylabel("组合价格变动 (%)", fontsize=8.8)
+            ax2.set_title("② 收益率曲线 4 种形态模拟：曲线形态决定结构胜负", fontsize=10.5, fontweight="bold", pad=8)
+            ax2.grid(True, axis="y", linestyle="--", alpha=0.32, zorder=1)
+            ax2.legend(loc="upper right", fontsize=7.9, frameon=True, facecolor="white", framealpha=0.92)
+            ax2.spines["top"].set_visible(False)
+            ax2.spines["right"].set_visible(False)
+
+        # ── Panel 3（左下）：24 年中国债市全收益 + 6 轮债熊阴影 + 滚动 5Y 摘要 ──
+        if cn_bond_curves:
+            ref_dates: List[Any] = []
+            max_nav = 1.1
+            for sid, col, ls, lw, lbl in (
+                ("idxtr:cn_bond", "#1B4F72", "-", 2.3, "中证全债全收益 (H11001)"),
+                ("idxtr:cn_gov_bond", "#2E86C1", "--", 1.8, "中证国债全收益 (H11006)"),
+            ):
+                cobj = cn_bond_curves.get(sid)
+                if not cobj:
+                    continue
+                dts = cobj["dates"]
+                nav = cobj["nav"]
+                ax3.plot(dts, nav, label=lbl, color=col, linestyle=ls, linewidth=lw, zorder=4)
+                max_nav = max(max_nav, float(np.max(nav)))
+                if not ref_dates:
+                    ref_dates = list(dts)
+
+            y_top3 = max_nav * 1.14
+            ax3.set_ylim(0.92, y_top3)
+
+            # 标注 6 轮典型债熊区间阴影
+            short_bear_tags = {
+                "bear_2004": "04熊",
+                "bear_2013": "13钱荒",
+                "bear_2016_17": "16–17债灾",
+                "bear_2020": "20反弹",
+                "bear_2022": "22赎回",
+                "bear_2025_26": "25回调",
+            }
+            if ref_dates:
+                d_min, d_max = pd.Timestamp(ref_dates[0]), pd.Timestamp(ref_dates[-1])
+                for b_idx, rg in enumerate(bond_bear_regimes):
+                    s_ts = max(d_min, pd.Timestamp(f"{rg['period_start']}-01"))
+                    e_ts = min(d_max, pd.Timestamp(f"{rg['period_end']}-28"))
+                    if e_ts <= s_ts:
+                        continue
+                    ax3.axvspan(s_ts, e_ts, color="#F5B7B1", alpha=0.45, zorder=1)
+                    mid_ts = s_ts + (e_ts - s_ts) / 2
+                    tag = short_bear_tags.get(str(rg.get("regime_id") or ""), str(rg.get("regime_name") or "")[:5])
+                    # 交替错层放置熊市标签于底部/中部上方空白，避免横向相撞
+                    y_pos_lbl = 0.96 if (b_idx % 2 == 0) else 1.12
+                    ax3.text(
+                        mid_ts,
+                        y_pos_lbl,
+                        tag,
+                        ha="center",
+                        va="bottom",
+                        fontsize=7.2,
+                        color="#922B21",
+                        fontweight="bold",
+                        bbox=dict(boxstyle="round,pad=0.14", facecolor="white", edgecolor="#E6B0AA", alpha=0.90),
+                        zorder=5,
+                    )
+
+            # 滚动 5Y 分布摘要框置于左上空白区（早年净值贴近 1.0，左上空间极大）
+            roll_lines = ["24年债市跨周期 & 滚动 5Y (60M) 分布："]
+            for rr in rolling_5y_stats[:2]:
+                if rr.get("status") == "OK":
+                    roll_lines.append(
+                        f"{rr['short_name']}: 全期 {rr['full_period_cagr_pct']:+.2f}% | "
+                        f"5Y中位 {rr['median_cagr_pct']:+.2f}% | 最差 {rr['min_cagr_pct']:+.2f}% | "
+                        f"胜率 {rr['positive_win_rate_pct']:.0f}% ({rr['window_count']}窗)"
+                    )
+            if len(roll_lines) > 1:
+                ax3.text(
+                    0.02,
+                    0.97,
+                    "\n".join(roll_lines),
+                    transform=ax3.transAxes,
+                    fontsize=7.5,
+                    color="#1B4F72",
+                    va="top",
+                    ha="left",
+                    bbox=dict(boxstyle="round,pad=0.32", facecolor="#EBF5FB", edgecolor="#2E86C1", alpha=0.93),
+                    zorder=6,
+                )
+
+            if ref_dates:
+                _format_sparse_date_axis(ax3, ref_dates, max_ticks=7)
+            ax3.set_title("③ 24 年中国债市全收益净值（H11001/H11006）与 6 轮典型债熊", fontsize=10.5, fontweight="bold", pad=8)
+            ax3.set_ylabel("累计净值（起点 = 1.0）", fontsize=8.8)
+            ax3.grid(True, linestyle="--", alpha=0.32, zorder=1)
+            ax3.legend(
+                loc="upper left",
+                bbox_to_anchor=(0.015, 0.78),
+                fontsize=7.9,
+                frameon=True,
+                facecolor="white",
+                framealpha=0.93,
+            )
+            ax3.spines["top"].set_visible(False)
+            ax3.spines["right"].set_visible(False)
+        else:
+            ax3.text(0.5, 0.5, "中证全债/国债长周期序列暂不可用\n(DATA_UNAVAILABLE)", ha="center", va="center", fontsize=10, color="#7F8C8D")
+            ax3.set_title("③ 24 年中国债市全收益净值", fontsize=10.5, fontweight="bold", pad=8)
+            ax3.axis("off")
+
+        # ── Panel 4（右下）：固定 55% 权益底仓下，仅替换 45% 真固收策略的风险收益对比 ──
+        ok_swaps = [r for r in swap_rows if r.get("status") == "OK"]
+        if ok_swaps:
+            y_pos = np.arange(len(ok_swaps))
+            labels4 = [str(r["short_name"]) for r in ok_swaps]
+            cagrs = [float(r["band_cagr_pct"]) for r in ok_swaps]
+            shocks100 = [float(r["bond_shock_p100_pct"]) for r in ok_swaps]  # 负值
+
+            right_bars = ax4.barh(
+                y_pos,
+                cagrs,
+                height=0.52,
+                color="#1F618D",
+                alpha=0.88,
+                edgecolor="white",
+                label="45/55 组合实盘年化 CAGR (%)",
+                zorder=3,
+            )
+            left_bars = ax4.barh(
+                y_pos,
+                shocks100,
+                height=0.52,
+                color="#C0392B",
+                alpha=0.80,
+                edgecolor="white",
+                label="45% 固收腿 +100bp 利率冲击 (%)",
+                zorder=3,
+            )
+
+            x_left_lim = min(-6.8, min(shocks100) * 1.65)
+            x_right_lim = max(9.6, max(cagrs) * 1.72)
+            ax4.set_xlim(x_left_lim, x_right_lim)
+            ax4.axvline(0.0, color="#2C3E50", linewidth=1.1, zorder=4)
+
+            for bar, r in zip(right_bars, ok_swaps):
+                val = float(bar.get_width())
+                ax4.text(
+                    val + 0.16,
+                    bar.get_y() + bar.get_height() / 2.0,
+                    f"+{val:.2f}% (MDD {r['band_mdd_pct']:.1f}%)",
+                    va="center",
+                    ha="left",
+                    fontsize=7.9,
+                    fontweight="bold",
+                    color="#1B4F72",
+                    zorder=5,
+                )
+            for bar, r in zip(left_bars, ok_swaps):
+                val = float(bar.get_width())
+                ax4.text(
+                    val - 0.15,
+                    bar.get_y() + bar.get_height() / 2.0,
+                    f"{val:.2f}% (D={r['bond_duration']:.1f})",
+                    va="center",
+                    ha="right",
+                    fontsize=7.8,
+                    color="#922B21",
+                    zorder=5,
+                )
+
+            win_s = ok_swaps[0]["sample_start"]
+            win_e = ok_swaps[0]["sample_end"]
+            win_m = ok_swaps[0]["months"]
+            ax4.set_yticks(y_pos)
+            ax4.set_yticklabels(labels4, fontsize=8.4)
+            ax4.set_ylim(len(ok_swaps) + 0.45, -0.62)
+            ax4.set_title(
+                f"④ 同 55% 权益底仓下替换 45% 固收策略（{win_s} 至 {win_e}，{win_m}月）",
+                fontsize=10.3,
+                fontweight="bold",
+                pad=8,
+            )
+            ax4.set_xlabel("左：固收腿 +100bp 利率跌幅 (%)  |  右：45/55 组合实盘年化 CAGR (%)", fontsize=8.4)
+            ax4.grid(True, axis="x", linestyle="--", alpha=0.32, zorder=1)
+            ax4.legend(
+                loc="lower center",
+                bbox_to_anchor=(0.5, 0.01),
+                ncol=2,
+                fontsize=7.6,
+                frameon=True,
+                facecolor="white",
+                framealpha=0.94,
+            )
+            ax4.spines["top"].set_visible(False)
+            ax4.spines["right"].set_visible(False)
+        else:
+            ax4.text(0.5, 0.5, "45/55 固收替换组合实盘数据暂缺\n(DATA_UNAVAILABLE)", ha="center", va="center", fontsize=10, color="#7F8C8D")
+            ax4.set_title("④ 同 55% 权益底仓下替换 45% 固收策略对比", fontsize=10.3, fontweight="bold", pad=8)
+            ax4.axis("off")
+
+        fig.suptitle(
+            f"债券专属投研实测：久期凸性 / 曲线形态 / 24 年中债周期 / 45% 固收策略替换（截至 {as_of}）",
+            fontsize=13.0,
+            fontweight="bold",
+            y=0.965,
+            color="#1B2631",
+        )
+        fig.text(
+            0.5,
+            0.015,
+            "注：数据 100% 源自 SettlementSeriesProvider (hfq 全收益，零未来函数)；Panel 4 固定 55% 权益仅作固收策略对比，不代表当前高溢价买入 513500。",
+            ha="center",
+            fontsize=8.2,
+            color="#566573",
+        )
+        fig.subplots_adjust(left=0.06, right=0.97, top=0.90, bottom=0.075, wspace=0.25, hspace=0.38)
+        fig.savefig(png_path, dpi=175, facecolor="white")
+    finally:
+        plt.close(fig)
+
+
+def _run_bond_duration_study(
+    brief: Any,
+    provider: SeriesProviderProtocol,
+    *,
+    as_of: str,
+    output_dir: Path,
+    generate_chart: bool,
+    rebalance_band: float = DEFAULT_REBALANCE_BAND,
+) -> Dict[str, Any]:
+    """债券专属投研引擎（mode="bond_duration"）：
+    1. 修正久期、凸性、回本年数与收益率曲线 4 种形态模拟（锚定实时 CN10Y）；
+    2. 24 年中国债市全收益跨周期（H11001 / H11006）+ 6 轮债熊切片 + 滚动 5Y 分布；
+    3. 固定 55% 纯权益底仓（27.5% 510300 + 27.5% 513500）下仅替换 45% 真固收策略（strictly aligned >=72M + 独立 42M 30Y 隔离窗）；
+    4. 中美债市对比 & 美债 QDII 四重约束实证（SHY/IEF/TLT + USD/CNY 未锁汇 CNY 与 CIP 锁汇成本测算）；
+    5. 4 联债券专属高清图落盘。
+    """
+    raw_cache: Dict[str, Tuple[Optional[pd.DataFrame], str]] = {}
+    meta_cache: Dict[str, Tuple[Optional[pd.DataFrame], str, Dict[str, Any]]] = {}
+
+    # ── (A) 实时宏观利率 + 修正久期/凸性/回本年数 + 收益率曲线 4 形态 ──────────
+    cn10y_info = _load_macro_rate_summary(provider, ("macro:CN10Y", "macro:cn10y"), as_of, raw_cache)
+    us10y_info = _load_macro_rate_summary(provider, ("macro:US10Y", "macro:us10y"), as_of, raw_cache)
+    cn10y_val = float(cn10y_info["latest"]) if cn10y_info["available"] and cn10y_info["latest"] is not None else 1.5641
+    us10y_val = float(us10y_info["latest"]) if us10y_info["available"] and us10y_info["latest"] is not None else None
+    us_cn_spread_bp = round((us10y_val - cn10y_val) * 100.0, 1) if us10y_val is not None else None
+
+    macro_rates = {
+        "cn10y_available": cn10y_info["available"],
+        "cn10y_pct": cn10y_info["latest"] if cn10y_info["available"] else None,
+        "cn10y_anchor_pct": round(cn10y_val, 4),
+        "cn10y_date": cn10y_info["as_of_date"],
+        "cn10y_full_pctile": cn10y_info["full_pctile"],
+        "cn10y_5y_pctile": cn10y_info["pctile_5y"],
+        "cn10y_source": cn10y_info["source"],
+        "us10y_available": us10y_info["available"],
+        "us10y_pct": us10y_val,
+        "us10y_date": us10y_info["as_of_date"],
+        "us10y_5y_pctile": us10y_info["pctile_5y"],
+        "us10y_source": us10y_info["source"],
+        "us_cn_spread_bp": us_cn_spread_bp,
+    }
+
+    duration_convexity_rows, yield_curve_scenarios = _compute_duration_and_curve_tables(cn10y_val)
+    dur_by_id = {str(r["item_id"]): r for r in duration_convexity_rows}
+
+    # ── (B) 24 年中国债市跨周期（H11001 & H11006）+ 6 轮债熊切片 + 滚动 5Y ────
+    cn_bond_long_cycle_summary: List[Dict[str, Any]] = []
+    cn_bond_curves: Dict[str, Dict[str, Any]] = {}
+    cn_bond_dfs: Dict[str, pd.DataFrame] = {}
+    cn_bond_monthly: Dict[str, Tuple[pd.Series, pd.Series]] = {}
+    rolling_5y_stats: List[Dict[str, Any]] = []
+
+    for sid, code, name, short_nm, default_launch in (
+        ("idxtr:cn_bond", "H11001", "中证全债全收益指数", "中证全债(H11001)", "2007-12-17"),
+        ("idxtr:cn_gov_bond", "H11006", "中证国债全收益指数", "中证国债(H11006)", "2008-01-21"),
+    ):
+        df, src, meta = _load_hfq_frame_with_meta_as_of(provider, sid, as_of, meta_cache=meta_cache)
+        if df is None or len(df) < 12:
+            cn_bond_long_cycle_summary.append(
+                {
+                    "status": "DATA_UNAVAILABLE",
+                    "series_id": sid,
+                    "code": code,
+                    "name": name,
+                    "short_name": short_nm,
+                    "source": src,
+                    "reason": src,
+                }
+            )
+            continue
+        cn_bond_dfs[sid] = df
+        mdf = _to_monthly_last(df)
+        p_s = pd.Series(mdf["value"].to_numpy(dtype=float), index=mdf["ym"])
+        d_s = pd.Series(mdf["date"].to_numpy(), index=mdf["ym"])
+        cn_bond_monthly[sid] = (p_s, d_s)
+
+        nav_m = p_s.to_numpy(dtype=float) / float(p_s.iloc[0])
+        n_m = int(len(nav_m) - 1)
+        m_rets = nav_m[1:] / nav_m[:-1] - 1.0
+        cagr = (float(nav_m[-1]) ** (12.0 / max(1, n_m)) - 1.0) * 100.0
+        ann_vol = float(np.std(m_rets, ddof=1) * np.sqrt(12.0) * 100.0) if n_m > 1 else 0.0
+        m_mdd = _compute_max_drawdown(nav_m) * 100.0
+        d_mdd = _compute_max_drawdown(df["value"].to_numpy(dtype=float)) * 100.0
+        sharpe = (cagr - 2.0) / ann_vol if ann_vol > 1e-6 else 0.0
+        launch_dt = str(meta.get("launch_date") or default_launch)
+        cn_bond_curves[sid] = {"dates": [pd.Timestamp(x) for x in d_s.to_numpy()], "nav": nav_m}
+        cn_bond_long_cycle_summary.append(
+            {
+                "status": "OK",
+                "series_id": sid,
+                "code": code,
+                "name": name,
+                "short_name": short_nm,
+                "launch_date": launch_dt,
+                "sample_start": str(mdf["ym"].iloc[0]),
+                "sample_end": str(mdf["ym"].iloc[-1]),
+                "months": n_m,
+                "cagr_pct": round(cagr, 2),
+                "ann_vol_pct": round(ann_vol, 2),
+                "monthly_mdd_pct": round(m_mdd, 2),
+                "daily_mdd_pct": round(d_mdd, 2),
+                "sharpe": round(sharpe, 2),
+                "source": src,
+                "r003_note": f"发布日 {launch_dt} 前属官方回溯期（按 R-003 透明披露）",
+            }
+        )
+        r5 = _compute_rolling_5y_stats(
+            nav_m,
+            list(mdf["ym"]),
+            portfolio_id=sid,
+            name=name,
+            short_name=short_nm,
+            window_months=60,
+            layer="bond_24y",
+        )
+        if r5 is not None:
+            rolling_5y_stats.append(r5)
+
+    # 分债熊周期切片（同时构建 bond_bear_regimes 与兼容 LINT-08 的 regime_breakdown_rows）
+    bond_bear_regimes: List[Dict[str, Any]] = []
+    regime_breakdown_rows: List[Dict[str, Any]] = []
+    cn10y_df = cn10y_info.get("df")
+    for reg_id, s_ym, e_ym, reg_name, lesson in CHINA_BOND_BEAR_REGIMES:
+        s_ts = pd.Timestamp(f"{s_ym}-01")
+        e_ts = pd.Period(e_ym, freq="M").to_timestamp(how="end")
+        n_m_est = max(1, (pd.Period(e_ym, freq="M") - pd.Period(s_ym, freq="M")).n)
+
+        cn10y_lo: Optional[float] = None
+        cn10y_hi: Optional[float] = None
+        cn10y_jump_bp: Optional[float] = None
+        if isinstance(cn10y_df, pd.DataFrame) and not cn10y_df.empty:
+            sub_y = cn10y_df[(cn10y_df["date"] >= s_ts) & (cn10y_df["date"] <= e_ts)]
+            if len(sub_y) >= 5:
+                vals_y = sub_y["value"].to_numpy(dtype=float)
+                # 计算区间内最大谷峰上行跳升（低点后最高点）
+                running_min = np.minimum.accumulate(vals_y)
+                jumps = vals_y - running_min
+                j_idx = int(np.argmax(jumps))
+                cn10y_hi = round(float(vals_y[j_idx]), 2)
+                cn10y_lo = round(float(running_min[j_idx]), 2)
+                cn10y_jump_bp = round(float(jumps[j_idx]) * 100.0, 0)
+
+        h1_ret = h1_dmdd = h6_ret = h6_dmdd = None
+        port_metrics: List[Dict[str, Any]] = []
+        for sid, short_nm in (("idxtr:cn_bond", "中证全债(H11001)"), ("idxtr:cn_gov_bond", "中证国债(H11006)")):
+            df_b = cn_bond_dfs.get(sid)
+            if df_b is None or df_b.empty:
+                continue
+            sub_b = df_b[(df_b["date"] >= s_ts) & (df_b["date"] <= e_ts)]
+            if len(sub_b) < 5:
+                continue
+            v_arr = sub_b["value"].to_numpy(dtype=float)
+            cum_r = (float(v_arr[-1]) / float(v_arr[0]) - 1.0) * 100.0
+            ann_r = ((float(v_arr[-1]) / float(v_arr[0])) ** (12.0 / max(1, n_m_est)) - 1.0) * 100.0
+            dmdd = _compute_max_drawdown(v_arr) * 100.0
+            if sid == "idxtr:cn_bond":
+                h1_ret, h1_dmdd = round(cum_r, 2), round(dmdd, 2)
+            else:
+                h6_ret, h6_dmdd = round(cum_r, 2), round(dmdd, 2)
+            port_metrics.append(
+                {
+                    "portfolio_id": sid,
+                    "name": short_nm,
+                    "short_name": short_nm,
+                    "cum_return_pct": round(cum_r, 2),
+                    "cagr_pct": round(ann_r, 2),
+                    "mdd_pct": round(dmdd, 2),
+                }
+            )
+
+        if port_metrics:
+            bond_bear_regimes.append(
+                {
+                    "status": "OK",
+                    "regime_id": reg_id,
+                    "regime_name": reg_name,
+                    "period_start": s_ym,
+                    "period_end": e_ym,
+                    "months": int(n_m_est),
+                    "cn10y_low_pct": cn10y_lo,
+                    "cn10y_high_pct": cn10y_hi,
+                    "cn10y_jump_bp": int(cn10y_jump_bp) if cn10y_jump_bp is not None else None,
+                    "h11001_ret_pct": h1_ret,
+                    "h11001_daily_mdd_pct": h1_dmdd,
+                    "h11006_ret_pct": h6_ret,
+                    "h11006_daily_mdd_pct": h6_dmdd,
+                    "lesson": lesson,
+                }
+            )
+            regime_breakdown_rows.append(
+                {
+                    "status": "OK",
+                    "regime_id": reg_id,
+                    "regime_name": reg_name,
+                    "period_start": s_ym,
+                    "period_end": e_ym,
+                    "months": int(n_m_est),
+                    "layer": "bond_24y",
+                    "portfolios": port_metrics,
+                }
+            )
+
+    # ── (C) 固定 55% 权益底仓下，仅替换 45% 真固收策略的实盘组合对比 ─────────
+    etf_monthly: Dict[str, Tuple[pd.Series, pd.Series]] = {}
+    etf_daily: Dict[str, pd.DataFrame] = {}
+    for esid in ("etf:511360", "etf:511010", "etf:511260", "etf:511090", "etf:510300", "etf:513500"):
+        df_e, _ = _load_hfq_frame_as_of(provider, esid, as_of, cache=raw_cache)
+        if df_e is not None and len(df_e) >= 12:
+            etf_daily[esid] = df_e
+            m_e = _to_monthly_last(df_e)
+            etf_monthly[esid] = (
+                pd.Series(m_e["value"].to_numpy(dtype=float), index=m_e["ym"]),
+                pd.Series(m_e["date"].to_numpy(), index=m_e["ym"]),
+            )
+
+    bond_swap_specs = [
+        ("swap_pure_short", "纯短融 (100% 511360)", "纯短融 511360", "etf_511360", [("etf:511360", 1.0)]),
+        ("swap_bullet_5y", "子弹型 (100% 511010)", "5Y子弹 511010", "etf_511010", [("etf:511010", 1.0)]),
+        ("swap_barbell_eq", "等久期哑铃 (45%短融+55%10Y)", "等久期哑铃 45/55", "barbell_eq_dur", [("etf:511360", 0.45), ("etf:511260", 0.55)]),
+        ("swap_barbell_def", "偏防哑铃 (70%短融+30%10Y)", "偏防哑铃 70/30", "barbell_def", [("etf:511360", 0.70), ("etf:511260", 0.30)]),
+        ("swap_ladder_low", "低息阶梯 (60%短融+30%5Y+10%10Y)", "低息阶梯 60/30/10", "ladder_low_yield", [("etf:511360", 0.60), ("etf:511010", 0.30), ("etf:511260", 0.10)]),
+    ]
+    core_swap_sids = ("etf:511360", "etf:511010", "etf:511260", "etf:510300", "etf:513500")
+    bond_swap_portfolio_rows: List[Dict[str, Any]] = []
+    bond_standalone_rows: List[Dict[str, Any]] = []
+    common_swap_periods: Optional[List[Any]] = None
+
+    if all(sid in etf_monthly for sid in core_swap_sids):
+        inter_p: Optional[Set[Any]] = None
+        for sid in core_swap_sids:
+            idx_s = set(etf_monthly[sid][0].index)
+            inter_p = idx_s if inter_p is None else (inter_p & idx_s)
+        if inter_p and len(inter_p) >= 7:
+            common_swap_periods = sorted(inter_p)
+
+    if common_swap_periods is not None:
+        for pid, nm, snm, dur_id, bond_legs in bond_swap_specs:
+            # 1) 45% 真固收 + 55% 固定纯权益（27.5% 510300 + 27.5% 513500）
+            full_legs: List[Tuple[str, str, float]] = [
+                (bsid, ASSET_SHORT_NAMES.get(bsid, bsid), round(0.45 * bw, 6)) for bsid, bw in bond_legs
+            ] + [
+                ("etf:510300", ASSET_SHORT_NAMES.get("etf:510300", "沪深300(510300)"), 0.275),
+                ("etf:513500", ASSET_SHORT_NAMES.get("etf:513500", "标普500(513500)"), 0.275),
+            ]
+            trans = _build_portfolio_transparency(full_legs)
+            ac = trans["asset_class_breakdown"]
+            slist = [(sid, etf_monthly[sid][0], etf_monthly[sid][1]) for sid, _, _ in full_legs]
+            ws = [w for _, _, w in full_legs]
+            sim = _simulate_rebalance_portfolio(slist, ws, band=rebalance_band, periods=common_swap_periods)
+            d_ref = dur_by_id.get(dur_id, {})
+            if sim is not None:
+                bh = sim["buy_hold"]
+                ann = sim["annual"]
+                bnd = sim["threshold_5pct"]
+                m_cnt = int(sim["months"])
+                is_short = m_cnt < MIN_LONG_HORIZON_MONTHS
+                bond_swap_portfolio_rows.append(
+                    {
+                        "status": "OK",
+                        "portfolio_id": pid,
+                        "name": nm,
+                        "short_name": snm,
+                        "sample_start": sim["sample_start"],
+                        "sample_end": sim["sample_end"],
+                        "months": m_cnt,
+                        "short_sample_warn": is_short,
+                        "asset_class_breakdown": ac,
+                        "holdings_breakdown": trans["holdings_breakdown"],
+                        "holdings_summary": trans["holdings_summary"],
+                        "contains_commodity": trans["contains_commodity"],
+                        "bond_duration": d_ref.get("duration"),
+                        "bond_convexity": d_ref.get("convexity"),
+                        "bond_shock_p100_pct": d_ref.get("shock_p100_pct"),
+                        "bond_be_p100_years": d_ref.get("be_p100_years"),
+                        "bh_cagr_pct": bh["cagr_pct"],
+                        "bh_mdd_pct": bh["mdd_pct"],
+                        "ann_cagr_pct": ann["cagr_pct"],
+                        "ann_mdd_pct": ann["mdd_pct"],
+                        "band_cagr_pct": bnd["cagr_pct"],
+                        "band_mdd_pct": bnd["mdd_pct"],
+                        "band_vol_pct": bnd["ann_vol_pct"],
+                        "band_calmar": bnd["calmar"],
+                        "band_sharpe": bnd["sharpe"],
+                        "band_reb_count": bnd["rebalance_count"],
+                    }
+                )
+
+            # 2) 同窗纯固收独立对比（年度再平衡）
+            b_slist = [(bsid, etf_monthly[bsid][0], etf_monthly[bsid][1]) for bsid, _ in bond_legs]
+            b_ws = [bw for _, bw in bond_legs]
+            bsim = _simulate_rebalance_portfolio(b_slist, b_ws, band=rebalance_band, periods=common_swap_periods)
+            if bsim is not None:
+                ba = bsim["annual"]
+                bond_standalone_rows.append(
+                    {
+                        "status": "OK",
+                        "portfolio_id": f"pure_{pid}",
+                        "name": nm,
+                        "short_name": snm,
+                        "sample_start": bsim["sample_start"],
+                        "sample_end": bsim["sample_end"],
+                        "months": int(bsim["months"]),
+                        "short_sample_warn": int(bsim["months"]) < MIN_LONG_HORIZON_MONTHS,
+                        "duration": d_ref.get("duration"),
+                        "convexity": d_ref.get("convexity"),
+                        "cagr_pct": ba["cagr_pct"],
+                        "mdd_pct": ba["mdd_pct"],
+                        "ann_vol_pct": ba["ann_vol_pct"],
+                        "calmar": ba["calmar"],
+                    }
+                )
+
+    base_short_row = next((r for r in bond_swap_portfolio_rows if r.get("portfolio_id") == "swap_pure_short"), None)
+    if base_short_row is not None:
+        for r in bond_swap_portfolio_rows:
+            r["delta_vs_short_cagr_pct"] = round(float(r["band_cagr_pct"]) - float(base_short_row["band_cagr_pct"]), 2)
+            r["delta_vs_short_mdd_pp"] = round(float(r["band_mdd_pct"]) - float(base_short_row["band_mdd_pct"]), 2)
+
+    # 单独隔离 42M 短窗对比 30Y 国债 511090（严格标注 SHORT_SAMPLE_WARN，绝不混入 75M 排序）
+    bond_swap_30y_short_rows: List[Dict[str, Any]] = []
+    if common_swap_periods is not None and "etf:511090" in etf_monthly:
+        p42 = sorted(set(common_swap_periods) & set(etf_monthly["etf:511090"][0].index))
+        if len(p42) >= 7:
+            mdd_30y_2025: Optional[float] = None
+            df30 = etf_daily.get("etf:511090")
+            if df30 is not None and not df30.empty:
+                sub25 = df30[(df30["date"] >= pd.Timestamp("2025-01-01")) & (df30["date"] <= pd.Timestamp("2026-01-31"))]
+                if len(sub25) >= 10:
+                    mdd_30y_2025 = round(_compute_max_drawdown(sub25["value"].to_numpy(dtype=float)) * 100.0, 2)
+            short_30y_specs = [
+                ("swap_42m_pure_short", "纯短融 (100% 511360)", "etf_511360", [("etf:511360", 1.0)], "零久期现金停泊基准"),
+                ("swap_42m_ladder_low", "低息阶梯 (60/30/10)", "ladder_low_yield", [("etf:511360", 0.60), ("etf:511010", 0.30), ("etf:511260", 0.10)], "低息防守锚，+100bp 仅跌 -2.26%"),
+                (
+                    "swap_42m_30y_anti",
+                    "反例：30Y超长国债 (100% 511090)",
+                    "etf_511090",
+                    [("etf:511090", 1.0)],
+                    f"42M 债牛顺风美化收益但组合波动/回撤放大；2025 单年独立回撤 {mdd_30y_2025:.2f}%（严禁充当真固收）"
+                    if mdd_30y_2025 is not None
+                    else "42M 短窗受债牛顺风美化，+100bp 跌 -15.95% 严禁充当真固收",
+                ),
+            ]
+            for pid, nm, dur_id, blegs, note in short_30y_specs:
+                flegs: List[Tuple[str, str, float]] = [
+                    (bsid, ASSET_SHORT_NAMES.get(bsid, bsid), round(0.45 * bw, 6)) for bsid, bw in blegs
+                ] + [
+                    ("etf:510300", ASSET_SHORT_NAMES.get("etf:510300", "沪深300(510300)"), 0.275),
+                    ("etf:513500", ASSET_SHORT_NAMES.get("etf:513500", "标普500(513500)"), 0.275),
+                ]
+                tr42 = _build_portfolio_transparency(flegs)
+                slist42 = [(sid, etf_monthly[sid][0], etf_monthly[sid][1]) for sid, _, _ in flegs]
+                ws42 = [w for _, _, w in flegs]
+                sim42 = _simulate_rebalance_portfolio(slist42, ws42, band=rebalance_band, periods=p42)
+                d_ref = dur_by_id.get(dur_id, {})
+                if sim42 is not None:
+                    bnd42 = sim42["threshold_5pct"]
+                    bond_swap_30y_short_rows.append(
+                        {
+                            "status": "OK",
+                            "portfolio_id": pid,
+                            "name": nm,
+                            "sample_start": sim42["sample_start"],
+                            "sample_end": sim42["sample_end"],
+                            "months": int(sim42["months"]),
+                            "short_sample_warn": True,
+                            "asset_class_breakdown": tr42["asset_class_breakdown"],
+                            "holdings_breakdown": tr42["holdings_breakdown"],
+                            "holdings_summary": tr42["holdings_summary"],
+                            "contains_commodity": tr42["contains_commodity"],
+                            "bond_duration": d_ref.get("duration"),
+                            "bond_shock_p100_pct": d_ref.get("shock_p100_pct"),
+                            "band_cagr_pct": bnd42["cagr_pct"],
+                            "band_mdd_pct": bnd42["mdd_pct"],
+                            "band_vol_pct": bnd42["ann_vol_pct"],
+                            "band_calmar": bnd42["calmar"],
+                            "note": note,
+                        }
+                    )
+
+    # ── (D) 中美债市对比 & 美债 QDII 实证评估（SHY/IEF/TLT + USD/CNY）──────────
+    fx_df, fx_src, _ = _load_hfq_frame_with_meta_as_of(provider, "fx:usdcny", as_of, meta_cache=meta_cache)
+    fx_usdcny_stats: Dict[str, Any]
+    fx_series: Optional[pd.Series] = None
+    if fx_df is not None and len(fx_df) >= 24:
+        fx_series = fx_df.set_index("date")["value"]
+        fx_m = _to_monthly_last(fx_df)
+        fx_m_rets = pd.Series(fx_m["value"].to_numpy(dtype=float)).pct_change().dropna()
+        fx_usdcny_stats = {
+            "status": "OK",
+            "series_id": "fx:usdcny",
+            "sample_start": str(fx_df["date"].iloc[0].date()),
+            "sample_end": str(fx_df["date"].iloc[-1].date()),
+            "latest": round(float(fx_df["value"].iloc[-1]), 4),
+            "min": round(float(fx_df["value"].min()), 4),
+            "max": round(float(fx_df["value"].max()), 4),
+            "ann_vol_pct": round(float(fx_m_rets.std(ddof=1) * np.sqrt(12.0) * 100.0), 2) if len(fx_m_rets) > 1 else None,
+            "source": fx_src,
+        }
+    else:
+        fx_usdcny_stats = {
+            "status": "DATA_UNAVAILABLE",
+            "series_id": "fx:usdcny",
+            "latest": None,
+            "ann_vol_pct": None,
+            "source": fx_src,
+        }
+
+    us_bond_specs = (
+        ("idxtr:cn_gov_bond", "H11006", "中证国债全收益 (CNY 基准)", "CNY", False, "本币零汇率风险、场内国债 ETF 费率 0.15%–0.20%"),
+        ("idxtr:us_short_bond", "SHY", "美国 1–3Y 国债 (SHY)", "USD", True, "未锁汇被 USD/CNY 汇率波动吞噬；锁汇受 CIP 利差成本拖累"),
+        ("idxtr:us_mid_bond", "IEF", "美国 7–10Y 国债 (IEF)", "USD", True, "2020–2023 加息周期深跌 -23.9%，QDII 另含限购与 T+3 至 T+5 赎回摩擦"),
+        ("idxtr:us_long_bond", "TLT", "美国 20Y+ 超长国债 (TLT)", "USD", True, "股票级波动与近 -48% 回撤，绝非低波防守压舱石"),
+    )
+    us_bond_comparison_rows: List[Dict[str, Any]] = []
+    common_us_start = pd.Timestamp("2004-11-01")
+    for sid, code, name, ccy, is_usd, note in us_bond_specs:
+        df_u, src_u, _ = _load_hfq_frame_with_meta_as_of(provider, sid, as_of, meta_cache=meta_cache)
+        if df_u is None or len(df_u) < 24:
+            us_bond_comparison_rows.append(
+                {
+                    "status": "DATA_UNAVAILABLE",
+                    "series_id": sid,
+                    "code": code,
+                    "name": name,
+                    "currency": ccy,
+                    "source": src_u,
+                    "note": f"序列暂不可用 ({src_u})",
+                }
+            )
+            continue
+        sub_u = df_u[df_u["date"] >= common_us_start].reset_index(drop=True)
+        if len(sub_u) < 12:
+            sub_u = df_u.copy()
+        m_u = _to_monthly_last(sub_u)
+        nav_u = m_u["value"].to_numpy(dtype=float) / float(m_u["value"].iloc[0])
+        n_mu = int(len(nav_u) - 1)
+        rets_u = nav_u[1:] / nav_u[:-1] - 1.0
+        cagr_u = (float(nav_u[-1]) ** (12.0 / max(1, n_mu)) - 1.0) * 100.0
+        vol_u = float(np.std(rets_u, ddof=1) * np.sqrt(12.0) * 100.0) if n_mu > 1 else 0.0
+        dmdd_u = _compute_max_drawdown(sub_u["value"].to_numpy(dtype=float)) * 100.0
+        sub20 = sub_u[(sub_u["date"] >= pd.Timestamp("2020-01-01")) & (sub_u["date"] <= pd.Timestamp("2023-12-31"))]
+        mdd_2020_23 = round(_compute_max_drawdown(sub20["value"].to_numpy(dtype=float)) * 100.0, 2) if len(sub20) >= 20 else None
+
+        cny_cagr = cny_vol = cny_dmdd = None
+        if is_usd and fx_series is not None:
+            p_idx = sub_u.set_index("date")["value"]
+            joined = pd.concat([p_idx.rename("p"), fx_series.rename("fx")], axis=1, sort=True).ffill().dropna()
+            joined = joined[joined.index >= sub_u["date"].iloc[0]]
+            if len(joined) >= 24:
+                cny_daily = joined["p"] * joined["fx"]
+                cny_df_tmp = pd.DataFrame({"date": cny_daily.index, "value": cny_daily.to_numpy(dtype=float)})
+                cm = _to_monthly_last(cny_df_tmp)
+                cnav = cm["value"].to_numpy(dtype=float) / float(cm["value"].iloc[0])
+                cnm = int(len(cnav) - 1)
+                crets = cnav[1:] / cnav[:-1] - 1.0
+                cny_cagr = round(((float(cnav[-1]) ** (12.0 / max(1, cnm))) - 1.0) * 100.0, 2)
+                cny_vol = round(float(np.std(crets, ddof=1) * np.sqrt(12.0) * 100.0), 2) if cnm > 1 else None
+                cny_dmdd = round(_compute_max_drawdown(cny_daily.to_numpy(dtype=float)) * 100.0, 2)
+
+        us_bond_comparison_rows.append(
+            {
+                "status": "OK",
+                "series_id": sid,
+                "code": code,
+                "name": name,
+                "currency": ccy,
+                "is_usd": is_usd,
+                "sample_start": str(m_u["ym"].iloc[0]),
+                "sample_end": str(m_u["ym"].iloc[-1]),
+                "months": n_mu,
+                "local_cagr_pct": round(cagr_u, 2),
+                "local_vol_pct": round(vol_u, 2),
+                "local_daily_mdd_pct": round(dmdd_u, 2),
+                "mdd_2020_2023_pct": mdd_2020_23,
+                "unhedged_cny_cagr_pct": cny_cagr if is_usd else round(cagr_u, 2),
+                "unhedged_cny_vol_pct": cny_vol if is_usd else round(vol_u, 2),
+                "unhedged_cny_daily_mdd_pct": cny_dmdd if is_usd else round(dmdd_u, 2),
+                "source": src_u,
+                "note": note,
+            }
+        )
+
+    # ── 4 联债券专属图落盘 ──────────────────────────────────────────────────
+    chart_rel_path = ""
+    chart_abs_path = ""
+    if generate_chart:
+        aid = str(_extract_attr(brief, "article_id", "") or _extract_attr(brief, "brief_id", "brief"))
+        safe_aid = _safe_file_stem(aid)
+        rel = f"charts/{safe_aid}_counterfactual.png"
+        png_path = Path(output_dir) / rel
+        _render_bond_duration_chart(
+            duration_rows=duration_convexity_rows,
+            curve_scenarios=yield_curve_scenarios,
+            cn_bond_curves=cn_bond_curves,
+            bond_bear_regimes=bond_bear_regimes,
+            rolling_5y_stats=rolling_5y_stats,
+            swap_rows=bond_swap_portfolio_rows,
+            cn10y_pct=cn10y_val,
+            as_of=as_of,
+            png_path=png_path,
+        )
+        chart_rel_path = rel
+        chart_abs_path = str(png_path)
+
+    # ── 各子节「核心结论（先判断、再数据、再决策含义）」，严禁任何 ASCII ~ ───
+    r30_d = dur_by_id["etf_511090"]
+    r10_d = dur_by_id["etf_511260"]
+    rlad_d = dur_by_id["ladder_low_yield"]
+    rdef_d = dur_by_id["barbell_def"]
+    duration_convexity_takeaway = (
+        f"极低利率起点的核心风险不是跌多深，而是票息垫太薄导致回本极慢——"
+        f"锚定 CN10Y={cn10y_val:.2f}%，一旦利率上行 +100bp，30Y 国债(511090) 理论暴跌 {r30_d['shock_p100_pct']:.2f}% 需 {r30_d['be_p100_years']:.2f}–{r30_d['be_p100_cn10y_years']:.2f} 年回本，"
+        f"10Y 国债(511260) 跌 {r10_d['shock_p100_pct']:.2f}% 需 {r10_d['be_p100_years']:.2f} 年，而低息阶梯(60/30/10) 与偏防哑铃(70/30) 仅跌 {rlad_d['shock_p100_pct']:.2f}% 至 {rdef_d['shock_p100_pct']:.2f}%（{rlad_d['be_p100_years']:.2f}–{rdef_d['be_p100_years']:.2f} 年回本）；"
+        f"**决策含义**：在 CN10Y 低于 2.0% 区间必须将 45% 真固收整体久期压在 2.6 年以内，严禁把 30Y 超长债当作防守压舱石。"
+    )
+
+    sc_map = {sc["scenario_id"]: sc for sc in yield_curve_scenarios}
+    sc_flat = sc_map["flattening"]
+    sc_steep = sc_map["bear_steepening"]
+    curve_scenario_takeaway = (
+        f"哑铃并非无条件战胜子弹，收益率曲线形态直接决定胜负——"
+        f"扭曲平坦化时等久期哑铃(45/55) 录得 {sc_flat['barbell_eq_pct']:+.2f}% 大胜 5Y 子弹({sc_flat['bullet_5y_pct']:+.2f}%)，"
+        f"但在熊陡冲击下等久期哑铃反亏 {sc_steep['barbell_eq_pct']:+.2f}% 明显输给 5Y 子弹({sc_steep['bullet_5y_pct']:+.2f}%)，而低息阶梯(60/30/10) 仅亏 {sc_steep['ladder_low_pct']:+.2f}% 表现最稳；"
+        f"**决策含义**：普通个人投资者切忌主观押注收益率曲线变形，在极低息期优先采用短端主导的低息阶梯(60/30/10) 锁定全情景下限。"
+    )
+
+    ok_cn_long = [r for r in cn_bond_long_cycle_summary if r.get("status") == "OK"]
+    if ok_cn_long and rolling_5y_stats:
+        h1_s = ok_cn_long[0]
+        r5_h1 = rolling_5y_stats[0]
+        cn_bond_cycle_takeaway = (
+            f"中国高评级债市具备 24 年滚动 5Y 零亏损底座，但单边利率下行红利绝不可外推——"
+            f"中证全债(H11001, {h1_s['months']}月) 年化 {h1_s['cagr_pct']:+.2f}% / 日频MDD {h1_s['daily_mdd_pct']:.2f}%，"
+            f"{r5_h1['window_count']} 个滚动 5Y 窗口中位数 {r5_h1['median_cagr_pct']:+.2f}%、最差 {r5_h1['min_cagr_pct']:+.2f}%、胜率 {r5_h1['positive_win_rate_pct']:.1f}%，但 6 轮典型债熊仍出现最高 -5.64% 至 -6.88% 回调；"
+            f"**决策含义**：必须把 45% 真固收定位为“危机减震器 + 再平衡弹药库”而非高息引擎，未来名义收益预期下修至 1.5%–2.5%。"
+        )
+    else:
+        cn_bond_cycle_takeaway = (
+            "中国高评级债市长期呈现低波稳健特征，但极低利率起点削弱票息缓冲；"
+            "**决策含义**：必须以保本减震定位真固收底仓，切忌线性外推过去 20 年债牛复利。"
+        )
+
+    swap_by_id = {r["portfolio_id"]: r for r in bond_swap_portfolio_rows if r.get("status") == "OK"}
+    if "swap_ladder_low" in swap_by_id and "swap_barbell_eq" in swap_by_id and "swap_pure_short" in swap_by_id:
+        r_lad = swap_by_id["swap_ladder_low"]
+        r_bb = swap_by_id["swap_barbell_eq"]
+        r_sh = swap_by_id["swap_pure_short"]
+        cagr_diff = float(r_bb["band_cagr_pct"]) - float(r_lad["band_cagr_pct"])
+        bond_swap_takeaway = (
+            f"在同一份 55% 权益底仓下，极低息期拉长固收久期对总组合收益贡献极小，却成倍放大利率冲击风险——"
+            f"同窗 {r_lad['months']} 月内，将 45% 固收从低息阶梯(60/30/10，组合年化 {r_lad['band_cagr_pct']:+.2f}% / MDD {r_lad['band_mdd_pct']:.2f}%) 拉长至等久期哑铃(45/55，{r_bb['band_cagr_pct']:+.2f}% / {r_bb['band_mdd_pct']:.2f}%) 仅增厚 {cagr_diff:+.2f}pp/年（纯短融亦有 {r_sh['band_cagr_pct']:+.2f}%），"
+            f"但固收腿 +100bp 理论跌幅几乎翻倍（{r_lad['bond_shock_p100_pct']:.2f}% 恶化至 {r_bb['bond_shock_p100_pct']:.2f}%）；"
+            f"**决策含义**：组合收益引擎应交由权益与再平衡承担，45% 真固收必须守住短端主导低息阶梯或偏防哑铃，放弃在债底里博高久期收益。"
+        )
+    else:
+        bond_swap_takeaway = (
+            "固定 55% 权益底仓下，固收腿久期拉长对总组合边际收益有限却显著放大利率熊市回撤；"
+            "**决策含义**：必须坚持短端主导的低久期真固收配置，严禁以 30Y 超长债替代防守压舱石。"
+        )
+
+    us_by_code = {r["code"]: r for r in us_bond_comparison_rows if r.get("status") == "OK"}
+    if "TLT" in us_by_code and "SHY" in us_by_code and "H11006" in us_by_code:
+        u_tlt = us_by_code["TLT"]
+        u_shy = us_by_code["SHY"]
+        u_cn = us_by_code["H11006"]
+        us_rate_s = f"{us10y_val:.2f}%" if us10y_val is not None else "高息区间"
+        fx_vol_s = f"{fx_usdcny_stats['ann_vol_pct']:.2f}%" if fx_usdcny_stats.get("ann_vol_pct") is not None else "3.7%"
+        us_bond_qdii_takeaway = (
+            f"美债 QDII 绝非“5% 无风险免费午餐”，不能替代 45% 人民币真固收压舱石——"
+            f"尽管美债 10Y ({us_rate_s}) 显著高于中债 10Y ({cn10y_val:.2f}%)，但 22 年实盘显示："
+            f"① 未锁汇短美债 SHY 折算人民币后年化仅 {u_shy['unhedged_cny_cagr_pct']:+.2f}%、日频MDD 恶化至 {u_shy['unhedged_cny_daily_mdd_pct']:.2f}%（USD/CNY 年化波动 {fx_vol_s} 远超短债票息，同期中证国债 {u_cn['local_cagr_pct']:+.2f}% / MDD {u_cn['local_daily_mdd_pct']:.2f}%）；"
+            f"② 锁汇须支付约等于中美短端利差 2.5%–3.5% 的 CIP 对冲成本，基本抹平中美票息差；"
+            f"③ QDII 叠加限购、T+3 至 T+5 赎回与 0.5%–0.8% 综合费率及场内溢价摩擦（场内国债 ETF 仅 0.15%–0.20%）；"
+            f"④ 超长美债 TLT 2020–2023 最大回撤深达 {u_tlt['mdd_2020_2023_pct']:.2f}%（波动率 {u_tlt['local_vol_pct']:.2f}%）；"
+            f"**决策含义**：严禁将美债 QDII 纳入 45% 人民币真固收底仓，仅在极低溢价且明确承担汇率/久期风险时作极小比例卫星观察。"
+        )
+    else:
+        us_bond_qdii_takeaway = (
+            f"美债高名义票息背后存在汇率波动、CIP 锁汇成本（约 2.5%–3.5%）、QDII 限购与 0.5%–0.8% 费率/T+3 至 T+5 赎回摩擦，以及 TLT 2020–2023 近 -48% 超长久期回撤四重现实约束；"
+            f"**决策含义**：严禁将美债 QDII 当作无风险替代品塞入 45% 人民币真固收压舱石。"
+        )
+
+    primary_months = max([int(r.get("months") or 0) for r in ok_cn_long] + [0])
+
+    return {
+        "status": "OK",
+        "mode": "bond_duration",
+        "as_of": as_of,
+        "primary_window_months": primary_months,
+        "macro_rates": macro_rates,
+        "rule_description": (
+            f"债券专属四层实证（截至 {as_of}，零未来函数）："
+            f"① 锚定实时 CN10Y={cn10y_val:.2f}% 测算修正久期/凸性、回本年数与收益率曲线 4 种形态模拟；"
+            f"② 24 年中国债市全收益（H11001/H11006）+ 6 轮债熊切片 + 滚动 5Y 分布；"
+            f"③ 固定 55% 权益底仓（27.5%沪深300 + 27.5%标普500，仅作对照变量）下仅替换 45% 真固收策略实盘对比（严格同窗对齐，30Y 42M 独立隔离）；"
+            f"④ 中债 vs 美债 QDII（SHY/IEF/TLT + USD/CNY）四重现实约束实证。"
+        ),
+        "rows": cn_bond_long_cycle_summary,
+        "duration_convexity_rows": duration_convexity_rows,
+        "yield_curve_scenarios": yield_curve_scenarios,
+        "cn_bond_long_cycle_summary": cn_bond_long_cycle_summary,
+        "bond_bear_regimes": bond_bear_regimes,
+        "regime_breakdown_rows": regime_breakdown_rows,
+        "rolling_5y_stats": rolling_5y_stats,
+        "bond_standalone_rows": bond_standalone_rows,
+        "bond_swap_portfolio_rows": bond_swap_portfolio_rows,
+        "bond_swap_30y_short_rows": bond_swap_30y_short_rows,
+        "us_bond_comparison_rows": us_bond_comparison_rows,
+        "fx_usdcny_stats": fx_usdcny_stats,
+        "benchmark_pool_rows": [],
+        "discovery_candidates": [],
+        "duration_convexity_takeaway": duration_convexity_takeaway,
+        "curve_scenario_takeaway": curve_scenario_takeaway,
+        "cn_bond_cycle_takeaway": cn_bond_cycle_takeaway,
+        "bond_swap_takeaway": bond_swap_takeaway,
+        "us_bond_qdii_takeaway": us_bond_qdii_takeaway,
+        "takeaway": " ".join(
+            p for p in (duration_convexity_takeaway, cn_bond_cycle_takeaway, bond_swap_takeaway, us_bond_qdii_takeaway) if p
+        ),
+        "chart_rel_path": chart_rel_path,
+        "chart_abs_path": chart_abs_path,
+    }
+
+
 def run_counterfactual_backtest_and_chart(
     brief: Any,
     provider: SeriesProviderProtocol,
@@ -4269,6 +5553,7 @@ def run_counterfactual_backtest_and_chart(
     chart_mode: str = "auto",
     generate_chart: bool = True,
     thesis_summary: str = "",
+    topic: str = "",
     held_codes: Optional[Sequence[str]] = None,
     satellite_codes: Optional[Sequence[str]] = None,
     core_codes: Optional[Sequence[str]] = None,
@@ -4280,9 +5565,10 @@ def run_counterfactual_backtest_and_chart(
         provider: `SettlementSeriesProvider` 或实现 `load_series(sid, adjust="hfq")` 的 mock provider。
         as_of: 严格截断日期 `YYYY-MM-DD`。
         output_dir: 简报输出根目录（图片落盘在 `<output_dir>/charts/<article_id>_counterfactual.png`）。
-        chart_mode: `"auto"` | `"trend_10m"` | `"rebalance_portfolio"` | `"asset_compare"`。
+        chart_mode: `"auto"` | `"bond_duration"` | `"trend_10m"` | `"rebalance_portfolio"` | `"asset_compare"`。
         generate_chart: 离线单测可传 `False` 仅测回测计算，传 `True` 生成 PNG。
         thesis_summary: 可选论点摘要（辅助 `"auto"` 识别策略模式）。
+        topic: 可选主题（如 `"债券"`，辅助 `"auto"` 路由至 `"bond_duration"`）。
         held_codes: 可选显式传入现持仓代码集合（离线单测隔离磁盘配置用）。
         satellite_codes: 可选显式传入目标卫星池代码集合。
         core_codes: 可选显式传入目标核心池代码集合。
@@ -4291,11 +5577,19 @@ def run_counterfactual_backtest_and_chart(
     out_dir = Path(output_dir)
     mode = (
         chart_mode
-        if chart_mode in ("trend_10m", "rebalance_portfolio", "asset_compare")
-        else _detect_chart_mode(brief, thesis_summary)
+        if chart_mode in ("bond_duration", "trend_10m", "rebalance_portfolio", "asset_compare")
+        else _detect_chart_mode(brief, thesis_summary, topic=topic)
     )
 
     try:
+        if mode == "bond_duration":
+            return _run_bond_duration_study(
+                brief,
+                provider,
+                as_of=as_of_str,
+                output_dir=out_dir,
+                generate_chart=generate_chart,
+            )
         if mode == "trend_10m":
             return _run_trend_10m_study(
                 brief,

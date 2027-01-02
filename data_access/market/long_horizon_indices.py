@@ -314,8 +314,76 @@ LONG_HORIZON_INDEX_SPECS: Dict[str, Dict[str, Any]] = {
             {"type": "yahoo", "symbol": "GLD", "use_adjclose": False},
         ),
         "notes": (
-            "SPDR Gold Shares (GLD) 美元净值（2004-11-18上市，完整覆盖2005~2026与2008危机）。"
+            "SPDR Gold Shares (GLD) 美元净值（2004-11-18上市，完整覆盖2005–2026与2008危机）。"
             "黄金无息无分红，GLD 反映扣除约0.40%/年托管费后的实物黄金持有全收益。"
+        ),
+    },
+    "idxtr:us_short_bond": {
+        "series_id": "idxtr:us_short_bond",
+        "name": "美国1–3年国债全收益代理(SHY)",
+        "market": "US",
+        "asset_class": "bond",
+        "return_basis": RETURN_BASIS_TOTAL_RETURN,
+        "currency": "USD",
+        "launch_date": "2002-07-22",
+        "base_date": "2004-11-01",
+        "providers": (
+            {"type": "yahoo", "symbol": "SHY", "use_adjclose": True},
+        ),
+        "notes": (
+            "iShares 1-3 Year Treasury Bond ETF (SHY) Yahoo 含息复权收盘价(adjclose)，"
+            "美元计价短端美债全收益口径（已扣约0.15%/年管理费，完整覆盖2005–2026周期）。"
+        ),
+    },
+    "idxtr:us_mid_bond": {
+        "series_id": "idxtr:us_mid_bond",
+        "name": "美国7–10年国债全收益代理(IEF)",
+        "market": "US",
+        "asset_class": "bond",
+        "return_basis": RETURN_BASIS_TOTAL_RETURN,
+        "currency": "USD",
+        "launch_date": "2002-07-22",
+        "base_date": "2004-11-01",
+        "providers": (
+            {"type": "yahoo", "symbol": "IEF", "use_adjclose": True},
+        ),
+        "notes": (
+            "iShares 7-10 Year Treasury Bond ETF (IEF) Yahoo 含息复权收盘价(adjclose)，"
+            "美元计价中长端美债全收益口径（已扣约0.15%/年管理费，完整覆盖2008危机与2022加息熊）。"
+        ),
+    },
+    "idxtr:us_long_bond": {
+        "series_id": "idxtr:us_long_bond",
+        "name": "美国20年+超长国债全收益代理(TLT)",
+        "market": "US",
+        "asset_class": "bond",
+        "return_basis": RETURN_BASIS_TOTAL_RETURN,
+        "currency": "USD",
+        "launch_date": "2002-07-22",
+        "base_date": "2004-11-01",
+        "providers": (
+            {"type": "yahoo", "symbol": "TLT", "use_adjclose": True},
+        ),
+        "notes": (
+            "iShares 20+ Year Treasury Bond ETF (TLT) Yahoo 含息复权收盘价(adjclose)，"
+            "美元计价超长美债全收益口径（久期约16–18年，2020–2023加息周期回撤近-48%）。"
+        ),
+    },
+}
+
+# ── 汇率长历史序列注册表（`fx:*` 命名空间，独立于 idxtr 资产池） ──────────────────
+FX_SERIES_SPECS: Dict[str, Dict[str, Any]] = {
+    "fx:usdcny": {
+        "series_id": "fx:usdcny",
+        "name": "美元兑人民币即期汇率(USD/CNY)",
+        "currency": "CNY_PER_USD",
+        "base_date": "2004-11-01",
+        "providers": (
+            {"type": "yahoo", "symbol": "CNY=X", "use_adjclose": False},
+        ),
+        "notes": (
+            "Yahoo Finance 美元兑人民币即期汇率(CNY=X)收盘价序列，"
+            "用于将美元计价美债全收益折算为未锁汇人民币口径并量化汇率波动风险。"
         ),
     },
 }
@@ -807,6 +875,121 @@ def fetch_long_horizon_index(
         "rows": int(len(frame)),
     }
 
+    return DataResult.ok(
+        {
+            "df": frame,
+            **base_meta,
+            "start_date": start_date,
+            "end_date": end_date,
+            "rows": int(len(frame)),
+            "metadata": full_metadata,
+        },
+        source=actual_source,
+        fetched_at=entry.fetched_at,
+        data_date=end_date,
+        is_stale=entry.stale_cache,
+        from_cache=entry.from_cache,
+        stale_cache=entry.stale_cache,
+    )
+
+
+def _normalize_fx_series_id(series_id: str) -> str:
+    raw = str(series_id or "").strip().lower()
+    if not raw:
+        return ""
+    if raw.startswith("fx:"):
+        return raw
+    return f"fx:{raw}"
+
+
+def fetch_fx_series(
+    series_id: str,
+    *,
+    force_refresh: bool = False,
+    cache_dir: Optional[Path] = None,
+    max_cache_age_days: int = 1,
+    timeout: int = 15,
+    fetcher: Optional[Callable[[Dict[str, Any]], Tuple[pd.DataFrame, str]]] = None,
+) -> DataResult:
+    """获取汇率长历史序列（如 `fx:usdcny`），遵循 fail-closed 与统一 DataResult 契约。"""
+    norm_id = _normalize_fx_series_id(series_id)
+    spec = FX_SERIES_SPECS.get(norm_id)
+    if spec is None:
+        return DataResult.failed(
+            f"DATA_UNAVAILABLE: 未登记的汇率序列 {series_id!r}，支持 {sorted(FX_SERIES_SPECS)}",
+            source=LONG_HORIZON_SOURCE,
+            payload={"series_id": norm_id or str(series_id), "currency": "UNKNOWN"},
+        )
+
+    cache_key = "fx_" + norm_id.split(":", 1)[1]
+    cache = CachedSeries(
+        cache_dir or DEFAULT_LONG_HORIZON_CACHE_DIR,
+        max_cache_age_days=max_cache_age_days,
+        source=LONG_HORIZON_SOURCE,
+        read_csv_kwargs={"parse_dates": ["date"]},
+    )
+    resolved_source = {"value": ""}
+
+    def _do_fetch() -> pd.DataFrame:
+        if fetcher is not None:
+            frame, actual_source = fetcher(spec)
+        else:
+            frame, actual_source = _fetch_provider_chain(spec, timeout=timeout)
+        resolved_source["value"] = actual_source
+        return frame
+
+    def _validate(df: pd.DataFrame) -> pd.DataFrame:
+        return _validate_index_frame(df, min_date=spec["base_date"])
+
+    base_meta = {
+        "series_id": spec["series_id"],
+        "name": spec["name"],
+        "currency": spec["currency"],
+        "base_date": spec["base_date"],
+        "notes": spec["notes"],
+    }
+
+    try:
+        entry = cache.get(
+            cache_key,
+            fetch=_do_fetch,
+            validate=_validate,
+            force=force_refresh,
+            metadata=base_meta,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return DataResult.failed(
+            f"DATA_UNAVAILABLE: {norm_id} 取数失败 ({type(exc).__name__}: {exc})",
+            source=LONG_HORIZON_SOURCE,
+            payload={**base_meta, "metadata": dict(base_meta)},
+        )
+
+    frame = entry.frame
+    start_date = str(frame["date"].iloc[0].date())
+    end_date = str(frame["date"].iloc[-1].date())
+    if entry.from_cache:
+        cached_meta = _read_cached_metadata(cache, cache_key)
+        actual_source = str(cached_meta.get("source") or entry.source)
+    else:
+        actual_source = resolved_source["value"] or entry.source
+        cache.save(
+            cache_key,
+            frame=frame,
+            metadata={
+                **base_meta,
+                "source": actual_source,
+                "start_date": start_date,
+                "end_date": end_date,
+            },
+        )
+
+    full_metadata = {
+        **base_meta,
+        "source": actual_source,
+        "start_date": start_date,
+        "end_date": end_date,
+        "rows": int(len(frame)),
+    }
     return DataResult.ok(
         {
             "df": frame,

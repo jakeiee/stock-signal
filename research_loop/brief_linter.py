@@ -1,15 +1,16 @@
 """Stage 2 投研简报递归进化机检门禁（纯确定性、零 LLM、离线可测）。
 
-内置 8 条硬门禁（LINT-01 ~ LINT-08），用于把每次人工/红队复盘发现的缺陷固化为不可回退的代码拦截：
+内置 9 条硬门禁（LINT-01 至 LINT-09），用于把每次人工/红队复盘发现的缺陷固化为不可回退的代码拦截：
 - LINT-01：必须含非空 `executable_rules`，且明确区分原书/原始策略规则与本土化约束（不得偷梁换柱）；
 - LINT-02：主策略回测窗口须 >= 120 个月（10 年，落实 R-007），若 < 120 月且未声明客观上市受限/短样本隔离则直接 FAIL；
-- LINT-03：策略类简报（再平衡/均线/配置/风险平价）`counterfactual_study.mode` 禁止停留在 `asset_compare` 单资产表，必须含组合或策略回测数据；
-- LINT-04：配置/再平衡类简报正文必须包含明确的「内部权重分配与痛感线/参数由来说明」（如胆小鬼/懒人模型或效率前沿表）；
+- LINT-03：策略类简报（再平衡/均线/配置/风险平价/债券久期）`counterfactual_study.mode` 禁止停留在 `asset_compare` 单资产表，必须含组合或策略回测数据；
+- LINT-04：配置/再平衡/债券久期类简报正文必须包含明确的「内部权重分配与痛感线/参数由来说明」（如胆小鬼/懒人模型、效率前沿表或久期凸性/回本年数压力表）；
 - LINT-05：读者体验与零冗余检查（无独立重复 R-002 章节、`SpecV1` JSON 须折叠在 `<details>` 内、摘要无裸 URL、
           `require_native_redteam=True` 时禁现 `LLM_DISABLED_BY_CONFIG`、`require_chart=True` 时 PNG 须真实存在且非空）；
 - LINT-06：数据溯源完整性（`DATA_UNAVAILABLE` 严禁填 0）；
 - LINT-07：组合大类配比与内部单标的权重 100% 明示（真固收 + 纯权益 + 商品/黄金 = 100%），严禁把含黄金/商品组合标成“100%权益”或“6大跨市场核心”；
-- LINT-08：策略类长周期简报必须同时包含分宏观周期切片（`regime_breakdown_rows`）与滚动 5Y 年化分布（`rolling_5y_stats`：中位数/最差5年/胜率），禁止仅给单一点对点 CAGR。
+- LINT-08：策略类长周期简报必须同时包含分宏观/债熊周期切片（`regime_breakdown_rows`）与滚动 5Y 年化分布（`rolling_5y_stats`：中位数/最差5年/胜率），禁止仅给单一点对点 CAGR；
+- LINT-09：Markdown 排版与话题隔离门禁（正文同段落禁现 >=2 个 ASCII `~` 防止 GFM 误渲染删除线；债券主题简报禁现权益前沿串台词或被 513500/513100 权益 QDII 溢价触发 R-002 VETO）。
 """
 
 from __future__ import annotations
@@ -30,6 +31,10 @@ _STRATEGY_KEYWORDS: Tuple[str, ...] = (
     "固定比例",
     "风险平价",
     "有效资产管理",
+    "修正久期",
+    "哑铃型",
+    "子弹型",
+    "阶梯型",
     "rebalancing",
     "trend following",
     "asset allocation",
@@ -46,6 +51,9 @@ _ALLOCATION_KEYWORDS: Tuple[str, ...] = (
     "有效资产管理",
     "风险平价",
     "股债平衡",
+    "修正久期",
+    "哑铃型",
+    "阶梯型",
     "rebalancing",
     "asset allocation",
     "risk parity",
@@ -89,6 +97,10 @@ _WEIGHT_STRUCTURE_MARKERS: Tuple[str, ...] = (
     "权重表",
     "配置明细",
     "成分权重",
+    "精确内部配比",
+    "哑铃",
+    "阶梯",
+    "子弹",
     "25%×4",
     "25%x4",
     "40%债/60%股",
@@ -106,6 +118,10 @@ _PAIN_PARAM_MARKERS: Tuple[str, ...] = (
     "权益 -50%",
     "回撤痛感",
     "风险承受",
+    "回本年数",
+    "+100bp",
+    "利率冲击",
+    "修正久期",
 )
 
 _SHORT_SAMPLE_DECLARATION_MARKERS: Tuple[str, ...] = (
@@ -123,6 +139,9 @@ _SHORT_SAMPLE_DECLARATION_MARKERS: Tuple[str, ...] = (
 
 _NUMERIC_METRIC_KEYS: Tuple[str, ...] = (
     "value",
+    "cagr_pct",
+    "local_cagr_pct",
+    "unhedged_cny_cagr_pct",
     "band_cagr_pct",
     "band_mdd_pct",
     "bh_cagr_pct",
@@ -186,16 +205,31 @@ _PORTFOLIO_TABLE_KEYS: Tuple[str, ...] = (
     "allocation_frontier_with_gold_rows",
     "book_model_portfolios",
     "multi_asset_portfolio_rows",
+    "bond_swap_portfolio_rows",
+    "bond_swap_30y_short_rows",
 )
 
 _REGIME_MD_MARKERS: Tuple[str, ...] = (
     "分宏观周期",
     "宏观周期切片",
     "分周期切片",
+    "分债熊周期",
+    "债熊周期切片",
+    "2004通胀",
+    "2013钱荒",
     "2008全球危机",
     "2008危机",
     "多周期切片",
 )
+
+_BOND_CROSS_CONTAMINATION_TERMS: Tuple[str, ...] = (
+    "纯股票 5 市场",
+    "原书胆小鬼",
+    "原书「胆小鬼组合」",
+    "懒人四资产",
+)
+_EQUITY_QDII_R002_CODE_RE = re.compile(r"\b(?:513500|513100)\b")
+_INLINE_CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
 
 _ROLLING_5Y_MD_MARKERS: Tuple[str, ...] = (
     "滚动 5y",
@@ -223,7 +257,7 @@ class LintCheckItem:
 
 @dataclass
 class BriefLintReport:
-    """简报 8 项硬门禁机检总报告（LINT-01 ~ LINT-08）。"""
+    """简报 9 项硬门禁机检总报告（LINT-01 至 LINT-09）。"""
 
     article_id: str
     brief_id: str
@@ -304,7 +338,7 @@ def _is_strategy_brief(brief: Any, markdown_text: str) -> bool:
     if isinstance(rules, (list, tuple)):
         parts.extend(str(r) for r in rules)
     cf = _get(brief, "counterfactual_study", None)
-    if isinstance(cf, Mapping) and str(cf.get("mode") or "") in ("rebalance_portfolio", "trend_10m"):
+    if isinstance(cf, Mapping) and str(cf.get("mode") or "") in ("rebalance_portfolio", "trend_10m", "bond_duration"):
         return True
     # 仅取正文前 1200 字辅助判断主题，避免附录噪音误触
     parts.append(_strip_details_blocks(markdown_text)[:1200])
@@ -314,7 +348,7 @@ def _is_strategy_brief(brief: Any, markdown_text: str) -> bool:
 
 def _is_allocation_brief(brief: Any, markdown_text: str) -> bool:
     cf = _get(brief, "counterfactual_study", None)
-    if isinstance(cf, Mapping) and str(cf.get("mode") or "") == "rebalance_portfolio":
+    if isinstance(cf, Mapping) and str(cf.get("mode") or "") in ("rebalance_portfolio", "bond_duration"):
         return True
     parts: List[str] = [str(_get(brief, "title", "") or "")]
     rules = _get(brief, "executable_rules", None) or []
@@ -368,7 +402,15 @@ def _check_lint_01_rules_and_boundary(brief: Any) -> LintCheckItem:
 def _extract_primary_window_months(cf: Mapping[str, Any]) -> Tuple[int, str, bool]:
     """提取主回测窗口最大月数、来源表名以及是否全行均为显式短样本警告。"""
     mode = str(cf.get("mode") or "")
-    if mode == "rebalance_portfolio":
+    if mode == "bond_duration":
+        cn_long = [
+            r for r in (cf.get("cn_bond_long_cycle_summary") or [])
+            if isinstance(r, Mapping) and r.get("status") == "OK"
+        ]
+        rows = [r for r in (cf.get("rows") or []) if isinstance(r, Mapping) and r.get("status", "OK") == "OK"]
+        primary_rows = cn_long or rows
+        source_label = "cn_bond_long_cycle_summary/rows"
+    elif mode == "rebalance_portfolio":
         primary_rows: List[Mapping[str, Any]] = []
         source_label = ""
         idx20_f = [r for r in (cf.get("index_20y_frontier_pure_equity_rows") or []) if isinstance(r, Mapping) and r.get("status") == "OK"]
@@ -496,6 +538,9 @@ def _check_lint_03_strategy_mode_not_asset_compare(brief: Any, markdown_text: st
     has_data = any(
         bool(cf.get(k))
         for k in (
+            "cn_bond_long_cycle_summary",
+            "duration_convexity_rows",
+            "bond_swap_portfolio_rows",
             "index_20y_frontier_pure_equity_rows",
             "index_20y_book_model_portfolios",
             "allocation_frontier_rows",
@@ -540,13 +585,13 @@ def _check_lint_04_weights_and_pain_line(brief: Any, markdown_text: str) -> Lint
     cf = _get(brief, "counterfactual_study", None)
 
     has_weight_marker = any(m in body_low for m in _WEIGHT_STRUCTURE_MARKERS) or (
-        isinstance(cf, Mapping) and bool(cf.get("book_model_portfolios"))
+        isinstance(cf, Mapping) and bool(cf.get("book_model_portfolios") or cf.get("bond_swap_portfolio_rows"))
     )
     pct_hits = len(_PERCENT_TOKEN_RE.findall(body))
     has_weights = has_weight_marker and pct_hits >= 3
 
     has_pain = any(m in body_low for m in _PAIN_PARAM_MARKERS) or (
-        isinstance(cf, Mapping) and bool(cf.get("allocation_frontier_rows"))
+        isinstance(cf, Mapping) and bool(cf.get("allocation_frontier_rows") or cf.get("duration_convexity_rows"))
     )
 
     if has_weights and has_pain:
@@ -702,6 +747,11 @@ def _check_lint_06_data_provenance(brief: Any, markdown_text: str) -> LintCheckI
     cf = _get(brief, "counterfactual_study", None)
     if isinstance(cf, Mapping):
         for tbl_key in (
+            "cn_bond_long_cycle_summary",
+            "bond_swap_portfolio_rows",
+            "bond_swap_30y_short_rows",
+            "bond_standalone_rows",
+            "us_bond_comparison_rows",
             "index_20y_series_meta",
             "index_20y_frontier_pure_equity_rows",
             "index_20y_frontier_with_gold_rows",
@@ -947,6 +997,115 @@ def _check_lint_08_regimes_and_rolling_5y(brief: Any, markdown_text: str) -> Lin
     )
 
 
+def _is_bond_topic_brief(brief: Any, markdown_text: str) -> bool:
+    """判定简报是否属于债券主题（用于 LINT-09 债券/权益串台与 R-002 误伤拦截）。"""
+    cf = _get(brief, "counterfactual_study", None)
+    if isinstance(cf, Mapping) and str(cf.get("mode") or "") == "bond_duration":
+        return True
+    topic = str(_get(brief, "topic", "") or "").strip()
+    if topic == "债券":
+        return True
+    tldr = _extract_tldr_block(markdown_text)
+    if "主题：`债券`" in tldr or "主题：债券" in tldr:
+        return True
+    return False
+
+
+def _find_tilde_strikethrough_paragraphs(markdown_text: str) -> List[str]:
+    """扫描 Markdown 正文，定位同段落/同表行内出现 >=2 个 ASCII `~`（会触发 GFM 删除线）的位置。
+
+    跳过 fenced code block（```...```）与 inline code（`...`）。
+    """
+    violations: List[str] = []
+    lines = (markdown_text or "").splitlines()
+    in_fence = False
+    para_lines: List[Tuple[int, str]] = []
+
+    def _flush_para() -> None:
+        if not para_lines:
+            return
+        if all(ln.lstrip().startswith("|") for _, ln in para_lines):
+            for lineno, raw_ln in para_lines:
+                cleaned = _INLINE_CODE_SPAN_RE.sub("", raw_ln)
+                if cleaned.count("~") >= 2:
+                    snippet = raw_ln.strip()[:72]
+                    violations.append(f"L{lineno} 表行含 {cleaned.count('~')} 个 `~` 触发删除线: {snippet}")
+        else:
+            joined_clean = "\n".join(_INLINE_CODE_SPAN_RE.sub("", ln) for _, ln in para_lines)
+            cnt = joined_clean.count("~")
+            if cnt >= 2:
+                first_ln = para_lines[0][0]
+                snippet = " ".join(ln.strip() for _, ln in para_lines)[:72]
+                violations.append(f"L{first_ln} 段落含 {cnt} 个 `~` 触发删除线: {snippet}")
+        para_lines.clear()
+
+    for idx, raw_line in enumerate(lines, 1):
+        stripped = raw_line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            _flush_para()
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if not stripped:
+            _flush_para()
+            continue
+        para_lines.append((idx, raw_line))
+    _flush_para()
+    return violations
+
+
+def _check_lint_09_markdown_and_topic_isolation(brief: Any, markdown_text: str) -> LintCheckItem:
+    """LINT-09：Markdown 排版（防 `~...~` 删除线）与债券主题隔离门禁（防权益前沿串台与 R-002 误伤）。"""
+    violations: List[str] = []
+
+    # (a) 扫描正文（跳过 fenced code block 与 inline code），禁止同段落出现 >=2 个 ASCII `~`
+    tilde_hits = _find_tilde_strikethrough_paragraphs(markdown_text)
+    violations.extend(tilde_hits[:3])
+
+    # (b) 债券主题简报隔离检查：严禁出现权益前沿串台词，严禁被 513500/513100 权益 QDII 溢价触发 R-002 VETO
+    if _is_bond_topic_brief(brief, markdown_text):
+        body = _strip_details_blocks(markdown_text)
+        for term in _BOND_CROSS_CONTAMINATION_TERMS:
+            if term in body:
+                violations.append(f"债券主题简报出现权益前沿串台词「{term}」")
+
+        guardrails = _get(brief, "guardrails", None) or []
+        qdii_check = _get(brief, "qdii_check", None)
+        qdii_codes: List[str] = []
+        if isinstance(qdii_check, Mapping):
+            for it in qdii_check.get("items") or []:
+                if isinstance(it, Mapping) and str(it.get("code") or "") in ("513500", "513100"):
+                    qdii_codes.append(str(it.get("code")))
+        for g in guardrails:
+            rid = str(_get(g, "rule_id", "") or "")
+            g_verdict = str(_get(g, "verdict", "") or "").upper()
+            g_detail = str(_get(g, "detail", "") or "")
+            if rid == "R-002" and g_verdict == "VETO":
+                if qdii_codes or _EQUITY_QDII_R002_CODE_RE.search(g_detail) or "QDII" in g_detail:
+                    violations.append(
+                        f"债券主题简报被权益 QDII ({'/'.join(qdii_codes) or '513500/513100'}) 溢价误触发 R-002 VETO"
+                    )
+                    break
+
+    if violations:
+        return LintCheckItem(
+            rule_id="LINT-09",
+            name="Markdown 删除线排版与债券话题隔离门禁",
+            passed=False,
+            status="FAIL",
+            detail="；".join(violations[:5]),
+        )
+
+    return LintCheckItem(
+        rule_id="LINT-09",
+        name="Markdown 删除线排版与债券话题隔离门禁",
+        passed=True,
+        status="PASS",
+        detail="正文零成对 ASCII `~` 删除线风险，且债券主题无权益前沿串台或权益 QDII R-002 误伤。",
+    )
+
+
 def lint_research_brief(
     brief: Any,
     markdown_text: str,
@@ -954,7 +1113,7 @@ def lint_research_brief(
     require_native_redteam: bool = False,
     require_chart: bool = False,
 ) -> BriefLintReport:
-    """对 Stage 2 简报对象与渲染 Markdown 执行 8 项确定性硬门禁机检（LINT-01 ~ LINT-08）。"""
+    """对 Stage 2 简报对象与渲染 Markdown 执行 9 项确定性硬门禁机检（LINT-01 至 LINT-09）。"""
     checks: List[LintCheckItem] = [
         _check_lint_01_rules_and_boundary(brief),
         _check_lint_02_long_horizon_r007(brief, markdown_text),
@@ -969,6 +1128,7 @@ def lint_research_brief(
         _check_lint_06_data_provenance(brief, markdown_text),
         _check_lint_07_portfolio_transparency(brief, markdown_text),
         _check_lint_08_regimes_and_rolling_5y(brief, markdown_text),
+        _check_lint_09_markdown_and_topic_isolation(brief, markdown_text),
     ]
     failed_ids = [c.rule_id for c in checks if not c.passed]
     passed_count = sum(1 for c in checks if c.passed)

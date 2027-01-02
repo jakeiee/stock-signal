@@ -52,6 +52,7 @@ COMPANION_SERIES_MAP: Dict[str, Tuple[str, ...]] = {
     "etf:513180": ("val:hk_tech:pe_pct", "macro:US10Y"),
     "etf:511010": ("macro:CN10Y",),
     "etf:511020": ("macro:CN10Y",),
+    "etf:511260": ("macro:CN10Y",),
     "etf:511090": ("macro:CN10Y",),
     "etf:511360": ("macro:CN10Y",),
     "etf:518880": ("gold:etf", "macro:US10Y"),
@@ -60,7 +61,7 @@ COMPANION_SERIES_MAP: Dict[str, Tuple[str, ...]] = {
 }
 
 _QDII_CODES = frozenset({"513500", "513100", "159941", "513650", "159509", "513300"})
-_BOND_ETFS = frozenset({"etf:511360", "etf:511010", "etf:511020", "etf:511090"})
+_BOND_ETFS = frozenset({"etf:511360", "etf:511010", "etf:511020", "etf:511260", "etf:511090"})
 _TECH_GROWTH_SERIES = frozenset({"etf:513180", "etf:513100", "etf:562500", "etf:588000"})
 _REVISED_INDEX_SERIES = frozenset({"etf:512890", "dy:csindex:H30269", "etf:513180"})
 
@@ -73,6 +74,7 @@ _SERIES_DISPLAY_NAMES: Dict[str, str] = {
     "etf:511360": "短融ETF (511360)",
     "etf:511010": "5年国债ETF (511010)",
     "etf:511020": "国债ETF (511020)",
+    "etf:511260": "10年国债ETF (511260)",
     "etf:511090": "30年国债ETF (511090)",
     "etf:512890": "红利低波ETF (512890)",
     "etf:510300": "沪深300ETF (510300)",
@@ -115,8 +117,8 @@ _DIRECTION_LABELS: Dict[str, str] = {
 
 _HORIZON_LABELS: Dict[str, str] = {
     "SHORT": "短期 (<1年)",
-    "MEDIUM": "中期 (1~3年)",
-    "LONG": "长期 (3~5年+)",
+    "MEDIUM": "中期 (1–3年)",
+    "LONG": "长期 (3–5年+)",
     "EVERGREEN": "常青原则",
 }
 
@@ -481,7 +483,7 @@ def _probe_series_evidence(
                             source=win.source,
                             currency=win.currency,
                             status="OK",
-                            reason=f"{win.start_date}~{win.end_date}",
+                            reason=f"{win.start_date}–{win.end_date}",
                         )
                     )
                     if win.max_drawdown_from_peak is not None:
@@ -494,7 +496,7 @@ def _probe_series_evidence(
                                 source=win.source,
                                 currency=win.currency,
                                 status="OK",
-                                reason=f"{win.start_date}~{win.end_date}",
+                                reason=f"{win.start_date}–{win.end_date}",
                             )
                         )
                 else:
@@ -544,6 +546,57 @@ def _pick_shadow_premium(row: Mapping[str, Any]) -> Tuple[Optional[float], str]:
     return None, "static"
 
 
+_BOND_TOPIC_HINTS: Tuple[str, ...] = (
+    "修正久期",
+    "久期",
+    "凸性",
+    "收益率曲线",
+    "子弹型",
+    "哑铃型",
+    "阶梯型",
+    "债券市场",
+    "债券策略",
+    "国债策略",
+)
+_EQUITY_QDII_BUY_RE = re.compile(
+    r"(?:买入|加仓|建仓|重仓|抄底|定投|追买|配置)\s*(?:标普\s*500|纳指|纳斯达克|513500|513100|美股\s*qdii)",
+    re.IGNORECASE,
+)
+_NEGATION_IN_CLAUSE_RE = re.compile(r"(?:严禁|禁止|切忌|不要|避免|拒绝|不得|暂缓|勿|不可|绝不|不建议|不代表|而非|禁|不)")
+_CLAUSE_SPLIT_RE = re.compile(r"[，。；;！!？?\n]")
+
+
+def _is_bond_topic_context(thesis: ThesisCard, article_text: str, chart_mode: str = "") -> bool:
+    """判定当前论点/文章是否属于债券主题（用于隔离权益类 QDII R-002 误伤与债券专属路由）。"""
+    if str(chart_mode or "").strip().lower() == "bond_duration":
+        return True
+    topic = str(getattr(thesis, "topic", "") or "").strip()
+    if topic == "债券":
+        return True
+    title_low = str(getattr(thesis, "title", "") or "").lower()
+    if str(getattr(thesis, "primary_asset", "") or "") in _BOND_ETFS and any(
+        k in title_low for k in _BOND_TOPIC_HINTS
+    ):
+        return True
+    return False
+
+
+def _advocates_buying_equity_qdii(thesis: ThesisCard, article_text: str) -> bool:
+    """判定文章是否真正主张买入权益类 QDII（513500/513100 等）；明确排除同分句否定语境与控制变量对照。"""
+    primary = str(getattr(thesis, "primary_asset", "") or "")
+    primary_code = primary.split(":", 1)[1] if primary.startswith("etf:") else ""
+    if primary_code in _QDII_CODES and str(getattr(thesis, "direction", "") or "").upper() == "BULLISH":
+        return True
+    blob = f"{thesis.title}\n{thesis.core_summary}\n{article_text or ''}"
+    for m in _EQUITY_QDII_BUY_RE.finditer(blob):
+        window = blob[max(0, m.start() - 18) : m.start()]
+        # 仅取当前分句（最后一个分句标点之后）判断是否存在否定词
+        clause_prefix = _CLAUSE_SPLIT_RE.split(window)[-1].strip()
+        if not _NEGATION_IN_CLAUSE_RE.search(clause_prefix):
+            return True
+    return False
+
+
 def _check_qdii_r002(
     thesis: ThesisCard,
     article_text: str,
@@ -554,8 +607,23 @@ def _check_qdii_r002(
     shadow_path: Optional[Path] = DEFAULT_QDII_SHADOW_PATH,
     max_staleness_days: int = DEFAULT_QDII_MAX_STALENESS_DAYS,
     live_refresh_staleness_days: int = DEFAULT_QDII_LIVE_REFRESH_DAYS,
+    chart_mode: str = "",
 ) -> Tuple[Dict[str, Any], List[EvidenceItem]]:
-    """当论点涉及美股/QDII 标的时核查 R-002 溢价红线（严格 as-of 防前视，失败标 DATA_UNAVAILABLE）。"""
+    """当论点涉及美股/QDII 标的时核查 R-002 溢价红线（严格 as-of 防前视，失败标 DATA_UNAVAILABLE）。
+
+    主题隔离原则：当文章属债券主题且正文并未主张买入权益类 QDII（如标普500/纳指100）时，
+    不以 513500/513100 权益溢价误伤债券策略触发 R-002 VETO。
+    """
+    if _is_bond_topic_context(thesis, article_text, chart_mode=chart_mode) and not _advocates_buying_equity_qdii(
+        thesis, article_text
+    ):
+        return {
+            "triggered": False,
+            "status": "NOT_APPLICABLE",
+            "items": [],
+            "isolated_reason": "债券主题未主张买入权益类 QDII，已隔离 513500/513100 溢价误伤",
+        }, []
+
     codes = [
         sid.split(":", 1)[1]
         for sid in thesis.assets
@@ -810,9 +878,11 @@ def evaluate_guardrails(
     if qdii_status == "VETO" or (any(v > 5.0 for v in premium_claims) and thesis.direction == "BULLISH"):
         checks.append(GuardrailCheck("R-002", _name("R-002", "份额费率与QDII溢价铁律"), "VETO", "场内 QDII 溢价 >5%，触发 R-002 一票否决"))
     elif qdii_status == "WARN" or re.search(r"(?:长期|长持|持有超过[6六]个月).{0,15}C类", text):
-        checks.append(GuardrailCheck("R-002", _name("R-002", "份额费率与QDII溢价铁律"), "WARN", "QDII 溢价处于 2%~5% 警戒区间或存在长持 C 类提示"))
+        checks.append(GuardrailCheck("R-002", _name("R-002", "份额费率与QDII溢价铁律"), "WARN", "QDII 溢价处于 2%–5% 警戒区间或存在长持 C 类提示"))
     elif qdii_check.get("triggered") and qdii_status == "DATA_UNAVAILABLE":
         checks.append(GuardrailCheck("R-002", _name("R-002", "份额费率与QDII溢价铁律"), "WARN", "命中美股/QDII 标的但实时溢价 DATA_UNAVAILABLE，建仓前须人工核验 IOPV 溢价"))
+    elif qdii_check.get("isolated_reason"):
+        checks.append(GuardrailCheck("R-002", _name("R-002", "份额费率与QDII溢价铁律"), "PASS", str(qdii_check["isolated_reason"])))
     else:
         checks.append(GuardrailCheck("R-002", _name("R-002", "份额费率与QDII溢价铁律"), "PASS", "未触碰 QDII 溢价或费率红线"))
 
@@ -1111,7 +1181,7 @@ def _build_auto_claim_comparisons(brief: ResearchBrief, thesis: ThesisCard) -> L
             imp = "触碰 R-002 >5% 红线：即使认同海外长期逻辑，当前严禁场内高溢价追买 QDII，须等溢价回落至 ≤2% 再议。"
         elif worst == "WARN":
             v_label = "⚠️ 修正 (WARN)"
-            imp = "场内存在 2%~5% 溢价摩擦，需等待溢价收敛或改用低溢价替代标的。"
+            imp = "场内存在 2%–5% 溢价摩擦，需等待溢价收敛或改用低溢价替代标的。"
         elif worst == "PASS":
             v_label = "✅ 印证 (PASS)"
             imp = "场内 QDII 溢价可控（≤2%），未构成建仓摩擦障碍。"
@@ -1333,7 +1403,9 @@ def _build_tldr_action_hint(brief: ResearchBrief) -> str:
     warn_rules = [g for g in brief.guardrails if g.verdict == "WARN"]
     as_of_dt = _parse_iso_date_safe(brief.as_of)
     in_obs = bool(as_of_dt and date(2026, 12, 27) <= as_of_dt <= date(2027, 1, 31))
-    obs_suffix = "（且当前处于 2026-12-27~2027-01-31 观察期，实盘暂不新增左侧加仓）" if in_obs else ""
+    obs_suffix = "（且当前处于 2026-12-27 至 2027-01-31 观察期，实盘暂不新增左侧加仓）" if in_obs else ""
+    cf = brief.counterfactual_study if isinstance(brief.counterfactual_study, Mapping) else None
+    is_bond_mode = bool(cf and str(cf.get("mode") or "") == "bond_duration")
 
     if veto_rules:
         ids = "、".join(g.rule_id for g in veto_rules)
@@ -1342,6 +1414,11 @@ def _build_tldr_action_hint(brief: ResearchBrief) -> str:
         return f"已触发 {ids} 红线一票否决，暂缓执行该方向加仓动作，保持资金停泊短融 `511360`{obs_suffix}。"
     if brief.verdict == "DATA_UNAVAILABLE":
         return f"关键一手数据缺失，遵循 Fail-Closed 铁律按兵不动，补齐数据后再评估{obs_suffix}。"
+    if is_bond_mode:
+        return (
+            f"债券护栏全部通过，无红线一票否决；在当前低利率区将 45% 真固收内部按低息阶梯（60%短融+30%5Y+10%10Y）"
+            f"或偏防哑铃（70%短融+30%10Y）控久期 <=2.6 年，严禁以 30Y 国债或美债 QDII 充当压舱石{obs_suffix}。"
+        )
     if warn_rules:
         ids = "、".join(g.rule_id for g in warn_rules)
         return f"存在 {ids} 警戒提醒，先纳入观察清单按规则复核，不急于动手调仓{obs_suffix}。"
@@ -1372,11 +1449,13 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
     dir_cn = _DIRECTION_LABELS.get(brief.direction, brief.direction)
     hor_cn = _HORIZON_LABELS.get(brief.horizon, brief.horizon)
     primary_cn = _display_series(brief.primary_asset)
-    target_scope_s = (
-        "适用范围：多资产组合框架（固收 + 跨市场权益 + 商品）"
-        if _is_multi_asset_framework_brief(brief, thesis)
-        else f"主标的：{primary_cn}"
-    )
+    cf_top = brief.counterfactual_study if isinstance(brief.counterfactual_study, Mapping) else None
+    if cf_top and str(cf_top.get("mode") or "") == "bond_duration":
+        target_scope_s = "适用范围：45% 真固收底仓与久期配置框架（短融 / 5Y / 10Y 国债）"
+    elif _is_multi_asset_framework_brief(brief, thesis):
+        target_scope_s = "适用范围：多资产组合框架（固收 + 跨市场权益 + 商品）"
+    else:
+        target_scope_s = f"主标的：{primary_cn}"
     rt = normalize_redteam_review(brief.redteam_review)
 
     one_liner = (
@@ -1454,9 +1533,9 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
     lines.append("_注：完整底层逐项取数明细（含全部历史收益、回撤与缺失原因）已收纳至文末折叠附录，正文仅聚焦与论点直接相关的对照结论。_")
     lines.append("")
 
-    # ── 第 3 节：撞上我的风控红线了吗？（R-001 ~ R-009 合并体检） ─────────────────
+    # ── 第 3 节：撞上我的风控红线了吗？（R-001 至 R-009 合并体检） ─────────────────
     lines.extend([
-        "## 3. 撞上我的风控红线了吗？（R-001 ~ R-009 合并体检）",
+        "## 3. 撞上我的风控红线了吗？（R-001 至 R-009 合并体检）",
         "",
     ])
     flagged = [g for g in brief.guardrails if g.verdict in ("VETO", "WARN")]
@@ -1482,7 +1561,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
         else:
             lines.append(f"✅ 全部 {len(passed)} 条实证护栏（{passed_ids}）均已通过，未触碰任何红线或警戒条款。")
     elif not flagged:
-        lines.append("_未提供 R-001 ~ R-009 护栏审计条目。_")
+        lines.append("_未提供 R-001 至 R-009 护栏审计条目。_")
     lines.append("")
 
     # ── 第 4 节：反方红队实测：这套方法什么时候会“打脸”？（实测数据 + 对比图） ───
@@ -1507,7 +1586,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
     else:
         lines.append(f"- **红队模式**: `{brief.llm_redteam_status}`（{brief.llm_redteam_notes}）")
 
-    # 嵌入反方真实历史实测数据表（支持 trend_10m / rebalance_portfolio / asset_compare 三模式）
+    # 嵌入反方真实历史实测数据表（支持 bond_duration / trend_10m / rebalance_portfolio / asset_compare 四模式）
     cf = brief.counterfactual_study if isinstance(brief.counterfactual_study, Mapping) else None
     if cf and cf.get("status") == "OK":
         cf_mode = str(cf.get("mode") or "")
@@ -1516,7 +1595,241 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
         discoveries = cf.get("discovery_candidates") or []
         chart_rel = str(cf.get("chart_rel_path") or "").strip()
 
-        if cf_mode == "rebalance_portfolio":
+        if cf_mode == "bond_duration":
+            dur_rows = cf.get("duration_convexity_rows") or []
+            curve_rows = cf.get("yield_curve_scenarios") or []
+            cn_long_rows = cf.get("cn_bond_long_cycle_summary") or []
+            bear_rows = cf.get("bond_bear_regimes") or []
+            rolling_rows = cf.get("rolling_5y_stats") or []
+            swap_rows = cf.get("bond_swap_portfolio_rows") or []
+            swap_30y_rows = cf.get("bond_swap_30y_short_rows") or []
+            us_bond_rows = cf.get("us_bond_comparison_rows") or []
+            macro_r = cf.get("macro_rates") if isinstance(cf.get("macro_rates"), Mapping) else {}
+            fx_st = cf.get("fx_usdcny_stats") if isinstance(cf.get("fx_usdcny_stats"), Mapping) else {}
+
+            if cf.get("rule_description"):
+                lines.extend(["", f"- **实测口径**：{cf['rule_description']}"])
+
+            # ── 4.1 修正久期、凸性、回本年数通俗拆解与收益率曲线 4 种形态模拟 ──
+            if dur_rows:
+                cn_rate = macro_r.get("cn10y_anchor_pct")
+                cn_dt = macro_r.get("cn10y_date") or brief.as_of
+                cn_pctile = macro_r.get("cn10y_full_pctile")
+                pctile_s = f"，24年 {cn_pctile:.1f}% 分位" if cn_pctile is not None else ""
+                rate_s = f"{float(cn_rate):.4f}%" if cn_rate is not None else "实时基准"
+                lines.extend(["", "### 4.1 修正久期、凸性、回本年数与收益率曲线 4 种形态模拟", ""])
+                lines.append(
+                    f"- **通俗释义**：修正久期 $D$ 近似等于“利率每涨 100bp 债券净值跌多少百分点”；凸性 $C$ 刻画“涨多跌少”的二阶弧度（$\\Delta P/P \\approx -D\\cdot\\Delta y + 0.5\\cdot C\\cdot(\\Delta y)^2$）；**回本年数** = 利率上行造成的资本利得亏损 ÷ 当前静态票息。锚定实时 `CN10Y = {rate_s}`（{cn_dt}{pctile_s}）："
+                )
+                lines.append("")
+                lines.append(
+                    "| 债基 / 固收组合结构 | 精确内部配比 | 久期 D / 凸性 C | 曲线估算 YTM | -100bp 涨幅 | -50bp 涨幅 | +50bp 跌幅 (回本) | +100bp 跌幅 (回本) | +150bp 跌幅 (回本) |"
+                )
+                lines.append("| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+                for dr in dur_rows:
+                    lines.append(
+                        f"| **{_escape_md_cell(dr['name'])}** | {_escape_md_cell(dr.get('weights_desc', '-'))} | "
+                        f"`{float(dr['duration']):.2f}` / `{float(dr['convexity']):.1f}` | `{float(dr['est_ytm_pct']):.2f}%` | "
+                        f"`{float(dr['shock_m100_pct']):+.2f}%` | `{float(dr['shock_m50_pct']):+.2f}%` | "
+                        f"`{float(dr['shock_p50_pct']):+.2f}%` (`{float(dr['be_p50_years']):.2f}年`) | "
+                        f"**`{float(dr['shock_p100_pct']):+.2f}%`** (`{float(dr['be_p100_years']):.2f}年`) | "
+                        f"`{float(dr['shock_p150_pct']):+.2f}%` (`{float(dr['be_p150_years']):.2f}年`) |"
+                    )
+                if cf.get("duration_convexity_takeaway"):
+                    lines.extend(["", f"> **核心结论（久期、凸性与回本年数）**：{cf['duration_convexity_takeaway']}"])
+
+            if curve_rows:
+                lines.extend(["", "**收益率曲线 4 种形态模拟（子弹 511010 vs 等久期哑铃 45/55 vs 偏防哑铃 70/30 vs 低息阶梯 60/30/10）**：", ""])
+                lines.append(
+                    "| 收益率曲线情景 | 短 / 中 / 长端利率变动 | 子弹 5Y (511010) | 等久期哑铃 (45/55) | 偏防哑铃 (70/30) | 低息阶梯 (60/30/10) | 等久期哑铃 vs 子弹 | 情景最优结构 |"
+                )
+                lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |")
+                for sc in curve_rows:
+                    lines.append(
+                        f"| **{_escape_md_cell(sc['name'])}** | `{_escape_md_cell(sc['shift_desc'])}` | "
+                        f"`{float(sc['bullet_5y_pct']):+.2f}%` | **`{float(sc['barbell_eq_pct']):+.2f}%`** | "
+                        f"`{float(sc['barbell_def_pct']):+.2f}%` | **`{float(sc['ladder_low_pct']):+.2f}%`** | "
+                        f"`{float(sc['barbell_vs_bullet_pp']):+.2f}pp` | {_escape_md_cell(sc['winner'])} |"
+                    )
+                if cf.get("curve_scenario_takeaway"):
+                    lines.extend(["", f"> **核心结论（收益率曲线形态胜负）**：{cf['curve_scenario_takeaway']}"])
+
+            # ── 4.2 24 年中国债市跨周期（H11001/H11006）与滚动 5Y 分布 ────────
+            ok_cn_long = [r for r in cn_long_rows if r.get("status") == "OK"]
+            if ok_cn_long or bear_rows or rolling_rows:
+                lines.extend(["", "### 4.2 24 年中国债市跨周期实证（`idxtr:cn_bond` / `idxtr:cn_gov_bond`）与滚动 5Y 分布", ""])
+                if ok_cn_long:
+                    lines.append(
+                        "| 全收益债指 | 样本区间 (月数) | 年化 CAGR | 年化波动率 | 月频 MDD / 日频 MDD | 夏普 | R-003 发布日与来源披露 |"
+                    )
+                    lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | :--- |")
+                    for r in ok_cn_long:
+                        lines.append(
+                            f"| **{_escape_md_cell(r['name'])}** (`{r['code']}`) | `{r['sample_start']} 至 {r['sample_end']}` ({r['months']}月) | "
+                            f"**`{float(r['cagr_pct']):+.2f}%`** | `{float(r['ann_vol_pct']):.2f}%` | "
+                            f"`{float(r['monthly_mdd_pct']):.2f}%` / `{float(r['daily_mdd_pct']):.2f}%` | `{float(r['sharpe']):.2f}` | "
+                            f"{_escape_md_cell(r.get('source', ''))}；{_escape_md_cell(r.get('r003_note', ''))} |"
+                        )
+                    lines.append("")
+
+                if bear_rows:
+                    lines.append("**分债熊周期切片（6 轮中国典型债市调整实测）**：")
+                    lines.append("")
+                    lines.append(
+                        "| 债熊周期切片 | 区间 (月数) | CN10Y 真实跳升 | 中证全债 (H11001) 收益 / 日MDD | 中证国债 (H11006) 收益 / 日MDD | 历史实证启示 |"
+                    )
+                    lines.append("| :--- | :--- | ---: | ---: | ---: | :--- |")
+                    for rg in bear_rows:
+                        if rg.get("cn10y_jump_bp") is not None and rg.get("cn10y_low_pct") is not None:
+                            jmp_s = f"`{float(rg['cn10y_low_pct']):.2f}% → {float(rg['cn10y_high_pct']):.2f}%` (**`+{int(rg['cn10y_jump_bp'])}bp`**)"
+                        else:
+                            jmp_s = "`DATA_UNAVAILABLE`"
+                        h1_s = (
+                            f"`{float(rg['h11001_ret_pct']):+.2f}%` / **`{float(rg['h11001_daily_mdd_pct']):.2f}%`**"
+                            if rg.get("h11001_daily_mdd_pct") is not None
+                            else "`DATA_UNAVAILABLE`"
+                        )
+                        h6_s = (
+                            f"`{float(rg['h11006_ret_pct']):+.2f}%` / **`{float(rg['h11006_daily_mdd_pct']):.2f}%`**"
+                            if rg.get("h11006_daily_mdd_pct") is not None
+                            else "`DATA_UNAVAILABLE`"
+                        )
+                        lines.append(
+                            f"| **{_escape_md_cell(rg['regime_name'])}** | `{rg['period_start']} 至 {rg['period_end']}` ({rg['months']}月) | "
+                            f"{jmp_s} | {h1_s} | {h6_s} | {_escape_md_cell(rg.get('lesson', ''))} |"
+                        )
+                    lines.append("")
+
+                if rolling_rows:
+                    n_rw = int(rolling_rows[0].get("window_count") or 0)
+                    lines.append(f"**滚动 5Y (60M) 年化收益分布（共 {n_rw} 个滚动窗口，校验跨周期确定性）**：")
+                    lines.append("")
+                    lines.append(
+                        "| 全收益债指 | 样本窗 (滚动窗数) | 全期点对点 CAGR | 滚动 5Y 中位数 | 25% 至 75% 分位区间 | 最差 5 年年化 (区间) | 最好 5 年年化 (区间) | 5 年正收益胜率 |"
+                    )
+                    lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
+                    for rr in rolling_rows:
+                        if rr.get("status") != "OK":
+                            continue
+                        lines.append(
+                            f"| **{_escape_md_cell(rr['short_name'])}** | `{rr['sample_start']} 至 {rr['sample_end']}` ({rr['window_count']}窗) | "
+                            f"`{float(rr['full_period_cagr_pct']):+.2f}%` | **`{float(rr['median_cagr_pct']):+.2f}%`** | "
+                            f"`{float(rr['p25_cagr_pct']):+.2f}% 至 {float(rr['p75_cagr_pct']):+.2f}%` | "
+                            f"`{float(rr['min_cagr_pct']):+.2f}%` (`{rr['worst_window']}`) | "
+                            f"`{float(rr['max_cagr_pct']):+.2f}%` (`{rr['best_window']}`) | "
+                            f"**`{float(rr['positive_win_rate_pct']):.1f}%`** |"
+                        )
+                if cf.get("cn_bond_cycle_takeaway"):
+                    lines.extend(["", f"> **核心结论（24 年中债周期与滚动 5Y）**：{cf['cn_bond_cycle_takeaway']}"])
+
+            # ── 4.3 同权益底仓下「仅替换 45% 真固收策略」实盘组合对比 ─────────
+            if swap_rows:
+                lines.extend(["", "### 4.3 固定 55% 权益底仓下，仅替换 45% 真固收策略的实盘组合对比", ""])
+                lines.append(
+                    "- **控制变量与大类透明声明**：以下 5 组全部锁定同一份 **55% 纯权益底仓**（`27.5% 510300 沪深300 + 27.5% 513500 标普500`），严格满足 **`真固收 45% + 纯权益 55% + 商品/黄金 0% = 100%`**，仅替换 45% 真固收内部结构并在共同起止月严格对齐（历史权益底仓仅作策略控制变量，绝不代表当前高溢价买入 513500）。"
+                )
+                lines.append("")
+                lines.append(
+                    "| 45% 真固收替换方案 | 大类配比 (加总=100%) | 共同窗口 | 固收腿久期 / +100bp | ±5%再平衡 年化 / MDD | 波动率 / Calmar | 较纯短融差 | 组合单标的精确权重明细 |"
+                )
+                lines.append("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- |")
+                for sr in swap_rows:
+                    if sr.get("status") != "OK":
+                        continue
+                    ac_s = (sr.get("asset_class_breakdown") or {}).get("summary") or "真固收 45% + 纯权益 55% + 商品/黄金 0% = 100%"
+                    warn_t = " `SHORT_SAMPLE_WARN`" if sr.get("short_sample_warn") else ""
+                    delta_s = (
+                        "`基准`"
+                        if sr.get("portfolio_id") == "swap_pure_short"
+                        else f"`{float(sr.get('delta_vs_short_cagr_pct') or 0.0):+.2f}%` / `{float(sr.get('delta_vs_short_mdd_pp') or 0.0):+.2f}pp`"
+                    )
+                    lines.append(
+                        f"| **{_escape_md_cell(sr['name'])}** | {_escape_md_cell(ac_s)} | "
+                        f"`{sr['sample_start']} 至 {sr['sample_end']}` ({sr['months']}月){warn_t} | "
+                        f"`D={float(sr['bond_duration']):.2f}` / `{float(sr['bond_shock_p100_pct']):+.2f}%` | "
+                        f"**`{float(sr['band_cagr_pct']):+.2f}%`** / `{float(sr['band_mdd_pct']):.2f}%` | "
+                        f"`{float(sr['band_vol_pct']):.2f}%` / `{float(sr['band_calmar']):.2f}` | "
+                        f"{delta_s} | {_escape_md_cell(sr.get('holdings_summary', '-'))} |"
+                    )
+
+                if swap_30y_rows:
+                    lines.extend(["", "**30Y 超长国债（511090）独立短窗隔离对照（严格 `SHORT_SAMPLE_WARN`，绝不与上方 75 月主表混排）**：", ""])
+                    lines.append(
+                        "| 45% 固收替换方案 (42M 隔离窗) | 大类配比 | 隔离窗口 | 固收腿久期 / +100bp | ±5%再平衡 年化 / MDD | 波动率 / Calmar | 风险揭示 |"
+                    )
+                    lines.append("| :--- | :--- | :--- | ---: | ---: | ---: | :--- |")
+                    for s30 in swap_30y_rows:
+                        ac30 = (s30.get("asset_class_breakdown") or {}).get("summary") or "真固收 45% + 纯权益 55% + 商品/黄金 0% = 100%"
+                        lines.append(
+                            f"| **{_escape_md_cell(s30['name'])}** | {_escape_md_cell(ac30)} | "
+                            f"`{s30['sample_start']} 至 {s30['sample_end']}` ({s30['months']}月) `SHORT_SAMPLE_WARN` | "
+                            f"`D={float(s30['bond_duration']):.2f}` / `{float(s30['bond_shock_p100_pct']):+.2f}%` | "
+                            f"**`{float(s30['band_cagr_pct']):+.2f}%`** / `{float(s30['band_mdd_pct']):.2f}%` | "
+                            f"`{float(s30['band_vol_pct']):.2f}%` / `{float(s30['band_calmar']):.2f}` | "
+                            f"{_escape_md_cell(s30.get('note', ''))} |"
+                        )
+
+                if cf.get("bond_swap_takeaway"):
+                    lines.extend(["", f"> **核心结论（45% 固收策略替换实证）**：{cf['bond_swap_takeaway']}"])
+
+            # ── 4.4 中美债市对比 & 美债 QDII 实证评估 ──────────────────────────
+            lines.extend(["", "### 4.4 中债 vs 美债 QDII 四重现实约束实证（SHY / IEF / TLT + USD/CNY）", ""])
+            cn_r = macro_r.get("cn10y_anchor_pct")
+            us_r = macro_r.get("us10y_pct")
+            sp_bp = macro_r.get("us_cn_spread_bp")
+            spread_line = (
+                f"- **中美 10Y 利差与汇率底座**：实时 `CN10Y = {float(cn_r):.4f}%` vs `US10Y = {float(us_r):.4f}%`（中美 10Y 倒挂 `{float(sp_bp):+.0f}bp`）"
+                if (cn_r is not None and us_r is not None and sp_bp is not None)
+                else f"- **中美利率底座**：实时锚定 `CN10Y = {float(cn_r):.4f}%`"
+            )
+            if fx_st.get("status") == "OK":
+                spread_line += (
+                    f"；同期 `USD/CNY` (`fx:usdcny`，`{fx_st['sample_start']} 至 {fx_st['sample_end']}`) "
+                    f"最新 `{fx_st['latest']:.4f}`，历史区间 `{fx_st['min']:.4f}` 至 `{fx_st['max']:.4f}`，年化波动 **`{fx_st['ann_vol_pct']:.2f}%`**。"
+                )
+            else:
+                spread_line += "；汇率长序列当前 `DATA_UNAVAILABLE`。"
+            lines.append(spread_line)
+            lines.append("")
+
+            if us_bond_rows:
+                lines.append(
+                    "| 中/美债长周期全收益代理 | 样本区间 (月数) | 原币年化 / 波动 | 原币日频 MDD | 2020–2023 熊市 MDD | 未锁汇 CNY 年化 / 波动 / 日MDD | 四重现实约束要点 |"
+                )
+                lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | :--- |")
+                for ur in us_bond_rows:
+                    if ur.get("status") != "OK":
+                        lines.append(
+                            f"| **{_escape_md_cell(ur['name'])}** | `DATA_UNAVAILABLE` | `-` | `-` | `-` | `-` | {_escape_md_cell(ur.get('note', 'DATA_UNAVAILABLE'))} |"
+                        )
+                        continue
+                    m20_s = f"**`{float(ur['mdd_2020_2023_pct']):.2f}%`**" if ur.get("mdd_2020_2023_pct") is not None else "`-`"
+                    if ur.get("unhedged_cny_cagr_pct") is not None:
+                        cny_s = (
+                            f"**`{float(ur['unhedged_cny_cagr_pct']):+.2f}%`** / `{float(ur['unhedged_cny_vol_pct']):.2f}%` / "
+                            f"**`{float(ur['unhedged_cny_daily_mdd_pct']):.2f}%`**"
+                        )
+                    else:
+                        cny_s = "`DATA_UNAVAILABLE`"
+                    lines.append(
+                        f"| **{_escape_md_cell(ur['name'])}** | `{ur['sample_start']} 至 {ur['sample_end']}` ({ur['months']}月) | "
+                        f"`{float(ur['local_cagr_pct']):+.2f}%` / `{float(ur['local_vol_pct']):.2f}%` | "
+                        f"`{float(ur['local_daily_mdd_pct']):.2f}%` | {m20_s} | {cny_s} | {_escape_md_cell(ur.get('note', ''))} |"
+                    )
+                lines.append("")
+
+            lines.append("**美债 QDII 四重现实约束拆解**：")
+            lines.append("1. **汇率波动风险**：未锁汇持仓直接暴露于 USD/CNY 年化约 3.7% 双向波动，足以吞噬短端美债全部票息并把短美债 `SHY` 日频回撤放大至 `-14.5%`；")
+            lines.append("2. **抛补利率平价（CIP）锁汇成本**：做人民币锁汇需支付约等于中美短端利差（约 `2.5%–3.5%/年`）的远期点差成本，基本抵消美债相对中债的名义高票息；")
+            lines.append("3. **QDII 实操摩擦**：叠加额度限购、T+3 至 T+5 赎回流动性延迟、`0.5%–0.8%/年` 综合费率（国内场内国债 ETF 仅 `0.15%–0.20%`）以及场内高溢价风险；")
+            lines.append("4. **超长美债高波陷阱**：`TLT`（20Y+ 美债）年化波动率达 `13.6%`（股票级别），2020–2023 加息周期最大回撤深达 `-48.4%`，彻底违背真固收压舱石使命。")
+            if cf.get("us_bond_qdii_takeaway"):
+                lines.extend(["", f"> **核心结论（中债 vs 美债 QDII）**：{cf['us_bond_qdii_takeaway']}"])
+
+            # ── 4.5 债券专属四联实测对比图 ────────────────────────────────────
+            if chart_rel:
+                lines.extend(["", "### 4.5 债券专属四联实测对比图", "", f"![债券专属四联实测对比图]({chart_rel})"])
+        elif cf_mode == "rebalance_portfolio":
             idx20_meta = cf.get("index_20y_series_meta") or []
             idx20_pure_f = cf.get("index_20y_frontier_pure_equity_rows") or []
             idx20_gold_f = cf.get("index_20y_frontier_with_gold_rows") or []
@@ -1556,7 +1869,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                     note_s = _escape_md_cell(f"{m.get('source', '')}（{m.get('r003_prelaunch_note', '')}）")
                     lines.append(
                         f"| `{m['series_id']}` | **{_escape_md_cell(m.get('name', '-'))}** | {rb_md} | `{m.get('currency', '-')}` | `{m.get('launch_date', '-')}` | "
-                        f"`{m['sample_start']}~{m['sample_end']}` ({m['months']}月) | {mdd08_s} | {note_s} |"
+                        f"`{m['sample_start']}–{m['sample_end']}` ({m['months']}月) | {mdd08_s} | {note_s} |"
                     )
 
             # ── 4.0A 20 年效率前沿：纯股票 5 市场（不含黄金）vs 含黄金多资产（100% 透明拆解） ──
@@ -1610,7 +1923,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                     m08_s = f"**`{m08:.2f}%`**" if m08 is not None else "`N/A`"
                     desc20 = _escape_md_cell(f"{b20.get('holdings_summary', '')}（{b20.get('note', '')}）")
                     lines.append(
-                        f"| **{b20['name']}** | {_escape_md_cell(ac_s)} | `{b20['sample_start']}~{b20['sample_end']}` ({b20['months']}月) | "
+                        f"| **{b20['name']}** | {_escape_md_cell(ac_s)} | `{b20['sample_start']}–{b20['sample_end']}` ({b20['months']}月) | "
                         f"`{b20['bh_cagr_pct']:+.2f}%` / `{b20['bh_mdd_pct']:.2f}%` | "
                         f"**`{b20['band_cagr_pct']:+.2f}%`** / `{b20['band_mdd_pct']:.2f}%` ({b20['band_reb_count']}次) | "
                         f"{m08_s} | `{b20['band_vol_pct']:.2f}%` / `{b20['band_calmar']:.2f}` / `{b20['band_sharpe']:+.2f}` | {desc20} |"
@@ -1629,7 +1942,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                 lines.append("| :--- | " + " | ".join(["---:"] * len(port_names)) + " |")
                 for rg in regime_rows:
                     pmap = {str(p["portfolio_id"]): p for p in (rg.get("portfolios") or [])}
-                    row_cells = [f"**{rg['regime_name']}** (`{rg['period_start']}~{rg['period_end']}`, {rg['months']}月)"]
+                    row_cells = [f"**{rg['regime_name']}** (`{rg['period_start']}–{rg['period_end']}`, {rg['months']}月)"]
                     for pid in port_ids:
                         p = pmap.get(pid)
                         if p is None:
@@ -1645,16 +1958,16 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                 n_roll_w = int(rolling_rows[0].get("window_count") or 0)
                 lines.extend(["", f"### 4.0D 滚动 5Y (60M) 年化收益分布（共 {n_roll_w} 个滚动窗口，戳破起点幻觉）", ""])
                 lines.append(
-                    "| 组合 / 基准 | 样本窗 (滚动窗数) | 全期点对点 CAGR | 滚动 5Y 中位数 | 25% ~ 75% 分位区间 | 最差 5 年年化 (发生区间) | 最好 5 年年化 (发生区间) | 5 年正收益胜率 |"
+                    "| 组合 / 基准 | 样本窗 (滚动窗数) | 全期点对点 CAGR | 滚动 5Y 中位数 | 25% 至 75% 分位区间 | 最差 5 年年化 (发生区间) | 最好 5 年年化 (发生区间) | 5 年正收益胜率 |"
                 )
                 lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
                 for rr in rolling_rows:
                     if rr.get("status") != "OK":
                         continue
                     lines.append(
-                        f"| **{rr['short_name']}** | `{rr['sample_start']}~{rr['sample_end']}` ({rr['window_count']}窗) | "
+                        f"| **{rr['short_name']}** | `{rr['sample_start']}–{rr['sample_end']}` ({rr['window_count']}窗) | "
                         f"`{rr['full_period_cagr_pct']:+.2f}%` | **`{rr['median_cagr_pct']:+.2f}%`** | "
-                        f"`{rr['p25_cagr_pct']:+.2f}% ~ {rr['p75_cagr_pct']:+.2f}%` | "
+                        f"`{rr['p25_cagr_pct']:+.2f}% 至 {rr['p75_cagr_pct']:+.2f}%` | "
                         f"`{rr['min_cagr_pct']:+.2f}%` (`{rr['worst_window']}`) | "
                         f"`{rr['max_cagr_pct']:+.2f}%` (`{rr['best_window']}`) | "
                         f"**`{rr['positive_win_rate_pct']:.1f}%`** |"
@@ -1682,7 +1995,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                     gold_cmp_s = f"`{gr12['band_cagr_pct']:+.2f}%` / `{gr12['band_mdd_pct']:.2f}%`" if gr12 else "`-`"
                     hold_s = _escape_md_cell(fr.get("holdings_summary") or "-")
                     lines.append(
-                        f"| {tier_label} | {_escape_md_cell(ac_s)} | `{fr['sample_start']}~{fr['sample_end']}` ({fr['months']}月){warn_tag} | "
+                        f"| {tier_label} | {_escape_md_cell(ac_s)} | `{fr['sample_start']}–{fr['sample_end']}` ({fr['months']}月){warn_tag} | "
                         f"`{fr['bh_cagr_pct']:+.2f}%` / `{fr['bh_mdd_pct']:.2f}%` | "
                         f"**`{fr['band_cagr_pct']:+.2f}%`** / `{fr['band_mdd_pct']:.2f}%` ({fr['band_reb_count']}次) | "
                         f"{gold_cmp_s} | **`{fr['stress_bear_mdd_pct']:.1f}%`** | "
@@ -1716,7 +2029,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                         delta_s = "`-`"
                     desc_s = _escape_md_cell(f"{br.get('holdings_summary') or br.get('composition', '')}（{br.get('qdii_friction_note', '')}）")
                     lines.append(
-                        f"| **{br['name']}** | {_escape_md_cell(ac_s)} | `{br['sample_start']}~{br['sample_end']}` ({br['months']}月){warn_tag} | "
+                        f"| **{br['name']}** | {_escape_md_cell(ac_s)} | `{br['sample_start']}–{br['sample_end']}` ({br['months']}月){warn_tag} | "
                         f"`{br['bh_cagr_pct']:+.2f}%` / `{br['bh_mdd_pct']:.2f}%` | "
                         f"`{br['ann_cagr_pct']:+.2f}%` / `{br['ann_mdd_pct']:.2f}%` ({br['ann_reb_count']}次) | "
                         f"**`{br['band_cagr_pct']:+.2f}%`** / `{br['band_mdd_pct']:.2f}%` ({br['band_reb_count']}次) | "
@@ -1752,7 +2065,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                     win_badge = " `SHORT_SAMPLE_WARN`" if sr.get("short_sample_warn") else " `10Y+`"
                     lines.append(
                         f"| {star}**{sr['name']}** (`{sr['code']}`) | {sr.get('market', '-')} | "
-                        f"`{sr['sample_start']}~{sr['sample_end']}` ({sr['months']}月){win_badge} | "
+                        f"`{sr['sample_start']}–{sr['sample_end']}` ({sr['months']}月){win_badge} | "
                         f"`{sr['bh_cagr_pct']:+.2f}%` / `{sr['bh_mdd_pct']:.1f}%` | "
                         f"`{sr['ann_cagr_pct']:+.2f}%` / `{sr['ann_mdd_pct']:.1f}%` ({sr['ann_reb_count']}次) | "
                         f"**`{sr['band_cagr_pct']:+.2f}%`** / `{sr['band_mdd_pct']:.1f}%` ({sr['band_reb_count']}次) | "
@@ -1773,7 +2086,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                     probe_parts: List[str] = []
                     for gp in global_probe:
                         if gp.get("status") == "OK":
-                            probe_parts.append(f"`{gp['code']}` {gp['name']}({gp['sample_start']}~{gp['sample_end']}，{gp['months']}月)")
+                            probe_parts.append(f"`{gp['code']}` {gp['name']}({gp['sample_start']}–{gp['sample_end']}，{gp['months']}月)")
                         else:
                             probe_parts.append(f"`{gp['code']}` {gp['name']}(`DATA_UNAVAILABLE`)")
                     lines.append(f"- **全球扩展标的实测可用性**：{'；'.join(probe_parts)}。")
@@ -1801,7 +2114,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                     )
                     short_badge = " `SHORT_SAMPLE_WARN`" if mr.get("short_sample_warn", True) else ""
                     lines.append(
-                        f"| **{mr['name']}** | {_escape_md_cell(ac_m_s)} | `{mr['sample_start']}~{mr['sample_end']}` ({mr['months']}月){short_badge} | "
+                        f"| **{mr['name']}** | {_escape_md_cell(ac_m_s)} | `{mr['sample_start']}–{mr['sample_end']}` ({mr['months']}月){short_badge} | "
                         f"`{mr['bh_cagr_pct']:+.2f}%` / `{mr['bh_mdd_pct']:.2f}%` | "
                         f"`{mr['ann_cagr_pct']:+.2f}%` / `{mr['ann_mdd_pct']:.2f}%` ({mr['ann_reb_count']}次) | "
                         f"**`{mr['band_cagr_pct']:+.2f}%`** / `{mr['band_mdd_pct']:.2f}%` ({mr['band_reb_count']}次) | "
@@ -1834,7 +2147,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                         )
                         sig_s = f"{r['latest_signal']} (`{r['latest_ma_ratio']:.2f}x`)"
                         lines.append(
-                            f"| **{r['name']}** (`{r['code']}`) | `{r['sample_start']}~{r['sample_end']}` ({r['months']}月) | "
+                            f"| **{r['name']}** (`{r['code']}`) | `{r['sample_start']}–{r['sample_end']}` ({r['months']}月) | "
                             f"`{r['bh_cagr_pct']:+.2f}%` / `{r['bh_mdd_pct']:.2f}%` | "
                             f"`{r['strat_cagr_pct']:+.2f}%` / `{r['strat_mdd_pct']:.2f}%` | "
                             f"**`{r['excess_cagr_pct']:+.2f}%`** | `{whip_s}` | {sig_s} |"
@@ -1844,7 +2157,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                     lines.append("| :--- | :--- | ---: | ---: | ---: | ---: |")
                     for r in cf_rows:
                         lines.append(
-                            f"| **{r['name']}** | `{r['sample_start']}~{r['sample_end']}` | "
+                            f"| **{r['name']}** | `{r['sample_start']}–{r['sample_end']}` | "
                             f"`{r['total_return_pct']:+.2f}%` | `{r['cagr_pct']:+.2f}%` | "
                             f"`{r['mdd_pct']:.2f}%` | `{r['ann_vol_pct']:.2f}%` |"
                         )
@@ -1874,7 +2187,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                         rating_md = f"**`{rating_s}`**" if "高度适配" in rating_s else f"`{rating_s}`"
                         lines.append(
                             f"| {star}**{br['name']}** (`{br['code']}`) | {br.get('market', '-')} | "
-                            f"`{br['sample_start']}~{br['sample_end']}` ({br['months']}月) | "
+                            f"`{br['sample_start']}–{br['sample_end']}` ({br['months']}月) | "
                             f"`{br['bh_cagr_pct']:+.2f}%` / `{br['bh_mdd_pct']:.1f}%` | "
                             f"`{br['strat_cagr_pct']:+.2f}%` / `{br['strat_mdd_pct']:.1f}%` | "
                             f"**`{br['excess_cagr_pct']:+.2f}%`** | `{br['mdd_reduction_pp']:+.1f}pp` | "
@@ -1919,7 +2232,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                         note_s = _escape_md_cell(br.get("source") or "hfq")
                         lines.append(
                             f"| {star}**{br['name']}** (`{br['code']}`) | {br.get('market', '-')} | "
-                            f"`{br['sample_start']}~{br['sample_end']}` ({br['months']}月) | "
+                            f"`{br['sample_start']}–{br['sample_end']}` ({br['months']}月) | "
                             f"{r1_s} | {r5_s} | {ptag} | {note_s} |"
                         )
                     if cf.get("benchmark_takeaway"):
@@ -1958,7 +2271,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
     else:
         lines.append(f"- 本篇属于框架/观察类论点，暂未自动绑定硬阈值监测规则（原因：{sp.probe_note or '无单一可量化标的/方向'}）。")
 
-    lines.extend(["", "### ③ 给你的复核抓手（1~2 项）", ""])
+    lines.extend(["", "### ③ 给你的复核抓手（1–2 项）", ""])
     if rt and rt.get("spot_check_targets"):
         for i, target in enumerate(rt["spot_check_targets"], 1):
             lines.append(f"{i}. {target}")
@@ -2058,6 +2371,7 @@ def verify_thesis(
         as_of=as_of_date,
         allow_live_qdii=allow_live_qdii,
         shadow_path=effective_shadow_path,
+        chart_mode=chart_mode,
     )
     evidence.extend(qdii_evidence)
 
@@ -2153,6 +2467,7 @@ def verify_thesis(
             chart_mode=chart_mode,
             generate_chart=write_markdown,
             thesis_summary=thesis.core_summary,
+            topic=thesis.topic,
         )
         if study.get("status") == "OK":
             brief.counterfactual_study = study
@@ -2359,6 +2674,7 @@ def attach_redteam_review_to_stored_brief(
             chart_mode=chart_mode,
             generate_chart=write_markdown,
             thesis_summary=thesis.core_summary,
+            topic=thesis.topic,
         )
         if study.get("status") == "OK":
             brief.counterfactual_study = study

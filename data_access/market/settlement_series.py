@@ -347,6 +347,7 @@ class SettlementSeriesProvider:
           - etf:<code>                 ETF 日线（默认 hfq 后复权含息，CNY）
           - idx:<code>                 全收益/宽基指数（Xalpha，按代码推断币种）
           - idxtr:<key>                20 年+ 跨市场全收益指数（显式标注 return_basis / launch_date / currency）
+          - fx:<pair>                  长历史汇率序列（如 fx:usdcny，CNY_PER_USD）
           - paper:<portfolio_id>       本地纸面组合净值（var/paper_portfolios.db，CNY）
           - macro:US10Y / CN10Y / US_CN_10Y_SPREAD  中美 10Y 收益率历史（PCT）
           - gold:etf / gold:sge / gold:comex        黄金历史（CNY / CNY / USD）
@@ -383,6 +384,8 @@ class SettlementSeriesProvider:
                 res = self._load_index(rest)
             elif ns == "idxtr":
                 res = self._load_long_horizon_index(rest)
+            elif ns == "fx":
+                res = self._load_fx(rest)
             elif ns == "paper":
                 res = self._load_paper_portfolio(rest)
             elif ns == "macro":
@@ -612,6 +615,45 @@ class SettlementSeriesProvider:
                 "asset_class": res.get("asset_class"),
                 "return_basis": res.get("return_basis"),
                 "launch_date": res.get("launch_date"),
+                "start_date": res.get("start_date"),
+                "end_date": res.get("end_date"),
+                "notes": res.get("notes"),
+                "metadata": meta,
+            },
+            source=res.source,
+            fetched_at=res.fetched_at,
+            data_date=str(df["date"].iloc[-1].date()),
+            is_stale=res.is_stale,
+            from_cache=res.from_cache,
+            stale_cache=res.stale_cache,
+        )
+
+    def _load_fx(self, pair: str) -> DataResult:
+        from data_access.market.long_horizon_indices import fetch_fx_series
+
+        series_id = f"fx:{pair.lower()}"
+        res = fetch_fx_series(series_id)
+        meta = dict(res.get("metadata") or {})
+        if not res.available:
+            return DataResult.failed(
+                res.error or f"DATA_UNAVAILABLE: {series_id} 不可用",
+                source=res.source,
+                payload={
+                    "currency": str(res.get("currency", "UNKNOWN")),
+                    "source_tier": "auto",
+                    "series_id": series_id,
+                    "metadata": meta,
+                },
+            )
+        df = _validate_date_value_frame(res["df"].rename(columns={"close": "value"}))
+        return DataResult.ok(
+            {
+                "df": df,
+                "currency": str(res.get("currency", "CNY_PER_USD")),
+                "source_tier": "auto",
+                "max_staleness_days": self._default_staleness("auto"),
+                "series_id": str(res.get("series_id", series_id)),
+                "name": res.get("name"),
                 "start_date": res.get("start_date"),
                 "end_date": res.get("end_date"),
                 "notes": res.get("notes"),

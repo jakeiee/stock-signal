@@ -2909,7 +2909,7 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertNotIn("LLM_DISABLED_BY_CONFIG", md_rt)
         self.assertIn("## 1. 这篇文章到底讲了什么？（核心观点 + 可执行规则）", md_rt)
         self.assertIn("## 2. 套到我的组合上，实盘数据支持吗？（原文观点 vs 一手实盘逐条核对）", md_rt)
-        self.assertIn("## 3. 撞上我的风控红线了吗？（R-001 ~ R-009 合并体检）", md_rt)
+        self.assertIn("## 3. 撞上我的风控红线了吗？（R-001 至 R-009 合并体检）", md_rt)
         self.assertIn("## 4. 反方红队实测：这套方法什么时候会“打脸”？（实测数据 + 对比图）", md_rt)
         self.assertIn("## 5. 结论与下一步：我现在该做什么？", md_rt)
         self.assertIn("<details>", md_rt)
@@ -2917,7 +2917,7 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("最强反方论证（Steelman Bear Case）", md_rt)
         self.assertIn("历史基准率检验（Base Rate Check）", md_rt)
         self.assertIn("核心盲区与口径陷阱", md_rt)
-        self.assertIn("给你的复核抓手（1~2 项）", md_rt)
+        self.assertIn("给你的复核抓手（1–2 项）", md_rt)
         self.assertIn("blind_author=True", md_rt)
         self.assertIn("中高", md_rt)
 
@@ -3412,7 +3412,7 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("TL;DR 决策卡", md)
         self.assertIn("具体操作规则（不看原文也能照做）", md)
         self.assertIn("月底收盘：价格 > 10个月均线持有标的", md)
-        self.assertIn("## 3. 撞上我的风控红线了吗？（R-001 ~ R-009 合并体检）", md)
+        self.assertIn("## 3. 撞上我的风控红线了吗？（R-001 至 R-009 合并体检）", md)
         self.assertNotIn("## 3. R-002 QDII 溢价核查", md)
         self.assertIn("![反方实测对比图](charts/art_trend_10m_chart_01_counterfactual.png)", md)
         self.assertIn("后续盯哪两条线（人话版自动监测规则）", md)
@@ -4270,11 +4270,11 @@ class ResearchLoopTest(unittest.TestCase):
             "</details>\n"
         )
 
-        # 基准全绿：8/8 PASS
+        # 基准全绿：9/9 PASS
         rep_ok = lint_research_brief(good_brief, good_md, require_native_redteam=True, require_chart=True)
         self.assertTrue(rep_ok.passed, msg=rep_ok.to_dict())
-        self.assertEqual(8, rep_ok.passed_count)
-        self.assertEqual(8, rep_ok.total_count)
+        self.assertEqual(9, rep_ok.passed_count)
+        self.assertEqual(9, rep_ok.total_count)
         self.assertEqual([], rep_ok.failed_rule_ids)
 
         # LINT-07 FAIL：(a) 含黄金组合被标成“6大跨市场核心”或“100%权益”；(b) 缺少 asset_class_breakdown；(c) 黄金被算作 commodity_pct=0
@@ -4720,8 +4720,8 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("4.0D 滚动 5Y (60M) 年化收益分布", md)
         rep = lint_research_brief(brief, md, require_native_redteam=True, require_chart=True)
         self.assertTrue(rep.passed, msg=rep.to_dict())
-        self.assertEqual(8, rep.passed_count)
-        self.assertEqual(8, rep.total_count)
+        self.assertEqual(9, rep.passed_count)
+        self.assertEqual(9, rep.total_count)
 
     def test_multi_asset_framework_tldr_scope_and_so_what_takeaways_linter(self) -> None:
         """回归单测：多资产框架 TL;DR 禁显单只高波主标的 + 结论块必须含决策含义（So What）+ LINT-05 拦截。"""
@@ -4838,6 +4838,408 @@ class ResearchLoopTest(unittest.TestCase):
             "20年全收益指数层同窗2004-12~2026-12，胆小鬼年化+8.96% / MDD -30.81%，中美等权年化+8.45% / MDD -30.30%。",
         )
         self.assertIn("LINT-05", lint_research_brief(fw_brief, md_number_dump_tk).failed_rule_ids)
+
+    def test_bond_duration_routing_metrics_4panel_chart_and_9_gates(self) -> None:
+        """离线单测：bond_duration 自动路由、久期/凸性/回本/曲线4形态、45/55固收替换、美债QDII、4联图与 9/9 LINT。"""
+        import numpy as np
+        import pandas as pd
+
+        from data_access.contracts import DataResult
+        from data_access.market.settlement_series import slice_series_as_of, slice_window_as_of
+        from research_loop.brief_charts import _detect_chart_mode, run_counterfactual_backtest_and_chart
+        from research_loop.brief_linter import lint_research_brief
+        from research_loop.stage1_triage import ThesisCard
+        from research_loop.stage2_verify import ResearchBrief, SpecProbeResult, render_research_brief_markdown
+
+        rng = np.random.default_rng(20270101)
+
+        def _make_daily(start: str, end: str, drift: float, vol: float, start_val: float = 100.0) -> pd.DataFrame:
+            dates = pd.bdate_range(start, end)
+            r = rng.normal(drift / 252.0, vol / np.sqrt(252.0), size=len(dates))
+            vals = start_val * np.cumprod(1.0 + r)
+            return pd.DataFrame({"date": dates, "value": vals})
+
+        dates_24y = pd.bdate_range("2002-12-31", "2026-12-31")
+        cn10y_vals = np.linspace(4.2, 1.5641, len(dates_24y))
+        us10y_vals = np.linspace(4.0, 5.2100, len(dates_24y))
+        fx_dates = pd.bdate_range("2004-11-01", "2026-12-31")
+        fx_vals = 7.0 + 0.4 * np.sin(np.linspace(0, 6.0 * np.pi, len(fx_dates)))
+
+        series_map = {
+            "macro:CN10Y": (pd.DataFrame({"date": dates_24y, "value": cn10y_vals}), "PCT", "mock_macro"),
+            "macro:US10Y": (pd.DataFrame({"date": dates_24y, "value": us10y_vals}), "PCT", "mock_macro"),
+            "idxtr:cn_bond": (_make_daily("2002-12-31", "2026-12-31", 0.042, 0.025), "CNY", "mock_h11001"),
+            "idxtr:cn_gov_bond": (_make_daily("2002-12-31", "2026-12-31", 0.040, 0.030), "CNY", "mock_h11006"),
+            "idxtr:us_short_bond": (_make_daily("2004-11-01", "2026-12-31", 0.020, 0.015), "USD", "mock_shy"),
+            "idxtr:us_mid_bond": (_make_daily("2004-11-01", "2026-12-31", 0.030, 0.065), "USD", "mock_ief"),
+            "idxtr:us_long_bond": (_make_daily("2004-11-01", "2026-12-31", 0.025, 0.135), "USD", "mock_tlt"),
+            "fx:usdcny": (pd.DataFrame({"date": fx_dates, "value": fx_vals}), "CNY_PER_USD", "mock_fx"),
+            "etf:511360": (_make_daily("2020-09-25", "2026-12-31", 0.021, 0.003), "CNY", "mock_etf"),
+            "etf:511010": (_make_daily("2013-03-25", "2026-12-31", 0.030, 0.022), "CNY", "mock_etf"),
+            "etf:511260": (_make_daily("2017-08-24", "2026-12-31", 0.038, 0.026), "CNY", "mock_etf"),
+            "etf:511090": (_make_daily("2023-06-13", "2026-12-31", 0.075, 0.065), "CNY", "mock_etf"),
+            "etf:510300": (_make_daily("2012-05-28", "2026-12-31", 0.055, 0.180), "CNY", "mock_etf"),
+            "etf:513500": (_make_daily("2014-01-15", "2026-12-31", 0.105, 0.160), "CNY", "mock_etf"),
+        }
+
+        class _OfflineBondProvider:
+            def load_series(self, series_id: str, adjust: str = "hfq") -> DataResult:
+                hit = series_map.get(series_id)
+                if hit is None:
+                    return DataResult.failed("DATA_UNAVAILABLE", source="mock")
+                df, ccy, src = hit
+                return DataResult.ok(
+                    {"df": df, "currency": ccy, "source_tier": "auto", "metadata": {"launch_date": "2007-12-17"}},
+                    source=src,
+                    data_date=str(df["date"].iloc[-1].date()),
+                )
+
+            def get_point_as_of(self, series_id: str, as_of: str, adjust: str = "hfq", max_staleness_days=None):
+                res = self.load_series(series_id, adjust=adjust)
+                return slice_series_as_of(res["df"], as_of, 15, currency=res["currency"], source=res.source, source_tier="auto")
+
+            def get_window_as_of(self, series_id: str, start_date: str, as_of: str, adjust: str = "hfq", max_staleness_days=None):
+                res = self.load_series(series_id, adjust=adjust)
+                return slice_window_as_of(res["df"], start_date, as_of, 15, currency=res["currency"], source=res.source, source_tier="auto")
+
+        bond_brief = ResearchBrief(
+            brief_id="br_bond_dur_unit",
+            article_id="art_bond_dur_unit",
+            thesis_id="th_bond_dur_unit",
+            as_of="2027-01-01",
+            title="《债券市场：分析与策略》拆解：修正久期/凸性与哑铃阶梯资产配置再平衡策略",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            primary_asset="etf:511360",
+            verdict="WARN",
+            llm_redteam_status="AGENT_NATIVE_REDTEAM",
+            redteam_review={
+                "steelman_bear_case": "低利率起点票息垫偏薄，历史债牛复利不可外推。",
+                "base_rate_check": "24年中证全债滚动5Y胜率100%，但6轮债熊仍现回调。",
+                "blind_spots": ["短样本75月牛市偏差"],
+                "spot_check_targets": ["抽检 H11001 与 SHY/TLT 数据"],
+                "confidence_grade": "高",
+                "summary": "在 CN10Y=1.56% 下坚守短端主导低息阶梯或偏防哑铃，严禁 30Y 或美债 QDII 冒充真固收。",
+                "model_source": "AGENT_NATIVE_REDTEAM",
+                "blind_author": True,
+            },
+            executable_rules=[
+                "【原书核心策略规则】配置债券前须按修正久期与凸性公式测算 +100bp 回本年数并按曲线形态选择子弹/哑铃/阶梯。",
+                "【中国本土化移植约束】CN10Y=1.56% 下 45% 真固收内部以短融 511360 主导控久期 <=2.6 年，严禁 30Y 国债 511090 充当真固收。",
+            ],
+            spec_probe=SpecProbeResult(applicable=False),
+        )
+        # 即使标题含“资产配置/再平衡”，债券主题必须优先路由到 bond_duration 而非 rebalance_portfolio
+        self.assertEqual("bond_duration", _detect_chart_mode(bond_brief, "修正久期与凸性", topic="债券"))
+
+        out_dir = self.tmp_dir / "bond_dur_briefs"
+        study = run_counterfactual_backtest_and_chart(
+            bond_brief,
+            _OfflineBondProvider(),
+            as_of="2027-01-01",
+            output_dir=out_dir,
+            chart_mode="auto",
+            generate_chart=True,
+            thesis_summary="债券修正久期与凸性及子弹哑铃阶梯",
+            topic="债券",
+        )
+        self.assertEqual("OK", study["status"])
+        self.assertEqual("bond_duration", study["mode"])
+        self.assertEqual(7, len(study["duration_convexity_rows"]))
+        self.assertEqual(4, len(study["yield_curve_scenarios"]))
+        self.assertEqual(5, len(study["bond_swap_portfolio_rows"]))
+        self.assertEqual(3, len(study["bond_swap_30y_short_rows"]))
+        self.assertEqual(4, len(study["us_bond_comparison_rows"]))
+        self.assertEqual("OK", study["fx_usdcny_stats"]["status"])
+
+        # 验证曲线形态胜负翻转：平坦化哑铃胜子弹，熊陡哑铃输子弹且低息阶梯最稳
+        sc_by_id = {sc["scenario_id"]: sc for sc in study["yield_curve_scenarios"]}
+        self.assertGreater(sc_by_id["flattening"]["barbell_eq_pct"], sc_by_id["flattening"]["bullet_5y_pct"])
+        self.assertLess(sc_by_id["bear_steepening"]["barbell_eq_pct"], sc_by_id["bear_steepening"]["bullet_5y_pct"])
+        self.assertGreater(sc_by_id["bear_steepening"]["ladder_low_pct"], sc_by_id["bear_steepening"]["bullet_5y_pct"])
+
+        # 验证 45/55 替换组严格大类透明（真固收 45% + 纯权益 55% + 商品/黄金 0% = 100%）
+        for sr in study["bond_swap_portfolio_rows"]:
+            ac = sr["asset_class_breakdown"]
+            self.assertEqual(45.0, ac["bond_pct"])
+            self.assertEqual(55.0, ac["equity_pct"])
+            self.assertEqual(0.0, ac["commodity_pct"])
+            self.assertGreaterEqual(sr["months"], 72)
+
+        # 验证 4 联图真实落盘非空
+        png_path = Path(study["chart_abs_path"])
+        self.assertTrue(png_path.is_file())
+        self.assertGreater(png_path.stat().st_size, 30_000)
+
+        # 渲染并过 9/9 LINT（零 ASCII ~，零伯恩斯坦纯股票前沿串台）
+        bond_brief.counterfactual_study = study
+        thesis = ThesisCard(
+            thesis_id="th_bond_dur_unit",
+            article_id="art_bond_dur_unit",
+            source_key="classic_book_study",
+            source_tier="A",
+            author_name="法博齐",
+            title=bond_brief.title,
+            published_at="2027-01-01",
+            canonical_url="",
+            topic="债券",
+            assets=["etf:511360", "etf:511010", "etf:511260", "etf:511090", "macro:CN10Y", "macro:US10Y"],
+            primary_asset="etf:511360",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            core_summary="债券修正久期与凸性框架。",
+        )
+        md = render_research_brief_markdown(bond_brief, thesis)
+        self.assertEqual(0, md.count("~"))
+        self.assertNotIn("纯股票 5 市场", md)
+        self.assertNotIn("原书「胆小鬼组合」", md)
+        self.assertIn("### 4.1 修正久期、凸性、回本年数与收益率曲线 4 种形态模拟", md)
+        self.assertIn("### 4.4 中债 vs 美债 QDII 四重现实约束实证", md)
+        rep = lint_research_brief(bond_brief, md, require_native_redteam=True, require_chart=True)
+        self.assertTrue(rep.passed, msg=rep.to_dict())
+        self.assertEqual(9, rep.passed_count)
+        self.assertEqual(9, rep.total_count)
+
+    def test_bond_topic_isolated_from_equity_qdii_r002_veto(self) -> None:
+        """离线单测：债券主题文章不被 513500/513100 高溢价误触发 R-002 VETO，权益追买仍正常拦截。"""
+        from research_loop.stage1_triage import ThesisCard
+        from research_loop.stage2_verify import _check_qdii_r002, evaluate_guardrails
+
+        shadow_csv = self.tmp_dir / "qdii_shadow_bond_iso.csv"
+        shadow_csv.write_text(
+            "run_date,code,index,price,nav_ref_date,nav_ref,fut_ret,fx_ret,iopv_est,static_premium,iopv_premium,actual_nav_date,actual_nav,iopv_error_pct,static_error_pct\n"
+            "2026-12-30,513500,SPX,2.54,2026-12-29,2.31,0.0,0.0,2.31,9.98,9.98,2026-12-30,2.31,0.0,0.0\n"
+            "2026-12-30,513100,NDX,2.30,2026-12-29,1.94,0.0,0.0,1.94,18.67,18.67,2026-12-30,1.94,0.0,0.0\n",
+            encoding="utf-8",
+        )
+
+        # (1) 债券文章仅在控制变量/禁止声明中提及 513500/513100 -> 必须隔离，不触发 R-002 VETO
+        bond_thesis = ThesisCard(
+            thesis_id="th_bond_iso",
+            article_id="art_bond_iso",
+            source_key="classic_book_study",
+            source_tier="A",
+            author_name="法博齐",
+            title="《债券市场：分析与策略》久期与阶梯配置",
+            published_at="2027-01-01",
+            canonical_url="",
+            topic="债券",
+            assets=["etf:511360", "etf:511010", "etf:513500", "etf:513100", "macro:CN10Y"],
+            primary_asset="etf:511360",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            core_summary="在 CN10Y 低息期用短融和国债阶梯控制久期，严禁高溢价买入标普500(513500)。",
+        )
+        qdii_chk, qdii_ev = _check_qdii_r002(
+            bond_thesis,
+            "严禁高溢价买入 513500 与 513100，本文仅聚焦 45% 人民币真固收久期管理。",
+            as_of="2027-01-01",
+            shadow_path=shadow_csv,
+            cache_search_dirs=(),
+        )
+        self.assertFalse(qdii_chk["triggered"])
+        self.assertEqual("NOT_APPLICABLE", qdii_chk["status"])
+        self.assertEqual([], qdii_ev)
+        guards = evaluate_guardrails(
+            bond_thesis,
+            "严禁高溢价买入 513500。",
+            position_config={},
+            qdii_check=qdii_chk,
+            evidence=[],
+        )
+        r002 = next(g for g in guards if g.rule_id == "R-002")
+        self.assertEqual("PASS", r002.verdict)
+
+        # (2) 权益 QDII 看多文章仍必须触发 R-002 VETO
+        eq_thesis = ThesisCard(
+            thesis_id="th_eq_qdii",
+            article_id="art_eq_qdii",
+            source_key="web_research",
+            source_tier="B",
+            author_name="test",
+            title="建议买入标普500(513500)",
+            published_at="2027-01-01",
+            canonical_url="",
+            topic="海外投资",
+            assets=["etf:513500"],
+            primary_asset="etf:513500",
+            direction="BULLISH",
+            horizon="LONG",
+            core_summary="继续定投标普500(513500)。",
+        )
+        qdii_eq, _ = _check_qdii_r002(
+            eq_thesis,
+            "建议买入标普500(513500)。",
+            as_of="2027-01-01",
+            shadow_path=shadow_csv,
+            cache_search_dirs=(),
+        )
+        self.assertTrue(qdii_eq["triggered"])
+        self.assertEqual("VETO", qdii_eq["status"])
+
+    def test_lint_09_strikethrough_and_bond_topic_contamination(self) -> None:
+        """离线单测：LINT-09 拦截同段落成对 `~` 删除线、债券简报权益串台词与权益 R-002 VETO 误伤。"""
+        from research_loop.brief_linter import lint_research_brief
+        from research_loop.stage2_verify import GuardrailCheck, ResearchBrief, SpecProbeResult
+
+        base_brief = ResearchBrief(
+            brief_id="br_l09",
+            article_id="art_l09",
+            thesis_id="th_l09",
+            as_of="2027-01-01",
+            title="债券久期与凸性测试",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            primary_asset="etf:511360",
+            verdict="WARN",
+            guardrails=[GuardrailCheck("R-002", "份额费率与QDII溢价铁律", "PASS", "已隔离")],
+            counterfactual_study={"status": "OK", "mode": "bond_duration"},
+            spec_probe=SpecProbeResult(applicable=False),
+        )
+        clean_md = (
+            "# 投研核验简报：债券久期测试\n\n"
+            "> **TL;DR 决策卡**\n"
+            "> - **信源与定位**：主题：`债券`\n\n"
+            "正文区间采用 60%–70% 短融与 2026-12-27 至 2027-01-31 观察期。\n\n"
+            "行内代码 `2020~2026` 与 `60%~70%` 不触发删除线。\n\n"
+            "```text\n2020~2026 围栏代码块内 60%~70% 也不误报\n```\n"
+        )
+        self.assertNotIn("LINT-09", lint_research_brief(base_brief, clean_md).failed_rule_ids)
+
+        # (a) 同段落 >=2 个 ASCII `~` -> FAIL
+        bad_tilde_md = clean_md + "\n45% 固收应以 60%~70% 短融为主，观察期 2026-12-27~2027-01-31 不动仓位。\n"
+        rep_tilde = lint_research_brief(base_brief, bad_tilde_md)
+        self.assertIn("LINT-09", rep_tilde.failed_rule_ids)
+
+        # (b) 债券简报混入“纯股票 5 市场”或“原书胆小鬼” -> FAIL
+        bad_mix_md = clean_md + "\n### 4.0A 纯股票 5 市场效率前沿与原书胆小鬼\n"
+        self.assertIn("LINT-09", lint_research_brief(base_brief, bad_mix_md).failed_rule_ids)
+
+        # (c) 债券简报被 513500/513100 触发 R-002 VETO -> FAIL
+        bad_veto_brief = ResearchBrief(
+            **{
+                **base_brief.__dict__,
+                "verdict": "VETO",
+                "qdii_check": {"triggered": True, "status": "VETO", "items": [{"code": "513500", "premium_pct": 9.98}]},
+                "guardrails": [GuardrailCheck("R-002", "份额费率与QDII溢价铁律", "VETO", "513500 溢价 +9.98% 触发 R-002")],
+            }
+        )
+        self.assertIn("LINT-09", lint_research_brief(bad_veto_brief, clean_md).failed_rule_ids)
+
+    def test_stage1_triage_negated_chase_high_no_false_positive(self) -> None:
+        """离线单测：stage1_triage 对“禁追高/严禁追高/切忌闭眼买”等否定语境不误报 R-002 冲突。"""
+        from research_loop.stage1_triage import ThesisCard, _check_guardrail_conflicts_text
+
+        th = ThesisCard(
+            thesis_id="th_neg_chase",
+            article_id="art_neg_chase",
+            source_key="classic_book_study",
+            source_tier="A",
+            author_name="test",
+            title="固收与QDII风控纪律",
+            published_at="2027-01-01",
+            canonical_url="",
+            topic="债券",
+            assets=["etf:513500", "etf:511360"],
+            primary_asset="etf:511360",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            core_summary="标普500高溢价时严禁追高，切忌闭眼买。",
+        )
+        for neg_txt in (
+            "美股 QDII 高溢价时禁追高，资金暂泊短融。",
+            "标普500 场内高溢价严禁追高，也不要闭眼买。",
+            "高溢价阶段切忌追高，避免照买不误。",
+        ):
+            hits = _check_guardrail_conflicts_text(th, neg_txt, {})
+            r002_hits = [h for h in hits if h.get("rule_id") == "R-002"]
+            self.assertEqual([], r002_hits, msg=f"否定语境误报 R-002: {neg_txt}")
+
+        # 肯定语境仍必须命中 R-002
+        pos_hits = _check_guardrail_conflicts_text(th, "哪怕标普500高溢价也要继续追高买入，闭眼买就完事。", {})
+        self.assertTrue(any(h.get("rule_id") == "R-002" for h in pos_hits))
+
+    def test_bond_duration_routing_does_not_hijack_non_bond_briefs(self) -> None:
+        """回归单测：非债券主题顺带提及“久期”不被劫持至 bond_duration，债券主题含“再平衡”仍走 bond_duration。"""
+        from research_loop.brief_charts import _detect_chart_mode
+        from research_loop.stage2_verify import ResearchBrief, SpecProbeResult
+
+        # 1) 《有效资产管理》（资产配置主题）正文/规则顺带提及“久期” -> 仍走 rebalance_portfolio
+        alloc_brief = ResearchBrief(
+            brief_id="br_alloc_no_hijack",
+            article_id="art_alloc_no_hijack",
+            thesis_id="th_alloc_no_hijack",
+            as_of="2027-01-01",
+            title="《有效资产管理》拆解：股债固定比例底仓与阈值再平衡策略",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            primary_asset="etf:511010",
+            verdict="WARN",
+            executable_rules=[
+                "【原书核心策略规则】按最大痛感线锁定 45% 短中期低久期国债 + 55% 跨市场权益并定期再平衡。",
+            ],
+            spec_probe=SpecProbeResult(applicable=False),
+        )
+        self.assertEqual(
+            "rebalance_portfolio",
+            _detect_chart_mode(alloc_brief, "以低久期国债控回撤并做股债再平衡。", topic="资产配置"),
+        )
+        # 即使未传 topic，裸词“久期”也不应劫持资产配置再平衡文章
+        self.assertEqual(
+            "rebalance_portfolio",
+            _detect_chart_mode(alloc_brief, "以低久期国债控回撤并做股债再平衡。", topic=""),
+        )
+
+        # 2) 红利主题文章正文顺带提及“久期” -> 不走 bond_duration（保持 asset_compare）
+        div_brief = ResearchBrief(
+            brief_id="br_div_no_hijack",
+            article_id="art_div_no_hijack",
+            thesis_id="th_div_no_hijack",
+            as_of="2027-01-01",
+            title="不只是高股息：标普红利低波与中证红利低波选股差异",
+            source_key="ai_scout_cnfund",
+            direction="NEUTRAL",
+            horizon="LONG",
+            primary_asset="etf:512890",
+            verdict="VERIFIED_PASS",
+            executable_rules=["高股息红利股具备类短久期现金流特征，建仓须严守 PE2<=7.20。"],
+            spec_probe=SpecProbeResult(applicable=False),
+        )
+        self.assertEqual(
+            "asset_compare",
+            _detect_chart_mode(div_brief, "高股息红利股在利率下行期具类久期防御属性。", topic="红利"),
+        )
+        self.assertEqual(
+            "asset_compare",
+            _detect_chart_mode(div_brief, "高股息红利股在利率下行期具类久期防御属性。", topic=""),
+        )
+
+        # 3) 《债券市场：分析与策略》（含“再平衡”）-> 稳走 bond_duration
+        bond_brief = ResearchBrief(
+            brief_id="br_bond_keep",
+            article_id="art_bond_keep",
+            thesis_id="th_bond_keep",
+            as_of="2027-01-01",
+            title="《债券市场：分析与策略》拆解：修正久期/凸性冲击与子弹/哑铃/阶梯固收配置策略",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            primary_asset="etf:511360",
+            verdict="WARN",
+            executable_rules=["45% 真固收按低息阶梯控久期，并与 55% 权益做年度/±5% 再平衡。"],
+            spec_probe=SpecProbeResult(applicable=False),
+        )
+        self.assertEqual(
+            "bond_duration",
+            _detect_chart_mode(bond_brief, "修正久期与凸性配合股债再平衡。", topic="债券"),
+        )
+        self.assertEqual(
+            "bond_duration",
+            _detect_chart_mode(bond_brief, "修正久期与凸性配合股债再平衡。", topic=""),
+        )
 
 
 if __name__ == "__main__":

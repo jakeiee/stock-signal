@@ -561,6 +561,24 @@ def extract_thesis_card(
     )
 
 
+_NEGATION_BEFORE_CHASE_RE = re.compile(r"(?:严禁|禁止|禁|切忌|不要|避免|拒绝|不得|勿|不可|绝不|不)$")
+
+
+def _has_affirmative_chase_phrase(text: str, phrases: Sequence[str]) -> bool:
+    """检查追高/闭眼买类关键词是否在肯定语境出现（紧跟否定词如“禁追高/严禁追高/切忌追高”不误报）。"""
+    for phrase in phrases:
+        start = 0
+        while True:
+            idx = text.find(phrase, start)
+            if idx < 0:
+                break
+            prefix = text[max(0, idx - 6) : idx].strip()
+            if not _NEGATION_BEFORE_CHASE_RE.search(prefix):
+                return True
+            start = idx + len(phrase)
+    return False
+
+
 def _check_guardrail_conflicts_text(
     thesis: ThesisCard,
     full_text: str,
@@ -596,7 +614,9 @@ def _check_guardrail_conflicts_text(
     premium_claims = [c["value"] for c in thesis.numeric_claims if c["metric"] == "premium_pct"]
     if any(v > 5.0 for v in premium_claims) and thesis.direction == "BULLISH":
         _add("R-002", "HIGH", f"论点看多但文中出现 >5% 溢价 ({max(premium_claims):.2f}%)，触碰 R-002 一票否决线")
-    elif (asset_set & _QDII_SERIES) and ("高溢价" in text or "溢价" in text) and any(k in text for k in ("追高", "闭眼买", "照买不误")):
+    elif (asset_set & _QDII_SERIES) and ("高溢价" in text or "溢价" in text) and _has_affirmative_chase_phrase(
+        text, ("追高", "闭眼买", "照买不误")
+    ):
         _add("R-002", "HIGH", "美股 QDII 存在忽视溢价追买倾向，触碰 R-002")
     if re.search(r"(?:长期|长持|持有超过[6六]个月|持有[1-9]年).{0,15}C类", text):
         _add("R-002", "WARN", "建议长期持有 C 类份额，违背 R-002 持有>6个月选 A 类铁律")
