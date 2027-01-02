@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-30",
+  "updated_at": "2027-01-02",
   "selection_policy": {
     "mode": "classic_book_dissection_first",
     "rating_gate": {
@@ -35,6 +35,8 @@
         "200日均线趋势择时 vs 买入持有在宽基上的百年实证与交易损耗检验",
         "通胀冲击下股票、债券与黄金的实际购买力保护边界"
       ],
+      "target_slots": ["SLOT-1", "SLOT-3", "SLOT-5"],
+      "recommended_study_mode": "rebalance_portfolio",
       "status": "pending"
     },
     {
@@ -53,6 +55,8 @@
         "传统资产（宽基股票/国债/短融现金）与另类资产（黄金/商品）的相关性矩阵与分散化极限",
         "固定比例再平衡（如 5% 偏离带宽 vs 季度/年度定期再平衡）的换手率与回撤控制实证"
       ],
+      "target_slots": ["SLOT-1", "SLOT-3"],
+      "recommended_study_mode": "rebalance_portfolio",
       "status": "pending"
     },
     {
@@ -71,7 +75,16 @@
         "大盘/小盘、价值/成长与跨区域（中/港/美）多元配置对 11 大指数最大回撤的收敛效果",
         "无风险短债底仓比例与投资者最大痛感回撤（-30% 痛感线）的映射模型"
       ],
-      "status": "pending"
+      "target_slots": ["SLOT-1", "SLOT-3"],
+      "recommended_study_mode": "rebalance_portfolio",
+      "status": "completed",
+      "completed_at": "2027-01-01",
+      "article_id": "classic_book_study_b2d023e43594",
+      "brief_id": "br_e6641de457d3",
+      "feishu_record_id": "reczz28rpcL0ywTd",
+      "decision_tier": "A-沉淀新规则并更新目标蓝图",
+      "rule_ids": ["R-011", "R-012"],
+      "portfolio_blueprint_revision": "dual-book-v1.1-2027-01-02"
     },
     {
       "book_id": "book_common_sense_investing",
@@ -89,6 +102,8 @@
         "费率、场内折溢价与频繁申赎摩擦对 10 年复利的侵蚀测算（对应 R-002）",
         "全市场低费率宽基 ETF 买入持有 vs 高换手轮动的长期净收益对比"
       ],
+      "target_slots": ["SLOT-3", "SLOT-6"],
+      "recommended_study_mode": "cost_drag_audit",
       "status": "pending"
     },
     {
@@ -107,6 +122,8 @@
         "动量/价值/低波 Smart Beta 因子（如红利低波 512890）相对市值加权宽基的超额稳定性与失效期",
         "历史泡沫期估值极值与均线/纪律化退出规则的反叙事检验"
       ],
+      "target_slots": ["SLOT-1", "SLOT-3", "SLOT-6"],
+      "recommended_study_mode": "rebalance_portfolio",
       "status": "pending"
     },
     {
@@ -125,7 +142,16 @@
         "收益率曲线陡峭化/平坦化下的子弹型、杠铃型与阶梯型（Ladder）债券配置对比",
         "利率低位区间（如 CN10Y < 2.0%）拉长久期的赔率陷阱与短端现金停泊纪律（对应 R-009）"
       ],
-      "status": "pending"
+      "target_slots": ["SLOT-2"],
+      "recommended_study_mode": "bond_duration",
+      "status": "completed",
+      "completed_at": "2027-01-02",
+      "article_id": "classic_book_study_6f02e7bb60ac",
+      "brief_id": "br_d3ac6b121cab",
+      "feishu_record_id": "reczz28sZyZh0ia8",
+      "decision_tier": "A-沉淀新规则并更新目标蓝图",
+      "rule_ids": ["R-013"],
+      "portfolio_blueprint_revision": "dual-book-v1.1-2027-01-02"
     },
     {
       "book_id": "book_most_important_thing",
@@ -143,6 +169,8 @@
         "防守型投资的复利优势：熊市少亏 50% 与牛市小幅跑输在跨周期总收益中的数学权衡",
         "第二层次思维与逆向估值安全边际在 A/港宽基 5 年滚动分位（R-007）上的实证映射"
       ],
+      "target_slots": ["SLOT-4", "SLOT-5", "SLOT-6"],
+      "recommended_study_mode": "valuation_timing",
       "status": "pending"
     },
     {
@@ -161,6 +189,8 @@
         "信贷周期与无风险利率变动对高波成长（科创50/创业板/恒生科技）与红利价值风格轮动的影响",
         "反极端泡沫幻想纪律：在结构性顶部而非全面疯牛极值区执行减仓（对应 R-010）"
       ],
+      "target_slots": ["SLOT-4", "SLOT-5"],
+      "recommended_study_mode": "valuation_timing",
       "status": "pending"
     },
     {
@@ -179,6 +209,8 @@
         "权益偏置 + 真国债避险垫（拒绝信用下沉假固收）在危机期的流动性保护实证（对应 R-008）",
         "严格逆向再平衡纪律：暴跌后不情绪割肉、暴涨后机械兑现超额权重"
       ],
+      "target_slots": ["SLOT-1", "SLOT-3", "SLOT-6"],
+      "recommended_study_mode": "rebalance_portfolio",
       "status": "pending"
     },
     {
@@ -197,6 +229,8 @@
         "负凸性（有限收益、无限回撤）资产识别：高溢价 QDII 与高估值主题 ETF 的脆弱性量化",
         "通过截断左尾（如月频 10M 均线止损切短融）保留右尾弹性的损益偏度检验"
       ],
+      "target_slots": ["SLOT-5", "SLOT-6"],
+      "recommended_study_mode": "trend_10m",
       "status": "pending"
     },
     {
@@ -215,6 +249,8 @@
         "市场先生框架与定期定额/估值分批建仓纪律（反追高与反情绪割肉）",
         "盈利率（E/P）与无风险国债收益率（ERP）比较在永续宽基核心（沪深300/标普500）上的适用边界（对应 R-006/R-007）"
       ],
+      "target_slots": ["SLOT-1", "SLOT-4", "SLOT-6"],
+      "recommended_study_mode": "valuation_timing",
       "status": "pending"
     },
     {
@@ -233,6 +269,8 @@
         "红利类指数（红利低波 512890 / 中证红利）高股息定投与中枢下移/编制修订风险核查（对应 R-003/R-004/R-007）",
         "A 股宽基（沪深300/中证500/创业板/中证1000）全收益定投 vs 低估加倍定投的 10 年实盘回测"
       ],
+      "target_slots": ["SLOT-3", "SLOT-4"],
+      "recommended_study_mode": "valuation_timing",
       "status": "pending"
     }
   ]

@@ -4263,6 +4263,14 @@ class ResearchLoopTest(unittest.TestCase):
             "### 4.0D 滚动 5Y 年化收益分布\n\n"
             "| 组合 | 滚动 5Y 中位数 | 最差 5 年 | 5 年正收益胜率 |\n| :--- | ---: | ---: | ---: |\n| 胆小鬼 | +8.0% | +1.4% | 100.0% |\n\n"
             "![组合策略实测对比图](charts/valid_chart.png)\n\n"
+            "## 5. 结论与下一步：我现在该做什么？\n\n"
+            "### ④ 体系合流决策卡（跨书闭环落点）\n\n"
+            "- **目标体系槽位**：`SLOT-1`（大类股债痛感配比）、`SLOT-3`（30% 永续权益选品与海外分散）\n"
+            "- **跨书与护栏关系**：【参数细化】联动现行护栏 `R-001` 至 `R-013`（锚定 `R-011`/`R-012`）。\n"
+            "- **明确结论定档**：**`A-沉淀新规则并更新目标蓝图`**\n"
+            "- **闭环回写清单**：\n"
+            "  1. `config/classic_books.json`：回写本书完成态与闭环元数据。\n"
+            "  2. `docs/investment-playbook.md`：更新对应槽位与台账。\n\n"
             "<details>\n"
             "<summary>附录</summary>\n"
             "| `etf:513030` | `return_5y` | `DATA_UNAVAILABLE` | `-` | `CNY` | `mock` | `DATA_UNAVAILABLE` | missing |\n"
@@ -4270,11 +4278,11 @@ class ResearchLoopTest(unittest.TestCase):
             "</details>\n"
         )
 
-        # 基准全绿：9/9 PASS
+        # 基准全绿：10/10 PASS
         rep_ok = lint_research_brief(good_brief, good_md, require_native_redteam=True, require_chart=True)
         self.assertTrue(rep_ok.passed, msg=rep_ok.to_dict())
-        self.assertEqual(9, rep_ok.passed_count)
-        self.assertEqual(9, rep_ok.total_count)
+        self.assertEqual(10, rep_ok.passed_count)
+        self.assertEqual(10, rep_ok.total_count)
         self.assertEqual([], rep_ok.failed_rule_ids)
 
         # LINT-07 FAIL：(a) 含黄金组合被标成“6大跨市场核心”或“100%权益”；(b) 缺少 asset_class_breakdown；(c) 黄金被算作 commodity_pct=0
@@ -4720,8 +4728,8 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("4.0D 滚动 5Y (60M) 年化收益分布", md)
         rep = lint_research_brief(brief, md, require_native_redteam=True, require_chart=True)
         self.assertTrue(rep.passed, msg=rep.to_dict())
-        self.assertEqual(9, rep.passed_count)
-        self.assertEqual(9, rep.total_count)
+        self.assertEqual(10, rep.passed_count)
+        self.assertEqual(10, rep.total_count)
 
     def test_multi_asset_framework_tldr_scope_and_so_what_takeaways_linter(self) -> None:
         """回归单测：多资产框架 TL;DR 禁显单只高波主标的 + 结论块必须含决策含义（So What）+ LINT-05 拦截。"""
@@ -5056,10 +5064,11 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertIn("5大跨市场核心权益", md)
         self.assertIn("对照：低息阶梯 + 5%黄金独立分桶", md)
         self.assertIn("### 4.4 中债 vs 美债 QDII 四重现实约束实证", md)
+        self.assertIn("### ④ 体系合流决策卡（跨书闭环落点）", md)
         rep = lint_research_brief(bond_brief, md, require_native_redteam=True, require_chart=True)
         self.assertTrue(rep.passed, msg=rep.to_dict())
-        self.assertEqual(9, rep.passed_count)
-        self.assertEqual(9, rep.total_count)
+        self.assertEqual(10, rep.passed_count)
+        self.assertEqual(10, rep.total_count)
 
     def test_bond_topic_isolated_from_equity_qdii_r002_veto(self) -> None:
         """离线单测：债券主题文章不被 513500/513100 高溢价误触发 R-002 VETO，权益追买仍正常拦截。"""
@@ -5300,6 +5309,299 @@ class ResearchLoopTest(unittest.TestCase):
             "bond_duration",
             _detect_chart_mode(bond_brief, "修正久期与凸性配合股债再平衡。", topic=""),
         )
+
+    def test_empirical_benchmark_anchor_loading_and_fallback(self) -> None:
+        """离线单测：统一母本基准读取器动态读取 target_portfolio.json，缺失或残缺时优雅回退内置常量。"""
+        from research_loop.brief_charts import (
+            BOND_SWAP_CORE_EQUITY_POOL,
+            BOND_SWAP_GOLD_ETF,
+            _load_empirical_benchmark_anchor,
+        )
+
+        # 1) 读取真实仓库 config/target_portfolio.json
+        real_anchor = _load_empirical_benchmark_anchor()
+        self.assertEqual("target_portfolio.json", real_anchor["source"])
+        self.assertEqual(
+            ["etf:510300", "etf:512890", "etf:513500", "etf:513030", "etf:513520"],
+            [sid for sid, _ in real_anchor["pure_equity_pool"]],
+        )
+        self.assertEqual("etf:518880", real_anchor["gold_etf"][0])
+        self.assertAlmostEqual(0.05, real_anchor["gold_reference_weight"])
+        self.assertEqual((0.0, 0.10), real_anchor["gold_allowed_range"])
+        self.assertEqual(
+            {"short": "511360", "mid_5y": "511010", "long_10y": "511260", "prohibited_30y": "511090"},
+            real_anchor["true_fixed_income_etfs"],
+        )
+        self.assertEqual({"SLOT-1", "SLOT-2", "SLOT-3", "SLOT-4", "SLOT-5", "SLOT-6"}, set(real_anchor["playbook_slots"].keys()))
+
+        # 2) 自定义配置（并自动过滤误混入纯权益池的黄金代码）
+        custom_tp = self.tmp_dir / "custom_tp.json"
+        custom_tp.write_text(
+            json.dumps(
+                {
+                    "empirical_benchmark_anchor": {
+                        "pure_equity_5m_etf": ["510300", "513500", "518880"],
+                        "pure_equity_5m_names": {"510300": "沪深300", "513500": "标普500"},
+                        "gold_independent_etf": "518880",
+                        "reference_weight": 0.08,
+                        "allowed_range": [0.0, 0.10],
+                        "true_fixed_income_etfs": {"short": "511360", "mid_5y": "511010", "long_10y": "511260", "prohibited_30y": "511090"},
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        custom_anchor = _load_empirical_benchmark_anchor(custom_tp)
+        self.assertEqual("target_portfolio.json", custom_anchor["source"])
+        self.assertEqual(["etf:510300", "etf:513500"], [sid for sid, _ in custom_anchor["pure_equity_pool"]])
+        self.assertAlmostEqual(0.08, custom_anchor["gold_reference_weight"])
+
+        # 3) 文件缺失时安全回退内置常量
+        fb_anchor = _load_empirical_benchmark_anchor(self.tmp_dir / "missing_tp.json")
+        self.assertEqual("builtin_fallback", fb_anchor["source"])
+        self.assertEqual(BOND_SWAP_CORE_EQUITY_POOL, fb_anchor["pure_equity_pool"])
+        self.assertEqual(BOND_SWAP_GOLD_ETF, fb_anchor["gold_etf"])
+        self.assertAlmostEqual(0.05, fb_anchor["gold_reference_weight"])
+
+    def test_system_convergence_card_render_and_lint_10_gate(self) -> None:
+        """离线单测：体系合流决策卡自动渲染/覆盖渲染（零 ASCII ~）+ LINT-10 正反向门禁拦截。"""
+        from research_loop.brief_linter import lint_research_brief
+        from research_loop.stage1_triage import ThesisCard
+        from research_loop.stage2_verify import (
+            GuardrailCheck,
+            ResearchBrief,
+            SpecProbeResult,
+            normalize_redteam_review,
+            render_research_brief_markdown,
+        )
+
+        # 1) normalize_redteam_review 保留 system_delta
+        raw_rt = {
+            "summary": "债券久期框架验证成立。",
+            "steelman_bear_case": "低利率起点票息垫偏薄。",
+            "base_rate_check": "24 年中债滚动 5Y 胜率 100%。",
+            "blind_spots": ["75 月短样本顺风"],
+            "spot_check_targets": ["抽检 H11001 与 CN10Y"],
+            "confidence_grade": "高",
+            "system_delta": {
+                "target_slots": ["SLOT-2"],
+                "relation_type": "参数细化",
+                "cross_book_relation": "【参数细化】在《有效资产管理》（R-011/R-012）确立的 45% 真固收基础上，以 R-013 细化 CN10Y 三档久期阶梯并封杀 30Y 国债与美债 QDII。",
+                "decision_tier": "A-沉淀新规则并更新目标蓝图",
+                "related_rules": ["R-008", "R-009", "R-011", "R-013"],
+                "related_books": ["《有效资产管理》"],
+                "writeback_checklist": [
+                    "`config/classic_books.json`：回写《债券市场分析与策略》为 completed 并补齐闭环元数据。",
+                    "`docs/investment-playbook.md`：更新 `SLOT-2` 状态与已拆书籍闭环台账。",
+                    "飞书表 3 & `cache_data/active_guardrails.json`：`R-013` 已审批生效并同步缓存。",
+                    "`config/target_portfolio.json`：同步 `dual-book-v1.1-2027-01-02` 三档久期阶梯（观察期仍锁定实盘）。",
+                ],
+            },
+        }
+        norm_rt = normalize_redteam_review(raw_rt)
+        self.assertIsNotNone(norm_rt)
+        self.assertEqual(["SLOT-2"], norm_rt["system_delta"]["target_slots"])
+        self.assertEqual("A-沉淀新规则并更新目标蓝图", norm_rt["system_delta"]["decision_tier"])
+
+        # 2) 渲染简报验证 ④ 体系合流决策卡存在且零 ~ 且通过 LINT-10
+        brief = ResearchBrief(
+            brief_id="br_sys_conv",
+            article_id="art_sys_conv",
+            thesis_id="th_sys_conv",
+            as_of="2027-01-02",
+            title="《债券市场：分析与策略》拆解：久期与阶梯配置",
+            source_key="classic_book_study",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            primary_asset="etf:511360",
+            verdict="WARN",
+            llm_redteam_status="AGENT_NATIVE_REDTEAM",
+            redteam_review=norm_rt,
+            guardrails=[GuardrailCheck("R-008", "真假防守", "PASS", "合规")],
+            spec_probe=SpecProbeResult(applicable=False),
+        )
+        thesis = ThesisCard(
+            thesis_id="th_sys_conv",
+            article_id="art_sys_conv",
+            source_key="classic_book_study",
+            source_tier="A",
+            author_name="法博齐",
+            title=brief.title,
+            published_at="2027-01-02",
+            canonical_url="",
+            topic="债券",
+            assets=["etf:511360", "etf:511010", "macro:CN10Y"],
+            primary_asset="etf:511360",
+            direction="FRAMEWORK",
+            horizon="EVERGREEN",
+            core_summary="债券修正久期与凸性框架。",
+        )
+        md = render_research_brief_markdown(brief, thesis)
+        self.assertIn("### ④ 体系合流决策卡（跨书闭环落点）", md)
+        self.assertIn("`SLOT-2`", md)
+        self.assertIn("A-沉淀新规则并更新目标蓝图", md)
+        self.assertIn("R-013", md)
+        self.assertEqual(0, md.count("~"))
+        self.assertNotIn("LINT-10", lint_research_brief(brief, md).failed_rule_ids)
+
+        # 3) 不传 system_delta 时仍能确定性自动推导并过 LINT-10
+        brief_auto = ResearchBrief(**{**brief.__dict__, "redteam_review": None})
+        md_auto = render_research_brief_markdown(brief_auto, thesis)
+        self.assertIn("### ④ 体系合流决策卡（跨书闭环落点）", md_auto)
+        self.assertIn("`SLOT-2`", md_auto)
+        self.assertEqual(0, md_auto.count("~"))
+        self.assertNotIn("LINT-10", lint_research_brief(brief_auto, md_auto).failed_rule_ids)
+
+        # 4) LINT-10 反向拦截用例
+        # (a) 缺少体系合流决策卡章节 -> FAIL
+        md_no_card = md.split("### ④ 体系合流决策卡")[0] + "\n---\n"
+        self.assertIn("LINT-10", lint_research_brief(brief, md_no_card).failed_rule_ids)
+
+        # (b) 缺少合法槽位 SLOT-1..6 -> FAIL
+        md_no_slot = md.replace("SLOT-2", "UNKNOWN-SLOT")
+        self.assertIn("LINT-10", lint_research_brief(brief, md_no_slot).failed_rule_ids)
+
+        # (c) 缺少规范四选一结论定档 -> FAIL
+        md_bad_tier = md.replace("A-沉淀新规则并更新目标蓝图", "待定：后续观察再说")
+        self.assertIn("LINT-10", lint_research_brief(brief, md_bad_tier).failed_rule_ids)
+
+        # (d) 结论定档行同时出现多个档位（含糊定档） -> FAIL
+        md_ambiguous_tier = md.replace(
+            "A-沉淀新规则并更新目标蓝图",
+            "A-沉淀新规则并更新目标蓝图 / B-仅沉淀规则草案待审",
+        )
+        self.assertIn("LINT-10", lint_research_brief(brief, md_ambiguous_tier).failed_rule_ids)
+
+        # (e) 缺少跨书关系标签 -> FAIL
+        md_no_rel = md.replace("参数细化", "随便看看")
+        self.assertIn("LINT-10", lint_research_brief(brief, md_no_rel).failed_rule_ids)
+
+        # (f) 缺少闭环回写清单 -> FAIL
+        md_no_wb = md.replace("闭环回写清单", "补充备注").replace("classic_books.json", "foo.txt").replace("investment-playbook.md", "bar.md").replace("target_portfolio.json", "baz.json").replace("表 3", "杂项")
+        self.assertIn("LINT-10", lint_research_brief(brief, md_no_wb).failed_rule_ids)
+
+    def test_playbook_sync_closed_loop_validator_and_cli_offline(self) -> None:
+        """离线单测：validate_playbook_closed_loop 与 `python -m research_loop.playbook_sync --check` 正反向覆盖。"""
+        from research_loop import playbook_sync
+
+        # 1) 真实仓库自检 PASS + CLI --check --json 返回 0
+        real_rep = playbook_sync.validate_playbook_closed_loop(PROJECT_ROOT)
+        self.assertTrue(real_rep.passed, msg=real_rep.to_dict())
+        self.assertEqual(5, real_rep.metrics["pure_equity_5m_count"])
+        self.assertEqual(6, real_rep.metrics["playbook_slot_count"])
+        self.assertEqual(12, real_rep.metrics["classic_book_count"])
+        self.assertGreaterEqual(real_rep.metrics["completed_book_count"], 2)
+
+        buf_ok = io.StringIO()
+        with redirect_stdout(buf_ok):
+            rc_ok = playbook_sync.main(["--check", "--json", "--repo-root", str(PROJECT_ROOT)])
+        self.assertEqual(0, rc_ok)
+        cli_ok = json.loads(buf_ok.getvalue())
+        self.assertTrue(cli_ok["passed"])
+
+        # 2) 合成隔离夹具验证全部逆向拦截分支
+        fx_root = self.tmp_dir / "playbook_sync_fixture"
+        (fx_root / "config").mkdir(parents=True, exist_ok=True)
+        (fx_root / "docs").mkdir(parents=True, exist_ok=True)
+
+        valid_tp = {
+            "empirical_benchmark_anchor": {
+                "pure_equity_5m_etf": ["510300", "512890", "513500", "513030", "513520"],
+                "gold_independent_etf": "518880",
+                "reference_weight": 0.05,
+                "allowed_range": [0.0, 0.10],
+                "true_fixed_income_etfs": {
+                    "short": "511360",
+                    "mid_5y": "511010",
+                    "long_10y": "511260",
+                    "prohibited_30y": "511090",
+                },
+                "playbook_slots": {
+                    "SLOT-1": "大类股债痛感配比",
+                    "SLOT-2": "45% 真固收久期与禁令",
+                    "SLOT-3": "30% 永续权益选品与海外分散",
+                    "SLOT-4": "估值/周期分批买卖阈值",
+                    "SLOT-5": "25% 高波卫星止损与尾部保护",
+                    "SLOT-6": "费率、QDII 溢价与行为纪律",
+                },
+            }
+        }
+        valid_books = {
+            "books": [
+                {
+                    "book_id": "book_bond_markets_analysis_strategies",
+                    "title": "债券市场分析与策略",
+                    "target_slots": ["SLOT-2"],
+                    "recommended_study_mode": "bond_duration",
+                    "status": "completed",
+                    "completed_at": "2027-01-02",
+                    "article_id": "classic_book_study_6f02e7bb60ac",
+                    "brief_id": "br_d3ac6b121cab",
+                    "feishu_record_id": "reczz28sZyZh0ia8",
+                    "decision_tier": "A-沉淀新规则并更新目标蓝图",
+                    "rule_ids": ["R-013"],
+                    "portfolio_blueprint_revision": "dual-book-v1.1-2027-01-02",
+                }
+            ]
+        }
+        valid_pb = (
+            "# Playbook\n"
+            "SLOT-1 SLOT-2 SLOT-3 SLOT-4 SLOT-5 SLOT-6\n"
+            "book_bond_markets_analysis_strategies classic_book_study_6f02e7bb60ac br_d3ac6b121cab reczz28sZyZh0ia8 R-013\n"
+        )
+
+        tp_file = fx_root / "config" / "target_portfolio.json"
+        books_file = fx_root / "config" / "classic_books.json"
+        pb_file = fx_root / "docs" / "investment-playbook.md"
+
+        def _reset_fixture() -> None:
+            tp_file.write_text(json.dumps(valid_tp, ensure_ascii=False), encoding="utf-8")
+            books_file.write_text(json.dumps(valid_books, ensure_ascii=False), encoding="utf-8")
+            pb_file.write_text(valid_pb, encoding="utf-8")
+
+        _reset_fixture()
+        self.assertTrue(playbook_sync.validate_playbook_closed_loop(fx_root).passed)
+
+        # (a) 已完成书籍缺少台账登记 -> FAIL 且 CLI --check 返回 1
+        pb_file.write_text(valid_pb.replace("reczz28sZyZh0ia8", "rec_other"), encoding="utf-8")
+        rep_a = playbook_sync.validate_playbook_closed_loop(fx_root)
+        self.assertFalse(rep_a.passed)
+        self.assertTrue(any("reczz28sZyZh0ia8" in iss for iss in rep_a.issues))
+        buf_fail = io.StringIO()
+        with redirect_stdout(buf_fail):
+            rc_fail = playbook_sync.main(["--check", "--json", "--repo-root", str(fx_root)])
+        self.assertEqual(1, rc_fail)
+        self.assertFalse(json.loads(buf_fail.getvalue())["passed"])
+
+        # (b) 非法 target_slots / recommended_study_mode -> FAIL
+        _reset_fixture()
+        bad_books = json.loads(json.dumps(valid_books))
+        bad_books["books"][0]["target_slots"] = ["SLOT-9"]
+        bad_books["books"][0]["recommended_study_mode"] = "invalid_proto"
+        books_file.write_text(json.dumps(bad_books, ensure_ascii=False), encoding="utf-8")
+        rep_b = playbook_sync.validate_playbook_closed_loop(fx_root)
+        self.assertFalse(rep_b.passed)
+        self.assertTrue(any("SLOT-9" in iss for iss in rep_b.issues))
+        self.assertTrue(any("invalid_proto" in iss for iss in rep_b.issues))
+
+        # (c) 黄金参考权重越界 (0.25 > 0.10) + 黄金混入纯权益母本 -> FAIL
+        _reset_fixture()
+        bad_tp = json.loads(json.dumps(valid_tp))
+        bad_tp["empirical_benchmark_anchor"]["reference_weight"] = 0.25
+        bad_tp["empirical_benchmark_anchor"]["pure_equity_5m_etf"] = ["510300", "512890", "513500", "513030", "518880"]
+        tp_file.write_text(json.dumps(bad_tp, ensure_ascii=False), encoding="utf-8")
+        rep_c = playbook_sync.validate_playbook_closed_loop(fx_root)
+        self.assertFalse(rep_c.passed)
+        self.assertTrue(any("0.25" in iss for iss in rep_c.issues))
+        self.assertTrue(any("518880" in iss for iss in rep_c.issues))
+
+        # (d) Playbook 正文含成对 ASCII ~ 删除线 -> FAIL
+        _reset_fixture()
+        pb_file.write_text(valid_pb + "\n观察期 2026-12-27~2027-01-31 占比 0%~10%\n", encoding="utf-8")
+        rep_d = playbook_sync.validate_playbook_closed_loop(fx_root)
+        self.assertFalse(rep_d.passed)
+        self.assertTrue(any("删除线" in iss for iss in rep_d.issues))
 
 
 if __name__ == "__main__":

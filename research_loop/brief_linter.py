@@ -1,6 +1,6 @@
 """Stage 2 投研简报递归进化机检门禁（纯确定性、零 LLM、离线可测）。
 
-内置 9 条硬门禁（LINT-01 至 LINT-09），用于把每次人工/红队复盘发现的缺陷固化为不可回退的代码拦截：
+内置 10 条硬门禁（LINT-01 至 LINT-10），用于把每次人工/红队复盘发现的缺陷固化为不可回退的代码拦截：
 - LINT-01：必须含非空 `executable_rules`，且明确区分原书/原始策略规则与本土化约束（不得偷梁换柱）；
 - LINT-02：主策略回测窗口须 >= 120 个月（10 年，落实 R-007），若 < 120 月且未声明客观上市受限/短样本隔离则直接 FAIL；
 - LINT-03：策略类简报（再平衡/均线/配置/风险平价/债券久期）`counterfactual_study.mode` 禁止停留在 `asset_compare` 单资产表，必须含组合或策略回测数据；
@@ -10,7 +10,8 @@
 - LINT-06：数据溯源完整性（`DATA_UNAVAILABLE` 严禁填 0）；
 - LINT-07：组合大类配比与内部单标的权重 100% 明示（真固收 + 纯权益 + 商品/黄金 = 100%），严禁把含黄金/商品组合标成“100%权益”或“6大跨市场核心”；
 - LINT-08：策略类长周期简报必须同时包含分宏观/债熊周期切片（`regime_breakdown_rows`）与滚动 5Y 年化分布（`rolling_5y_stats`：中位数/最差5年/胜率），禁止仅给单一点对点 CAGR；
-- LINT-09：Markdown 排版与话题隔离门禁（正文同段落禁现 >=2 个 ASCII `~` 防止 GFM 误渲染删除线；债券主题简报禁现权益前沿串台词或被 513500/513100 权益 QDII 溢价触发 R-002 VETO）。
+- LINT-09：Markdown 排版与话题隔离门禁（正文同段落禁现 >=2 个 ASCII `~` 防止 GFM 误渲染删除线；债券主题简报禁现权益前沿串台词或被 513500/513100 权益 QDII 溢价触发 R-002 VETO）；
+- LINT-10：跨书体系合流与明确结论定档门禁（正文必须含「体系合流决策卡」节，命中合法槽位 `SLOT-1` 至 `SLOT-6`，明确四选一结论定档，并写出跨书/护栏关系与闭环回写清单）。
 """
 
 from __future__ import annotations
@@ -240,6 +241,31 @@ _ROLLING_5Y_MD_MARKERS: Tuple[str, ...] = (
     "60m窗口",
 )
 
+_PLAYBOOK_SLOT_ID_RE = re.compile(r"\bSLOT-[1-6]\b")
+_CONVERGENCE_HEADING_RE = re.compile(r"^#{2,4}\s+.*体系合流决策卡.*$", re.MULTILINE)
+_CANONICAL_DECISION_TIERS: Tuple[str, ...] = (
+    "A-沉淀新规则并更新目标蓝图",
+    "B-仅沉淀规则草案待审",
+    "C-强化现有体系（不动仓、不改参）",
+    "D-证伪或暂不采纳",
+)
+_RELATION_TYPE_MARKERS: Tuple[str, ...] = (
+    "强化验证",
+    "参数细化",
+    "修正冲突",
+    "证伪淘汰",
+)
+_WRITEBACK_TARGET_MARKERS: Tuple[str, ...] = (
+    "classic_books.json",
+    "investment-playbook.md",
+    "target_portfolio.json",
+    "表 3",
+    "表3",
+    "无参数变更",
+    "不动实盘",
+    "不采纳",
+)
+
 
 @dataclass
 class LintCheckItem:
@@ -257,7 +283,7 @@ class LintCheckItem:
 
 @dataclass
 class BriefLintReport:
-    """简报 9 项硬门禁机检总报告（LINT-01 至 LINT-09）。"""
+    """简报 10 项硬门禁机检总报告（LINT-01 至 LINT-10）。"""
 
     article_id: str
     brief_id: str
@@ -1106,6 +1132,80 @@ def _check_lint_09_markdown_and_topic_isolation(brief: Any, markdown_text: str) 
     )
 
 
+def _extract_convergence_card_section(markdown_text: str) -> str:
+    """提取正文中「体系合流决策卡」小节内容（截至下一同级/上级标题或分隔线）。"""
+    body = _strip_details_blocks(markdown_text)
+    m = _CONVERGENCE_HEADING_RE.search(body)
+    if not m:
+        return ""
+    rest = body[m.end() :]
+    end_match = re.search(r"(?m)^(?:---|#{2,3}\s+|<details>)", rest)
+    return rest[: end_match.start()] if end_match else rest
+
+
+def _check_lint_10_system_convergence_card(brief: Any, markdown_text: str) -> LintCheckItem:
+    """LINT-10：跨书体系合流与明确结论定档门禁（必含槽位 SLOT-1..6、四选一定档、护栏关系与回写清单）。"""
+    card_text = _extract_convergence_card_section(markdown_text)
+    if not card_text.strip():
+        return LintCheckItem(
+            rule_id="LINT-10",
+            name="跨书体系合流与明确结论定档门禁",
+            passed=False,
+            status="FAIL",
+            detail="正文缺少「体系合流决策卡」章节（须位于第 5 节末尾，明确目标槽位、跨书关系、四选一定档与回写清单）。",
+        )
+
+    issues: List[str] = []
+
+    # 1) 至少命中 1 个合法槽位 SLOT-1..SLOT-6
+    slots_hit = sorted(set(_PLAYBOOK_SLOT_ID_RE.findall(card_text)))
+    if not slots_hit:
+        issues.append("未命中任何合法目标体系槽位（须在 SLOT-1 至 SLOT-6 中明确标注）")
+
+    # 2) 明确四选一结论定档，禁止含糊或同时并列多个定档
+    tier_line = ""
+    for line in card_text.splitlines():
+        if "结论定档" in line:
+            tier_line = line
+            break
+    matched_tiers = [t for t in _CANONICAL_DECISION_TIERS if t in (tier_line or card_text)]
+    if not matched_tiers:
+        issues.append(
+            "未明确标出四选一规范结论定档（须精确命中 A-沉淀新规则并更新目标蓝图 / B-仅沉淀规则草案待审 / C-强化现有体系（不动仓、不改参） / D-证伪或暂不采纳 之一）"
+        )
+    elif tier_line and len([t for t in _CANONICAL_DECISION_TIERS if t in tier_line]) > 1:
+        issues.append(f"结论定档行同时出现多个档位，存在含糊定档: {tier_line.strip()[:72]}")
+
+    # 3) 明确写出跨书/护栏关系及 4 类关系标签之一
+    has_rel_label = ("跨书与护栏关系" in card_text or "跨书关系" in card_text or "护栏关系" in card_text)
+    has_rel_type = any(m in card_text for m in _RELATION_TYPE_MARKERS)
+    if not (has_rel_label and has_rel_type):
+        issues.append("缺少明确的跨书与护栏关系标注（须包含 强化验证 / 参数细化 / 修正冲突 / 证伪淘汰 之一）")
+
+    # 4) 明确写出闭环回写清单
+    has_wb_label = "闭环回写清单" in card_text or "回写清单" in card_text
+    has_wb_target = any(m in card_text for m in _WRITEBACK_TARGET_MARKERS)
+    if not (has_wb_label and has_wb_target):
+        issues.append("缺少明确的闭环回写清单（须具体列出 classic_books.json / investment-playbook.md / 表 3 / target_portfolio.json 或明确无参数变更）")
+
+    if issues:
+        return LintCheckItem(
+            rule_id="LINT-10",
+            name="跨书体系合流与明确结论定档门禁",
+            passed=False,
+            status="FAIL",
+            detail="；".join(issues),
+        )
+
+    return LintCheckItem(
+        rule_id="LINT-10",
+        name="跨书体系合流与明确结论定档门禁",
+        passed=True,
+        status="PASS",
+        detail=f"已包含体系合流决策卡：槽位 {'/'.join(slots_hit)}，结论定档 `{matched_tiers[0]}`，跨书护栏关系与闭环回写清单完整。",
+    )
+
+
 def lint_research_brief(
     brief: Any,
     markdown_text: str,
@@ -1113,7 +1213,7 @@ def lint_research_brief(
     require_native_redteam: bool = False,
     require_chart: bool = False,
 ) -> BriefLintReport:
-    """对 Stage 2 简报对象与渲染 Markdown 执行 9 项确定性硬门禁机检（LINT-01 至 LINT-09）。"""
+    """对 Stage 2 简报对象与渲染 Markdown 执行 10 项确定性硬门禁机检（LINT-01 至 LINT-10）。"""
     checks: List[LintCheckItem] = [
         _check_lint_01_rules_and_boundary(brief),
         _check_lint_02_long_horizon_r007(brief, markdown_text),
@@ -1129,6 +1229,7 @@ def lint_research_brief(
         _check_lint_07_portfolio_transparency(brief, markdown_text),
         _check_lint_08_regimes_and_rolling_5y(brief, markdown_text),
         _check_lint_09_markdown_and_topic_isolation(brief, markdown_text),
+        _check_lint_10_system_convergence_card(brief, markdown_text),
     ]
     failed_ids = [c.rule_id for c in checks if not c.passed]
     passed_count = sum(1 for c in checks if c.passed)

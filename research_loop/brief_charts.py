@@ -399,6 +399,149 @@ def _load_portfolio_code_sets(
     return {"held": held, "satellite": sat, "core": core, "exit": exits}
 
 
+DEFAULT_PLAYBOOK_SLOTS: Dict[str, str] = {
+    "SLOT-1": "大类股债痛感配比",
+    "SLOT-2": "45% 真固收久期与禁令",
+    "SLOT-3": "30% 永续权益选品与海外分散",
+    "SLOT-4": "估值/周期分批买卖阈值",
+    "SLOT-5": "25% 高波卫星止损与尾部保护",
+    "SLOT-6": "费率、QDII 溢价与行为纪律",
+}
+
+
+def _normalize_etf_code(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if s.startswith("etf:"):
+        s = s.split(":", 1)[1].strip()
+    return s
+
+
+def _load_empirical_benchmark_anchor(
+    target_portfolio_path: Path = DEFAULT_TARGET_PORTFOLIO_JSON,
+) -> Dict[str, Any]:
+    """从 `config/target_portfolio.json` 动态加载跨书统一实证母本基准（缺失时优雅回退内置常量）。"""
+    tp_cfg = _safe_load_json(target_portfolio_path)
+    anchor = tp_cfg.get("empirical_benchmark_anchor")
+    if not isinstance(anchor, Mapping):
+        return {
+            "source": "builtin_fallback",
+            "pure_equity_pool": BOND_SWAP_CORE_EQUITY_POOL,
+            "gold_etf": BOND_SWAP_GOLD_ETF,
+            "gold_reference_weight": 0.05,
+            "gold_allowed_range": (0.0, 0.10),
+            "true_fixed_income_etfs": {
+                "short": "511360",
+                "mid_5y": "511010",
+                "long_10y": "511260",
+                "prohibited_30y": "511090",
+            },
+            "playbook_slots": dict(DEFAULT_PLAYBOOK_SLOTS),
+        }
+
+    # 1) 5 大跨市场纯权益母本（严禁混入黄金/商品代码）
+    raw_eq = anchor.get("pure_equity_5m_etf")
+    if isinstance(raw_eq, Mapping):
+        raw_eq = raw_eq.get("codes")
+    eq_names_cfg = anchor.get("pure_equity_5m_names")
+    eq_names_map = eq_names_cfg if isinstance(eq_names_cfg, Mapping) else {}
+    parsed_eq: List[Tuple[str, str]] = []
+    if isinstance(raw_eq, Sequence) and not isinstance(raw_eq, (str, bytes)):
+        seen_eq: Set[str] = set()
+        for item in raw_eq:
+            code = _normalize_etf_code(item.get("code") if isinstance(item, Mapping) else item)
+            if not code or code in seen_eq:
+                continue
+            sid = f"etf:{code}"
+            if _infer_asset_class(sid) == "commodity":
+                continue
+            seen_eq.add(code)
+            short_nm = (
+                str(item.get("short_name") or item.get("name") or "").strip()
+                if isinstance(item, Mapping)
+                else str(eq_names_map.get(code) or "").strip()
+            )
+            if short_nm:
+                disp = f"{short_nm}({code})" if f"({code})" not in short_nm else short_nm
+            else:
+                disp = ASSET_SHORT_NAMES.get(sid, f"{code}({code})")
+            parsed_eq.append((sid, disp))
+    pure_equity_pool = tuple(parsed_eq) if parsed_eq else BOND_SWAP_CORE_EQUITY_POOL
+
+    # 2) 独立黄金商品分桶
+    raw_gold = anchor.get("gold_independent_etf")
+    gold_code = _normalize_etf_code(raw_gold.get("code") if isinstance(raw_gold, Mapping) else raw_gold)
+    if gold_code:
+        g_sid = f"etf:{gold_code}"
+        g_name_raw = (
+            str(raw_gold.get("short_name") or raw_gold.get("name") or "").strip()
+            if isinstance(raw_gold, Mapping)
+            else str(anchor.get("gold_independent_name") or "").strip()
+        )
+        g_disp = (
+            f"{g_name_raw}({gold_code})"
+            if g_name_raw and f"({gold_code})" not in g_name_raw
+            else (g_name_raw or ASSET_SHORT_NAMES.get(g_sid, f"黄金ETF({gold_code})"))
+        )
+        gold_etf: Tuple[str, str] = (g_sid, g_disp)
+    else:
+        gold_etf = BOND_SWAP_GOLD_ETF
+
+    raw_ref_w = (
+        raw_gold.get("reference_weight")
+        if isinstance(raw_gold, Mapping) and "reference_weight" in raw_gold
+        else anchor.get("reference_weight", anchor.get("gold_reference_weight"))
+    )
+    try:
+        gold_ref_w = float(raw_ref_w)
+        if not (0.0 <= gold_ref_w <= 0.10):
+            gold_ref_w = 0.05
+    except (TypeError, ValueError):
+        gold_ref_w = 0.05
+
+    raw_rng = (
+        raw_gold.get("allowed_range")
+        if isinstance(raw_gold, Mapping) and "allowed_range" in raw_gold
+        else anchor.get("allowed_range", anchor.get("gold_allowed_range"))
+    )
+    gold_allowed_range: Tuple[float, float] = (0.0, 0.10)
+    if isinstance(raw_rng, Sequence) and not isinstance(raw_rng, (str, bytes)) and len(raw_rng) == 2:
+        try:
+            lo, hi = float(raw_rng[0]), float(raw_rng[1])
+            if 0.0 <= lo <= hi <= 0.10:
+                gold_allowed_range = (lo, hi)
+        except (TypeError, ValueError):
+            pass
+
+    # 3) 真固收阶梯池
+    fi_raw = anchor.get("true_fixed_income_etfs")
+    fi_map = fi_raw if isinstance(fi_raw, Mapping) else {}
+    true_fi = {
+        "short": _normalize_etf_code(fi_map.get("short")) or "511360",
+        "mid_5y": _normalize_etf_code(fi_map.get("mid_5y")) or "511010",
+        "long_10y": _normalize_etf_code(fi_map.get("long_10y")) or "511260",
+        "prohibited_30y": _normalize_etf_code(fi_map.get("prohibited_30y")) or "511090",
+    }
+
+    # 4) 6 槽位定义
+    slots_raw = anchor.get("playbook_slots")
+    playbook_slots = dict(DEFAULT_PLAYBOOK_SLOTS)
+    if isinstance(slots_raw, Mapping):
+        for sid, default_lbl in DEFAULT_PLAYBOOK_SLOTS.items():
+            lbl = str(slots_raw.get(sid) or "").strip()
+            if lbl:
+                playbook_slots[sid] = lbl
+
+    return {
+        "source": "target_portfolio.json",
+        "pure_equity_pool": pure_equity_pool,
+        "gold_etf": gold_etf,
+        "gold_reference_weight": gold_ref_w,
+        "gold_allowed_range": gold_allowed_range,
+        "true_fixed_income_etfs": true_fi,
+        "playbook_slots": playbook_slots,
+    }
+
+
 def _resolve_portfolio_tag(code: str, code_sets: Mapping[str, Set[str]]) -> str:
     in_held = code in code_sets["held"]
     in_sat = code in code_sets["satellite"]
@@ -5159,12 +5302,21 @@ def _run_bond_duration_study(
                 }
             )
 
-    # ── (C) 固定 55% 跨市场核心权益底仓下，仅替换 45% 真固收策略（+独立 5% 黄金分桶对照）──
+    # ── (C) 固定 55% 跨市场核心权益底仓下，仅替换 45% 真固收策略（+独立商品/黄金分桶对照，统一读共用母本基准）──
+    anchor = _load_empirical_benchmark_anchor()
+    anchor_eq_pool: Tuple[Tuple[str, str], ...] = anchor["pure_equity_pool"]
+    gold_sid, gold_nm = anchor["gold_etf"]
+    gold_ref_w = float(anchor.get("gold_reference_weight", 0.05))
+    fi_codes = anchor["true_fixed_income_etfs"]
+    sid_short = f"etf:{fi_codes['short']}"
+    sid_5y = f"etf:{fi_codes['mid_5y']}"
+    sid_10y = f"etf:{fi_codes['long_10y']}"
+    sid_30y = f"etf:{fi_codes['prohibited_30y']}"
+
     etf_monthly: Dict[str, Tuple[pd.Series, pd.Series]] = {}
     etf_daily: Dict[str, pd.DataFrame] = {}
-    bond_fetch_sids = ("etf:511360", "etf:511010", "etf:511260", "etf:511090")
-    eq_candidate_sids = tuple(sid for sid, _ in BOND_SWAP_CORE_EQUITY_POOL)
-    gold_sid, gold_nm = BOND_SWAP_GOLD_ETF
+    bond_fetch_sids = (sid_short, sid_5y, sid_10y, sid_30y)
+    eq_candidate_sids = tuple(sid for sid, _ in anchor_eq_pool)
     for esid in bond_fetch_sids + eq_candidate_sids + (gold_sid,):
         df_e, _ = _load_hfq_frame_as_of(provider, esid, as_of, cache=raw_cache)
         if df_e is not None and len(df_e) >= 12:
@@ -5176,22 +5328,22 @@ def _run_bond_duration_study(
             )
 
     bond_swap_specs = [
-        ("swap_pure_short", "纯短融 (100% 511360)", "纯短融 511360", "etf_511360", [("etf:511360", 1.0)]),
-        ("swap_bullet_5y", "子弹型 (100% 511010)", "5Y子弹 511010", "etf_511010", [("etf:511010", 1.0)]),
-        ("swap_barbell_eq", "等久期哑铃 (45%短融+55%10Y)", "等久期哑铃 45/55", "barbell_eq_dur", [("etf:511360", 0.45), ("etf:511260", 0.55)]),
-        ("swap_barbell_def", "偏防哑铃 (70%短融+30%10Y)", "偏防哑铃 70/30", "barbell_def", [("etf:511360", 0.70), ("etf:511260", 0.30)]),
-        ("swap_ladder_low", "低息阶梯 (60%短融+30%5Y+10%10Y)", "低息阶梯 60/30/10", "ladder_low_yield", [("etf:511360", 0.60), ("etf:511010", 0.30), ("etf:511260", 0.10)]),
+        ("swap_pure_short", f"纯短融 (100% {fi_codes['short']})", f"纯短融 {fi_codes['short']}", "etf_511360", [(sid_short, 1.0)]),
+        ("swap_bullet_5y", f"子弹型 (100% {fi_codes['mid_5y']})", f"5Y子弹 {fi_codes['mid_5y']}", "etf_511010", [(sid_5y, 1.0)]),
+        ("swap_barbell_eq", "等久期哑铃 (45%短融+55%10Y)", "等久期哑铃 45/55", "barbell_eq_dur", [(sid_short, 0.45), (sid_10y, 0.55)]),
+        ("swap_barbell_def", "偏防哑铃 (70%短融+30%10Y)", "偏防哑铃 70/30", "barbell_def", [(sid_short, 0.70), (sid_10y, 0.30)]),
+        ("swap_ladder_low", "低息阶梯 (60%短融+30%5Y+10%10Y)", "低息阶梯 60/30/10", "ladder_low_yield", [(sid_short, 0.60), (sid_5y, 0.30), (sid_10y, 0.10)]),
     ]
-    core_bond_sids = ("etf:511360", "etf:511010", "etf:511260")
+    core_bond_sids = (sid_short, sid_5y, sid_10y)
     active_eq_pool: List[Tuple[str, str]] = [
         (sid, ASSET_SHORT_NAMES.get(sid, nm))
-        for sid, nm in BOND_SWAP_CORE_EQUITY_POOL
+        for sid, nm in anchor_eq_pool
         if sid in etf_monthly
     ]
     n_eq = len(active_eq_pool)
-    is_full_5_market = n_eq == len(BOND_SWAP_CORE_EQUITY_POOL)
+    is_full_5_market = n_eq == len(anchor_eq_pool)
     eq_w_55 = 0.55 / float(n_eq) if n_eq > 0 else 0.0
-    eq_w_50 = 0.50 / float(n_eq) if n_eq > 0 else 0.0
+    eq_w_50 = (0.55 - gold_ref_w) / float(n_eq) if n_eq > 0 else 0.0
 
     def _fmt_eq_desc(weight_each: float) -> str:
         parts: List[str] = []
@@ -5204,11 +5356,12 @@ def _run_bond_duration_study(
     bond_swap_equity_base: Dict[str, Any] = {
         "count": n_eq,
         "is_full_5_market": is_full_5_market,
-        "short_label": "5大跨市场核心权益" if is_full_5_market else f"{n_eq}大核心权益",
+        "short_label": f"{len(anchor_eq_pool)}大跨市场核心权益" if is_full_5_market else f"{n_eq}大核心权益",
         "desc_55": _fmt_eq_desc(eq_w_55) if n_eq > 0 else "",
         "desc_50": _fmt_eq_desc(eq_w_50) if n_eq > 0 else "",
         "assets": [sid for sid, _ in active_eq_pool],
         "gold_control_included": False,
+        "benchmark_anchor_source": anchor["source"],
     }
 
     bond_swap_portfolio_rows: List[Dict[str, Any]] = []
@@ -5302,12 +5455,12 @@ def _run_bond_duration_study(
                 )
 
         # 3) 文末独立商品/黄金分桶对照行（严守 R-011 / LINT-07：真固收 45% + 纯权益 50% + 商品/黄金 5% = 100%）
-        if gold_sid in etf_monthly and set(common_swap_periods).issubset(set(etf_monthly[gold_sid][0].index)):
-            ladder_bond_legs = [("etf:511360", 0.60), ("etf:511010", 0.30), ("etf:511260", 0.10)]
+        if gold_ref_w > 0.0 and gold_sid in etf_monthly and set(common_swap_periods).issubset(set(etf_monthly[gold_sid][0].index)):
+            ladder_bond_legs = [(sid_short, 0.60), (sid_5y, 0.30), (sid_10y, 0.10)]
             gold_full_legs: List[Tuple[str, str, float]] = (
                 [(bsid, ASSET_SHORT_NAMES.get(bsid, bsid), round(0.45 * bw, 6)) for bsid, bw in ladder_bond_legs]
                 + [(esid, enm, round(eq_w_50, 6)) for esid, enm in active_eq_pool]
-                + [(gold_sid, ASSET_SHORT_NAMES.get(gold_sid, gold_nm), 0.05)]
+                + [(gold_sid, ASSET_SHORT_NAMES.get(gold_sid, gold_nm), round(gold_ref_w, 6))]
             )
             trans_g = _build_portfolio_transparency(gold_full_legs)
             ac_g = trans_g["asset_class_breakdown"]

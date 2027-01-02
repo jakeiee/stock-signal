@@ -31,13 +31,18 @@ description: 规则前置经典书单拆解与每日投研精选：优先从高�
 
 ---
 
-## 5 步闭环 SOP
+## 6 步闭环 SOP
 
-### 第 1 步：经典书单选题与避重（锚定 `config/classic_books.json`）
-1. **优先读取权威书单** [`config/classic_books.json`](../../config/classic_books.json)，确认目标书籍满足 `豆瓣 >= 8.0` 或 `Goodreads >= 4.0` 且 `min_cycle_years >= 10`，从中选定 1~2 个尚未拆解的 `testable_modules`。
-2. **锚定用户核心能力圈**（见 `config/target_portfolio.json` 与 `config/position_config.json`）：
-   - **75% 核心底仓**：真固收现金（短融 `511360` / 5Y 国债 `511010`）+ 永续宽基核心（沪深300 `510300` / 红利低波 `512890` / 低溢价标普500 QDII `513500`）
-   - **25% 趋势卫星**：月频 10M 均线机械趋势波段（恒生科技 `513180` / 港股创新药 `159217` / 机器人 `562500` / 工业有色 `560860`）+ 黄金 `518880` / QDII 套利
+### 第 1 步：经典书单选题、原型路由与避重（锚定 `config/classic_books.json` 与 `docs/investment-playbook.md`）
+1. **优先读取权威书单与 6 槽位总纲**：读取 [`config/classic_books.json`](../../config/classic_books.json) 与 [`docs/investment-playbook.md`](../../docs/investment-playbook.md)，确认目标书籍满足 `豆瓣 >= 8.0` 或 `Goodreads >= 4.0` 且 `min_cycle_years >= 10`，优先挑选 `status != "completed"` 的未拆解 `testable_modules`，并核对本书对应的 `target_slots`（`SLOT-1` 至 `SLOT-6`）与 `recommended_study_mode`。
+2. **锚定统一实证母本基准与 5 大可复用原型**（见 `config/target_portfolio.json` `empirical_benchmark_anchor`）：
+   - **共用母本基准**：5 大跨市场纯权益（`510300` 沪深300 / `512890` 红利低波 / `513500` 标普500 / `513030` 德国DAX / `513520` 日经225）+ 独立商品/黄金分桶（`518880`，参考 `5%`、区间 `0%–10%`）+ 人民币真固收阶梯池（`511360` 短融 / `511010` 5Y 国债 / `511260` 10Y 国债，严禁 `511090` 30Y 国债与美债 QDII 混入压舱石）。
+   - **5 大可复用实证原型映射**（不再为一本书单写一套引擎）：
+     - `rebalance_portfolio`（已上线）：大类股债配置/痛感线/效率前沿/再平衡（如《有效资产管理》《股市长线法宝》《资产配置手册》《漫步华尔街》《机构投资的创新之路》）；
+     - `bond_duration`（已上线）：债券久期/凸性/曲线 4 形态/固收替换/中美债跨币种实证（如《债券市场分析与策略》）；
+     - `trend_10m`（已上线）：月频 10M 均线趋势止损与左尾截断（如《反脆弱》）；
+     - `valuation_timing`（规划中）：5Y 滚动 PB/PE2/ERP 估值分批买卖与周期钟摆（如《周期》《聪明的投资者》《指数基金投资指南》《投资最重要的事》）；
+     - `cost_drag_audit`（规划中）：博格收益分解与费率/折溢价/红利税复利侵蚀审计（如《投资的常识》）。
    - **横向发现基准**：11 大中港美主流指数（`MAINSTREAM_BENCHMARK_POOL`），用于检验书本策略在中/港/美不同市场与风格上的适配边界，打破现持仓信息茧房。
 3. **如用户显式要求补充海外经典论文/深度博客**（作为经典书单模块的一手实证补充），仅允许检索具备 10 年+ 实证数据的 Tier A 信源（Elm Wealth、Alpha Architect、Early Retirement Now、Vanguard / Morningstar 实证研究、A Wealth of Common Sense 等），且必须标注与经典书单模块的对应关系。
 4. **避开已入表重复条目**：
@@ -53,7 +58,7 @@ description: 规则前置经典书单拆解与每日投研精选：优先从高�
    - 零信息增量快讯：仅复述当日涨跌幅而无框架、无历史样本、无逻辑推演的口水资讯。
 2. **高优入选标准（单次严格精选 2~4 篇，宁缺毋滥）**：
    - 具备清晰实证数据、历史样本区间、可复核口径或深刻且可落地的资产配置/行为纪律洞察；
-   - 论点可证伪，与用户 75/25 组合或 R-001~R-010 护栏直接相关（哪怕观点与现持仓相反，只要论证扎实更应入选作为红队视角）。
+   - 论点可证伪，与用户 75/25 组合或动态生效护栏库（`cache_data/active_guardrails.json`，当前 `R-001` 至 `R-013`）直接相关（哪怕观点与现持仓相反，只要论证扎实更应入选作为红队视角）。
 
 ### 第 3 步：中文结构化精读（输出标准 JSON 数组至 `/tmp/scout_batch.json`）
 对筛选出的每篇文章通读原文（英文原文必须高质量中译提炼，保留关键金融指标与样本数字），生成 **JSON 数组**写入 `/tmp/scout_batch.json`。
@@ -74,7 +79,7 @@ description: 规则前置经典书单拆解与每日投研精选：优先从高�
 | `executable_rules` | 是（强烈要求） | 字符串数组：提炼原文的**具体可执行操作规则/方法步骤**（哪怕读者没看过原文也能直接看懂并照做，例如“每月末收盘：价格 > 10个月均线 → 持有股票；价格 ≤ 10个月均线 → 切回短融 511360”） |
 | `claim_comparisons` | 可选 | 对照数组（每项含 `claim` / `live_data` / `verdict` / `implication`），用于简报第 2 节将原文观点与本组合一手实盘数据逐条核对；不传时由 Stage 2 自动生成 |
 | `retained_evidence` | 是 | 中文可保留的证据（硬数字、样本区间、核心论据；桥接脚本会自动确保内嵌 `原文链接: <external_url>`） |
-| `counterexamples_limits` | 是 | 中文红队反例与局限（**主动对照 `config/position_config.json` 的 R-001~R-010 实证护栏**核查口径、样本外推与适用边界） |
+| `counterexamples_limits` | 是 | 中文红队反例与局限（**主动对照 `cache_data/active_guardrails.json` 动态生效护栏（当前 `R-001` 至 `R-013`）**核查口径、样本外推与适用边界） |
 | `falsification_condition` | 是 | 中文改判/证伪条件（给出可观测的定量阈值或逻辑失效条件） |
 | `next_check` | 是 | 中文下一步核查动作（对照组合目标桶、核查 Stage 2 简报、完成 R0 分诊） |
 | `body_excerpt` | 推荐 | 供下游确定性标的映射（`pretag_article`）、护栏冲突检测与 Stage 2 定量核验使用的摘要与硬数字段落（建议显式带上关联 ETF 代码/指标名，如 `510300`、`512890`、`511010`、`513500`、`US10Y`、`CN10Y`、股息率/PE2/CAPE/溢价率/最大回撤） |
@@ -97,7 +102,20 @@ description: 规则前置经典书单拆解与每日投研精选：优先从高�
   "spot_check_targets": [
     "一手源抽检靶点 1（可复核的官方指数口径、实盘指标或具体历史极值）",
     "一手源抽检靶点 2"
-  ]
+  ],
+  "system_delta": {
+    "target_slots": ["SLOT-2"],
+    "relation_type": "参数细化",
+    "cross_book_relation": "【参数细化】联动现行护栏（R-001 至 R-013）与前置已拆书籍，说明强化/细化/修正/证伪落点",
+    "decision_tier": "A-沉淀新规则并更新目标蓝图",
+    "related_rules": ["R-008", "R-009", "R-013"],
+    "related_books": ["《有效资产管理》"],
+    "writeback_checklist": [
+      "config/classic_books.json：回写本书 status=completed 与闭环元数据",
+      "docs/investment-playbook.md：更新目标槽位与已拆书籍台账",
+      "飞书表 3：提交草案待审规则（A/B 级）；config/target_portfolio.json：更新蓝图 diff（A 级）"
+    ]
+  }
 }
 ```
 
@@ -144,36 +162,53 @@ description: 规则前置经典书单拆解与每日投研精选：优先从高�
    ```
    - 桥接器会自动完成：必填校验 → `gating.py` 法定文件/营销软文黑名单硬拦截 → L1/L2/L3 三层去重 → 落库 `var/research_loop.db` → `stage1_triage` 标的映射与护栏冲突检测 → 保留 Skill 中文 5 列（并确保 `可保留的证据` 含 `原文链接: <url>`）经写防火墙写入飞书表 1 → 仅对本批通过的文章触发 Stage 2 `verify_theses` 产出 `outputs/research_briefs/<article_id>.md`。
 3. **两步真数据脱敏红队注入（强烈推荐，零重复写飞书表 1，默认自动生成反方实测数据表与 PNG 对比图）**：
-   - 若 Step 3 未内联 `redteam_review`，读取刚生成的 `outputs/research_briefs/<article_id>.md` 中的真实定量核验数据（`latest`、`return_1y`/`5y`、`mdd_1y`/`5y`、PE2/股息率/CN10Y/US10Y、R-001~R-009 护栏结论与 `DATA_UNAVAILABLE` 缺失项）；
+   - 若 Step 3 未内联 `redteam_review`，读取刚生成的 `outputs/research_briefs/<article_id>.md` 中的真实定量核验数据（`latest`、`return_1y`/`5y`、`mdd_1y`/`5y`、PE2/股息率/CN10Y/US10Y、动态生效护栏 `cache_data/active_guardrails.json`（当前 `R-001` 至 `R-013`）结论与 `DATA_UNAVAILABLE` 缺失项）；
    - 由当前 Agent 亲自扮演脱敏红队（`blind_author: true`），输出 `{ "<article_id>": { "executable_rules": [...], "claim_comparisons": [...], "redteam_review": {...} } }`（也可简写为 `{ "<article_id>": { ...redteam_review... } }`）至 `/tmp/today_redteam.json`；
-   - 执行两步注入命令刷新本地 `var/research_loop.db`、重渲染 5+1 主线 Markdown 简报，并自动基于 `SettlementSeriesProvider (hfq)` 生成反方历史实测对比图至 `outputs/research_briefs/charts/<article_id>_counterfactual.png`（**绝不重复写入飞书表 1**；强烈建议携带 `--strict-lint` 启动 6 项机检硬门禁；需要跳过画图时可加 `--no-chart`）：
+   - 执行两步注入命令刷新本地 `var/research_loop.db`、重渲染 5+1 主线 Markdown 简报，并自动基于 `SettlementSeriesProvider (hfq)` 生成反方历史实测对比图至 `outputs/research_briefs/charts/<article_id>_counterfactual.png`（**绝不重复写入飞书表 1**；强烈建议携带 `--strict-lint` 启动 10 项机检硬门禁；需要跳过画图时可加 `--no-chart`）：
      ```bash
      PYTHONPATH=. .venv/bin/python scripts/scout_ingest_to_feishu.py --attach-redteam /tmp/today_redteam.json --strict-lint --json
      ```
    - 核实简报中已显示 `AGENT_NATIVE_REDTEAM`、无 `LLM_DISABLED_BY_CONFIG`，且对比图清晰可读，随后清理 `/tmp/today_redteam.json`。
 
 ### 第 4.5 步：递归进化机检门禁 + 独立挑刺审校（交付前硬卡点）
-> **硬红线**：任何简报在向用户汇报前，必须先后通过 **确定性机检（`brief_linter` 8/8 PASS）**、**四联图表肉眼视觉核验** 与 **独立视角挑刺** 三道关口：
-1. **确定性 8 项硬门禁机检（`research_loop/brief_linter.py`）**：
-   - 运行 `--strict-lint` 或直接调用 `lint_research_brief(brief, md, require_native_redteam=True, require_chart=True)`，必须达到 **8/8 PASS**：
+> **硬红线**：任何简报在向用户汇报前，必须先后通过 **确定性机检（`brief_linter` 10/10 PASS）**、**四联图表肉眼视觉核验** 与 **独立视角挑刺** 三道关口：
+1. **确定性 10 项硬门禁机检（`research_loop/brief_linter.py`）**：
+   - 运行 `--strict-lint` 或直接调用 `lint_research_brief(brief, md, require_native_redteam=True, require_chart=True)`，必须达到 **10/10 PASS**：
      - `LINT-01`：`executable_rules` 非空且明确区分原书原始规则与中国本土化实盘约束；
      - `LINT-02`：主策略回测窗口 `>= 120` 个月（落实 R-007；20 年跨多轮牛熊主层采用 `idxtr:*` 全收益指数覆盖 2008 危机，12+ 年实盘 ETF 对照层默认固收锚用 `511010`，晚上市 ETF 如 `512890`/`513180`/`513520`/`563300` 严格隔离至补充窗并标 `SHORT_SAMPLE_WARN`，严禁静默截断主窗）；
      - `LINT-03`：策略类简报禁止停留在 `asset_compare` 单资产表；
-     - `LINT-04`：配置/再平衡类简报正文必须含内部权重分配明细与痛感线/效率前沿参数由来；
+     - `LINT-04`：配置/再平衡/债券久期类简报正文必须含内部权重分配明细与痛感线/效率前沿/久期凸性回本年数参数由来；
      - `LINT-05`：无独立重复 R-002 章节、`SpecV1` JSON 折叠在 `<details>` 内、TL;DR 与核心理念无裸 URL、禁现 `LLM_DISABLED_BY_CONFIG`、PNG 对比图真实存在且非空；
      - `LINT-06`：全表 `DATA_UNAVAILABLE` 严禁填 `0`；
      - `LINT-07`：组合大类与单标的精确权重 100% 明示（`真固收 + 纯权益 + 商品/黄金 = 100%`），效率前沿严格拆开「纯股票（不含黄金）」与「含黄金多资产」，严禁把含黄金组合标成“100%权益”或“6大跨市场核心”；
-     - `LINT-08`：策略类长周期简报必须同时包含分宏观周期切片（`regime_breakdown_rows`）与滚动 5Y 年化分布（`rolling_5y_stats`：中位数/最差5年/胜率），禁止仅给单一点对点 CAGR。
+     - `LINT-08`：策略类长周期简报必须同时包含分宏观/债熊周期切片（`regime_breakdown_rows`）与滚动 5Y 年化分布（`rolling_5y_stats`：中位数/最差5年/胜率），禁止仅给单一点对点 CAGR；
+     - `LINT-09`：代码块外同段落/同表行禁现 `>= 2` 个 ASCII `~` 防止 GFM 误渲染删除线；债券主题（`mode=bond_duration`）禁现权益前沿串台词或被 `513500`/`513100` 溢价误触发 R-002 VETO；
+     - `LINT-10`：正文第 5 节末尾必须包含「④ 体系合流决策卡」，精确命中合法槽位（`SLOT-1` 至 `SLOT-6`）、明确四选一结论定档（`A-`/`B-`/`C-`/`D-`）、标出跨书与护栏关系（`强化验证`/`参数细化`/`修正冲突`/`证伪淘汰`）并列出闭环回写清单。
 2. **PNG 对比图视觉核验**：使用 `read_file` 亲眼查看 `outputs/research_briefs/charts/<article_id>_counterfactual.png`，确认中文无方块乱码、曲线零撞色、标签无遮挡重叠、横轴刻度稀疏清晰。
-3. **独立挑刺与递归沉淀**：以挑剔读者/独立审校员视角复查简报是否存在隐藏口径漂移、遗漏关键参数由来或可读性瑕疵；一旦发现新共性缺陷，必须**先升级 `brief_linter.py` / `brief_charts.py` / 单测，再重跑至 8/8 PASS**，完成递归进化闭环。
+3. **独立挑刺与递归沉淀**：以挑剔读者/独立审校员视角复查简报是否存在隐藏口径漂移、遗漏关键参数由来或可读性瑕疵；一旦发现新共性缺陷，必须**先升级 `brief_linter.py` / `brief_charts.py` / 单测，再重跑至 10/10 PASS**，完成递归进化闭环。
 
 ### 第 5 步：用户视角抽检与极简汇报
 1. 核对桥接器返回的 JSON 结果：
    - 确认每篇入库文章均返回有效 `record_id`（或明确标注 `DUPLICATE` / `REJECTED` 原因）；
    - 确认 5 个表 1 可见中文列（`核心主张`、`可保留的证据`、`反例与局限`、`改判条件`、`下一步核查`）均非空，0 人类列覆写；
    - 确认 `brief_path`、Stage 2 定量核验 `verdict`（`VERIFIED_PASS` / `WARN` / `VETO` / `DATA_UNAVAILABLE`）及 `llm_redteam_status` 为 `AGENT_NATIVE_REDTEAM`。
-2. 向用户输出**极简精选卡片**（每篇包含：标题、主题与方向、中文核心主张、Stage 2 定量核验结论 + 脱敏红队核心反方/抽检靶点及简报链接、原文链接）。
+2. 向用户输出**极简精选卡片**（每篇包含：标题、主题与方向、中文核心主张、Stage 2 定量核验结论 + 脱敏红队核心反方/抽检靶点、体系合流结论定档及简报链接、原文链接）。
 3. 清理临时批处理文件：
    ```bash
    rm -f /tmp/scout_batch.json /tmp/today_redteam.json
    ```
+
+### 第 6 步：体系合流与跨书闭环（强制收口，绝不停在 Step 5 发完卡片！）
+> **硬红线**：经典书拆解绝不允许只发简报卡片就草草结束。每次拆书完成后必须完成以下 5 项确定性闭环动作：
+1. **核验体系合流决策卡**：确认简报第 5 节 `### ④ 体系合流决策卡（跨书闭环落点）` 明确落点至 `SLOT-1` 至 `SLOT-6` 且完成四选一结论定档（`A-沉淀新规则并更新目标蓝图` / `B-仅沉淀规则草案待审` / `C-强化现有体系（不动仓、不改参）` / `D-证伪或暂不采纳`），已过 `LINT-10` 机检。
+2. **回写书单状态与闭环元数据**：更新 [`config/classic_books.json`](../../config/classic_books.json) 中对应书籍为 `"status": "completed"`，并补全 `completed_at`、`article_id`、`brief_id`、`feishu_record_id`、`decision_tier`、`rule_ids`、`portfolio_blueprint_revision`。
+3. **更新 6 槽位投资总纲与台账**：在 [`docs/investment-playbook.md`](../../docs/investment-playbook.md) 中更新对应槽位状态/参数与「已拆书籍闭环台账表」（全篇严禁出现成对 ASCII `~`）。
+4. **按定档提交审批物（严守防火墙）**：
+   - `A` 级：经 `DecisionSyncService` 写防火墙向飞书表 3 提交 `审批与生命周期="草案待审"` 的新规则草案，并向用户提交 `config/target_portfolio.json` 目标蓝图 diff 待审批（观察期锁定期间不动实盘仓位）；
+   - `B` 级：仅提交飞书表 3 `草案待审` 规则，不改动 `config/target_portfolio.json` 蓝图权重；
+   - `C` / `D` 级：仅登记强化或证伪记录，无参数变更、不动仓、不提交重复规则。
+5. **运行跨书闭环机检验收**：
+   ```bash
+   PYTHONPATH=. .venv/bin/python -m research_loop.playbook_sync --check --json
+   ```
+   确认母本基准、6 槽位总纲、12 本书槽位与已完成书台账 100% 一致（若本机已启用治理校验器亦可顺带运行）后，方可宣布本次拆书闭环交付。

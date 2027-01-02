@@ -39,8 +39,34 @@ from research_loop.stage1_triage import DEFAULT_POSITION_CONFIG_PATH, ThesisCard
 
 DEFAULT_BRIEFS_OUTPUT_DIR: Path = OUTPUTS_DIR / "research_briefs"
 DEFAULT_QDII_SHADOW_PATH: Path = DATA_DIR / "qdii_iopv_shadow.csv"
+DEFAULT_ACTIVE_GUARDRAILS_PATH: Path = CACHE_DIR / "active_guardrails.json"
+DEFAULT_TARGET_PORTFOLIO_PATH: Path = PROJECT_ROOT / "config" / "target_portfolio.json"
+DEFAULT_CLASSIC_BOOKS_PATH: Path = PROJECT_ROOT / "config" / "classic_books.json"
 DEFAULT_QDII_MAX_STALENESS_DAYS: int = 10
 DEFAULT_QDII_LIVE_REFRESH_DAYS: int = 3
+
+_DEFAULT_PLAYBOOK_SLOTS: Dict[str, str] = {
+    "SLOT-1": "大类股债痛感配比",
+    "SLOT-2": "45% 真固收久期与禁令",
+    "SLOT-3": "30% 永续权益选品与海外分散",
+    "SLOT-4": "估值/周期分批买卖阈值",
+    "SLOT-5": "25% 高波卫星止损与尾部保护",
+    "SLOT-6": "费率、QDII 溢价与行为纪律",
+}
+
+_CANONICAL_DECISION_TIERS: Tuple[str, ...] = (
+    "A-沉淀新规则并更新目标蓝图",
+    "B-仅沉淀规则草案待审",
+    "C-强化现有体系（不动仓、不改参）",
+    "D-证伪或暂不采纳",
+)
+
+_CANONICAL_RELATION_TYPES: Tuple[str, ...] = (
+    "强化验证",
+    "参数细化",
+    "修正冲突",
+    "证伪淘汰",
+)
 
 # 标的 -> 伴随核验序列映射（用于补齐估值、股息率、宏观无风险利率上下文）
 COMPANION_SERIES_MAP: Dict[str, Tuple[str, ...]] = {
@@ -192,6 +218,49 @@ def _normalize_str_list(raw: Any) -> List[str]:
     return [txt] if txt else []
 
 
+def _normalize_system_delta(raw: Any) -> Optional[Dict[str, Any]]:
+    """归一化可选的跨书体系合流覆盖字段（system_delta）。"""
+    if not isinstance(raw, Mapping):
+        return None
+    target_slots = [
+        str(s).strip().upper()
+        for s in _normalize_str_list(raw.get("target_slots"))
+        if str(s).strip().upper() in _DEFAULT_PLAYBOOK_SLOTS
+    ]
+    relation_type = str(raw.get("relation_type") or "").strip()
+    if relation_type not in _CANONICAL_RELATION_TYPES:
+        relation_type = ""
+    cross_book_relation = str(raw.get("cross_book_relation") or "").strip()
+    decision_tier = str(raw.get("decision_tier") or "").strip()
+    if decision_tier not in _CANONICAL_DECISION_TIERS:
+        decision_tier = ""
+    related_rules = _normalize_str_list(raw.get("related_rules"))
+    related_books = _normalize_str_list(raw.get("related_books"))
+    writeback_checklist = _normalize_str_list(raw.get("writeback_checklist"))
+
+    if not any(
+        (
+            target_slots,
+            relation_type,
+            cross_book_relation,
+            decision_tier,
+            related_rules,
+            related_books,
+            writeback_checklist,
+        )
+    ):
+        return None
+    return {
+        "target_slots": target_slots,
+        "relation_type": relation_type,
+        "cross_book_relation": cross_book_relation,
+        "decision_tier": decision_tier,
+        "related_rules": related_rules,
+        "related_books": related_books,
+        "writeback_checklist": writeback_checklist,
+    }
+
+
 def normalize_redteam_review(raw: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     """校验并归一化结构化脱敏红队审校对象；内容全空时返回 None（保持向后兼容）。"""
     if not isinstance(raw, Mapping):
@@ -202,13 +271,14 @@ def normalize_redteam_review(raw: Optional[Mapping[str, Any]]) -> Optional[Dict[
     spot_check_targets = _normalize_str_list(raw.get("spot_check_targets"))
     confidence_grade = str(raw.get("confidence_grade") or "").strip()
     summary = str(raw.get("summary") or "").strip()
+    system_delta = _normalize_system_delta(raw.get("system_delta"))
 
     if not any((steelman_bear_case, base_rate_check, blind_spots, spot_check_targets, summary)):
         return None
 
     model_source = str(raw.get("model_source") or DEFAULT_REDTEAM_MODEL_SOURCE).strip() or DEFAULT_REDTEAM_MODEL_SOURCE
     blind_author = True if raw.get("blind_author") is None else bool(raw.get("blind_author"))
-    return {
+    out: Dict[str, Any] = {
         "steelman_bear_case": steelman_bear_case,
         "base_rate_check": base_rate_check,
         "blind_spots": blind_spots,
@@ -218,6 +288,9 @@ def normalize_redteam_review(raw: Optional[Mapping[str, Any]]) -> Optional[Dict[
         "model_source": model_source,
         "blind_author": blind_author,
     }
+    if system_delta is not None:
+        out["system_delta"] = system_delta
+    return out
 
 
 def apply_redteam_review_to_brief(
@@ -1443,6 +1516,196 @@ def _is_multi_asset_framework_brief(brief: ResearchBrief, thesis: ThesisCard) ->
     return False
 
 
+def _load_active_guardrail_ids(
+    guardrails_path: Path = DEFAULT_ACTIVE_GUARDRAILS_PATH,
+) -> List[str]:
+    """从只读缓存 `cache_data/active_guardrails.json` 提取已生效规则 ID（缺失时优雅返回空列表）。"""
+    data = _safe_load_json(guardrails_path)
+    seen: Dict[str, None] = {}
+    for bucket in (data.get("by_feedback_target"), data.get("by_root_cause")):
+        if not isinstance(bucket, Mapping):
+            continue
+        for items in bucket.values():
+            if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+                continue
+            for it in items:
+                if not isinstance(it, Mapping):
+                    continue
+                rname = str(it.get("rule_id_name") or "").strip()
+                m = re.match(r"^(R-\d{3})\b", rname)
+                if m:
+                    seen[m.group(1)] = None
+    return sorted(seen.keys())
+
+
+def _load_playbook_slots_map(
+    target_portfolio_path: Path = DEFAULT_TARGET_PORTFOLIO_PATH,
+) -> Dict[str, str]:
+    slots = dict(_DEFAULT_PLAYBOOK_SLOTS)
+    tp_cfg = _safe_load_json(target_portfolio_path)
+    anchor = tp_cfg.get("empirical_benchmark_anchor")
+    if isinstance(anchor, Mapping) and isinstance(anchor.get("playbook_slots"), Mapping):
+        for sid, default_lbl in _DEFAULT_PLAYBOOK_SLOTS.items():
+            lbl = str(anchor["playbook_slots"].get(sid) or "").strip()
+            if lbl:
+                slots[sid] = lbl
+    return slots
+
+
+def _load_classic_books_context(
+    classic_books_path: Path = DEFAULT_CLASSIC_BOOKS_PATH,
+) -> Tuple[List[Mapping[str, Any]], List[Mapping[str, Any]]]:
+    cfg = _safe_load_json(classic_books_path)
+    books = cfg.get("books") if isinstance(cfg.get("books"), list) else []
+    valid_books = [b for b in books if isinstance(b, Mapping)]
+    completed = [b for b in valid_books if str(b.get("status") or "").strip() == "completed"]
+    return valid_books, completed
+
+
+def _resolve_system_delta(
+    brief: ResearchBrief,
+    thesis: ThesisCard,
+    rt: Optional[Mapping[str, Any]],
+    *,
+    guardrails_path: Path = DEFAULT_ACTIVE_GUARDRAILS_PATH,
+    target_portfolio_path: Path = DEFAULT_TARGET_PORTFOLIO_PATH,
+    classic_books_path: Path = DEFAULT_CLASSIC_BOOKS_PATH,
+) -> Dict[str, Any]:
+    """确定性构建简报第 5 节「④ 体系合流决策卡（跨书闭环落点）」结构化内容。
+
+    优先尊重 `redteam_review.system_delta` 显式覆盖；缺省字段根据 `mode` / `topic` / 书籍台账与
+    `cache_data/active_guardrails.json` 自动推导，严格禁用成对 ASCII `~`。
+    """
+    slots_map = _load_playbook_slots_map(target_portfolio_path)
+    all_books, completed_books = _load_classic_books_context(classic_books_path)
+    active_rule_ids = _load_active_guardrail_ids(guardrails_path)
+    override = _normalize_system_delta(rt.get("system_delta")) if isinstance(rt, Mapping) else None
+
+    cf = brief.counterfactual_study if isinstance(brief.counterfactual_study, Mapping) else None
+    cf_mode = str(cf.get("mode") or "").strip() if cf else ""
+    topic = str(getattr(thesis, "topic", "") or "").strip()
+    title_s = str(brief.title or getattr(thesis, "title", "") or "")
+
+    # 匹配权威书单中的书籍（若有）
+    matched_book: Optional[Mapping[str, Any]] = None
+    for bk in all_books:
+        btitle = str(bk.get("title") or "").strip()
+        if btitle and (btitle in title_s or btitle.replace("：", "") in title_s.replace("：", "")):
+            matched_book = bk
+            break
+
+    # 1) 目标体系槽位（SLOT-1 至 SLOT-6）
+    target_slots: List[str] = list(override["target_slots"]) if (override and override["target_slots"]) else []
+    if not target_slots and matched_book is not None:
+        raw_ts = matched_book.get("target_slots")
+        if isinstance(raw_ts, Sequence) and not isinstance(raw_ts, (str, bytes)):
+            target_slots = [str(s).strip() for s in raw_ts if str(s).strip() in slots_map]
+    if not target_slots:
+        if cf_mode == "bond_duration" or topic == "债券":
+            target_slots = ["SLOT-2"]
+        elif cf_mode == "rebalance_portfolio" or topic == "资产配置":
+            target_slots = ["SLOT-1", "SLOT-3"]
+        elif cf_mode == "trend_10m" or topic in ("港股", "科技", "量化"):
+            target_slots = ["SLOT-5"]
+        elif topic in ("红利", "宽基", "定投"):
+            target_slots = ["SLOT-3", "SLOT-4"]
+        elif topic == "海外投资":
+            target_slots = ["SLOT-3", "SLOT-6"]
+        elif topic == "黄金":
+            target_slots = ["SLOT-1", "SLOT-6"]
+        else:
+            target_slots = ["SLOT-6"]
+
+    slot_display = "、".join(f"`{sid}`（{slots_map.get(sid, sid)}）" for sid in target_slots)
+
+    # 2) 跨书与护栏关系（严格标注 强化验证 / 参数细化 / 修正冲突 / 证伪淘汰）
+    relation_type = override["relation_type"] if (override and override["relation_type"]) else ""
+    if not relation_type:
+        if brief.verdict == "DATA_UNAVAILABLE":
+            relation_type = "证伪淘汰"
+        elif brief.verdict == "VETO":
+            relation_type = "修正冲突"
+        elif brief.source_key == "classic_book_study" or cf_mode in ("bond_duration", "rebalance_portfolio"):
+            relation_type = "参数细化"
+        else:
+            relation_type = "强化验证"
+
+    if override and override["cross_book_relation"]:
+        rel_text = override["cross_book_relation"].replace("~", "至")
+        if relation_type not in rel_text:
+            rel_text = f"【{relation_type}】{rel_text}"
+    else:
+        rule_pool = list(override["related_rules"]) if (override and override["related_rules"]) else []
+        if not rule_pool:
+            flagged_ids = [g.rule_id for g in brief.guardrails if g.verdict in ("VETO", "WARN")]
+            if flagged_ids:
+                rule_pool = flagged_ids
+            elif active_rule_ids:
+                rule_pool = [active_rule_ids[0], active_rule_ids[-1]]
+            else:
+                rule_pool = [g.rule_id for g in brief.guardrails[:3]] or ["R-001", "R-005"]
+        if active_rule_ids and len(active_rule_ids) >= 2:
+            active_span = f"`{active_rule_ids[0]}` 至 `{active_rule_ids[-1]}`（共 {len(active_rule_ids)} 条已生效护栏）"
+        else:
+            active_span = "、".join(f"`{r}`" for r in rule_pool)
+        prior_books = list(override["related_books"]) if (override and override["related_books"]) else [
+            f"《{b['title']}》（{'/'.join(b.get('rule_ids') or []) or '已归档'}）"
+            for b in completed_books
+            if b is not matched_book and b.get("title")
+        ]
+        prior_s = f"；联动前置已拆书籍：{'、'.join(prior_books[:3])}" if prior_books else ""
+        matched_r_s = "、".join(f"`{r}`" for r in rule_pool[:5])
+        rel_text = f"【{relation_type}】对照现行护栏库 {active_span}（核心锚定 {matched_r_s}）{prior_s}。"
+
+    # 3) 明确结论定档（严格四选一）
+    decision_tier = override["decision_tier"] if (override and override["decision_tier"]) else ""
+    if not decision_tier:
+        if brief.verdict == "DATA_UNAVAILABLE":
+            decision_tier = "D-证伪或暂不采纳"
+        elif brief.verdict == "VETO" and str(brief.direction or "").upper() != "FRAMEWORK":
+            decision_tier = "D-证伪或暂不采纳"
+        elif brief.source_key == "classic_book_study":
+            decision_tier = "B-仅沉淀规则草案待审"
+        else:
+            decision_tier = "C-强化现有体系（不动仓、不改参）"
+
+    # 4) 闭环回写清单
+    if override and override["writeback_checklist"]:
+        writeback_items = [item.replace("~", "至") for item in override["writeback_checklist"]]
+    elif decision_tier.startswith("A-"):
+        writeback_items = [
+            "`config/classic_books.json`：回写本书 `status=completed` 及 `article_id` / `brief_id` / `feishu_record_id` / `decision_tier` / `rule_ids` 闭环元数据。",
+            "`docs/investment-playbook.md`：更新目标槽位参数与已拆书籍闭环台账表。",
+            "飞书表 3 规则库：经 `DecisionSyncService` 写防火墙提交新规则草案（`审批与生命周期=草案待审`），人工审批生效后同步至 `cache_data/active_guardrails.json`。",
+            "`config/target_portfolio.json`：提交蓝图参数 diff 待人工确认（观察期锁定期间不动实盘仓位）。",
+        ]
+    elif decision_tier.startswith("B-"):
+        writeback_items = [
+            "`config/classic_books.json`：回写本书 `status=completed` 与结构化闭环元数据。",
+            "`docs/investment-playbook.md`：登记至已拆书籍台账并更新对应槽位纪律说明。",
+            "飞书表 3 规则库：经写防火墙提交 `草案待审` 候选规则补丁；`config/target_portfolio.json` 权重蓝图暂不变更。",
+        ]
+    elif decision_tier.startswith("C-"):
+        writeback_items = [
+            "`docs/investment-playbook.md`（及若属书单则同步 `config/classic_books.json`）：仅登记强化验证记录。",
+            "无参数变更、不动实盘仓位、不重复提交飞书表 3 规则草案，也不修改 `config/target_portfolio.json`。",
+        ]
+    else:
+        writeback_items = [
+            "`docs/investment-playbook.md`（及若属书单则同步 `config/classic_books.json`）：记录证伪/暂不采纳原因与失效边界。",
+            "无参数变更、不采纳入 `config/target_portfolio.json` 目标蓝图，也不提交新规则至飞书表 3。",
+        ]
+
+    return {
+        "target_slots": target_slots,
+        "slot_display": slot_display,
+        "relation_type": relation_type,
+        "cross_book_relation": rel_text,
+        "decision_tier": decision_tier,
+        "writeback_checklist": writeback_items,
+    }
+
+
 def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> str:
     """按「一条完整投研推理主线」将 `ResearchBrief` 渲染为 5+1 结构的人类可读 Markdown 报告。"""
     verdict_cn = _VERDICT_LABELS.get(brief.verdict, brief.verdict)
@@ -2300,6 +2563,20 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
         lines.append(f"1. 结合当前组合目标权重与观察期纪律，复核 {primary_cn} 是否触发既定建仓/减仓条件。")
         if brief.qdii_check.get("triggered"):
             lines.append("2. 持续复核美股 QDII 实时静态/IOPV 溢价率，未回落至 ≤2%（至少 <5%）前严禁场内追买。")
+    lines.append("")
+
+    # ── 第 5 节 ④：体系合流决策卡（跨书闭环落点，100% 简报必出，LINT-10 硬门禁）──
+    sys_delta = _resolve_system_delta(brief, thesis, rt)
+    lines.extend([
+        "### ④ 体系合流决策卡（跨书闭环落点）",
+        "",
+        f"- **目标体系槽位**：{sys_delta['slot_display']}",
+        f"- **跨书与护栏关系**：{sys_delta['cross_book_relation']}",
+        f"- **明确结论定档**：**`{sys_delta['decision_tier']}`**",
+        "- **闭环回写清单**：",
+    ])
+    for idx_wb, wb_item in enumerate(sys_delta["writeback_checklist"], 1):
+        lines.append(f"  {idx_wb}. {wb_item}")
     lines.append("")
 
     # ── 折叠附录：底层原始取数明细 & 机器可读 SpecV1 JSON ────────────────────────

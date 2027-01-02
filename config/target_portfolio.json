@@ -31,6 +31,37 @@
     "max_discretionary_trades_per_month": 2,
     "rebalance_band_pct": 0.05
   },
+  "empirical_benchmark_anchor": {
+    "anchor_version": "benchmark-anchor-v1.0",
+    "description": "跨书通用实证母本基准：所有策略原型统一锚定同一份 5 大跨市场纯权益、独立商品/黄金分桶与人民币真固收标的池，消除不同书回测基准打架。",
+    "pure_equity_5m_etf": ["510300", "512890", "513500", "513030", "513520"],
+    "pure_equity_5m_names": {
+      "510300": "沪深300",
+      "512890": "红利低波",
+      "513500": "标普500",
+      "513030": "德国DAX",
+      "513520": "日经225"
+    },
+    "pure_equity_weighting": "equal_weight（5大跨市场纯权益等权配置，严格不含黄金商品与高波单边深熊卫星）",
+    "gold_independent_etf": "518880",
+    "gold_independent_name": "黄金ETF",
+    "reference_weight": 0.05,
+    "allowed_range": [0.0, 0.10],
+    "true_fixed_income_etfs": {
+      "short": "511360",
+      "mid_5y": "511010",
+      "long_10y": "511260",
+      "prohibited_30y": "511090"
+    },
+    "playbook_slots": {
+      "SLOT-1": "大类股债痛感配比",
+      "SLOT-2": "45% 真固收久期与禁令",
+      "SLOT-3": "30% 永续权益选品与海外分散",
+      "SLOT-4": "估值/周期分批买卖阈值",
+      "SLOT-5": "25% 高波卫星止损与尾部保护",
+      "SLOT-6": "费率、QDII 溢价与行为纪律"
+    }
+  },
   "empirical_basis": {
     "long_cycle_21y": {
       "sample": "2005-05 ~ 2026-12 (260 months, includes 2008 GFC, 2015 crash, 2018, 2021-2024 bear)",
