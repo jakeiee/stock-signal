@@ -16,6 +16,7 @@ class WorkflowConfigurationTest(unittest.TestCase):
     def test_market_and_portfolio_workflows_are_manual_only(self):
         for name in (
             "market-monitor.yml",
+            "dividend-monitor.yml",
             "portfolio-daily.yml",
             "portfolio-report.yml",
             "portfolio-selection.yml",

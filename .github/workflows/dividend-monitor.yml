@@ -1,9 +1,7 @@
 name: 红利指数监控
 
 on:
-  schedule:
-    - cron: '35 2 * * 1-5'    # 工作日北京时间 10:35 (UTC 02:35) - 每日检查，触发信号或周五推送飞书
-  workflow_dispatch:             # 支持手动触发（立即推送）
+  workflow_dispatch:             # 仅手动触发（已停用定时推送；512890 红利低波买点改由月末体检单与决策同步统一跟踪）
 
 jobs:
   report:

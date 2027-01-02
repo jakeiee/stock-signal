@@ -2142,19 +2142,27 @@ class MonthlyScorecardAndHoldingsEnvTest(unittest.TestCase):
             month_key="2026-12",
             summary=summary,
             fnr_candidates=[
-                {"code": "512890", "name": "红利低波ETF", "return_pct": 5.27, "data_date": "2026-12-29"}
+                {
+                    "code": "512890",
+                    "name": "红利低波ETF",
+                    "category": "A股红利",
+                    "return_pct": 5.27,
+                    "data_date": "2026-12-29",
+                }
             ],
             fnr_meta={"fetched_count": 14, "eligible_count": 14, "excluded_held": 4},
         )
-        body = card["card"]["elements"][0]["content"]
-        self.assertIn("建档 0 条", body)
-        self.assertIn("暂无实盘决策记录", body)
-        self.assertIn("建档 2 条｜在途 2 条｜已结算 0 条", body)
-        self.assertIn("决策卫生 100.0%", body)
-        self.assertIn("2027-01-31", body)
-        self.assertIn("覆盖 14/14 只，已剔除 4 只持仓", body)
-        self.assertIn("+5.27%", body)
-        self.assertNotIn("平均 Brier：N/A", body)
+        elements = card["card"]["elements"]
+        tables = [el for el in elements if el.get("tag") == "table"]
+        self.assertEqual(2, len(tables))  # 双轨总览表 + 季度 FNR 踏空审计表
+        serialized = json.dumps(card, ensure_ascii=False)
+        self.assertIn("观察期暂无实盘", serialized)
+        self.assertIn("2 / 2 / 0", serialized)
+        self.assertIn("卫生100.0%", serialized)
+        self.assertIn("2027-01-31", serialized)
+        self.assertIn("覆盖 14/14 只，已剔除 4 只持仓", serialized)
+        self.assertIn("+5.27%", serialized)
+        self.assertNotIn("平均 Brier：N/A", serialized)
 
 
 if __name__ == "__main__":
