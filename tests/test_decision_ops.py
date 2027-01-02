@@ -2155,6 +2155,11 @@ class MonthlyScorecardAndHoldingsEnvTest(unittest.TestCase):
         elements = card["card"]["elements"]
         tables = [el for el in elements if el.get("tag") == "table"]
         self.assertEqual(2, len(tables))  # 双轨总览表 + 季度 FNR 踏空审计表
+        for tbl in tables:
+            self.assertEqual("middle", tbl.get("row_height"))
+        fnr_cols = {c["name"]: c["width"] for c in tables[1]["columns"]}
+        self.assertEqual("auto", fnr_cols["asset"])
+        self.assertTrue(fnr_cols["category"].endswith("px"))
         serialized = json.dumps(card, ensure_ascii=False)
         self.assertIn("观察期暂无实盘", serialized)
         self.assertIn("2 / 2 / 0", serialized)

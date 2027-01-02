@@ -539,11 +539,16 @@ def _compact_flags(flags: List[str]) -> str:
     return "/".join(tags)
 
 
-def _feishu_table(columns: List[Dict[str, Any]], rows: List[Dict[str, str]]) -> Dict[str, Any]:
+def _feishu_table(
+    columns: List[Dict[str, Any]],
+    rows: List[Dict[str, str]],
+    *,
+    row_height: str = "middle",
+) -> Dict[str, Any]:
     return {
         "tag": "table",
         "page_size": max(len(rows), 5),
-        "row_height": "low",
+        "row_height": row_height,
         "header_style": {
             "text_align": "left",
             "text_size": "normal",
@@ -616,11 +621,12 @@ def render_feishu_card(brief: Dict[str, Any]) -> Dict[str, Any]:
             _feishu_table(
                 columns=[
                     {"name": "track", "display_name": "轨道", "width": "auto", "horizontal_align": "left", "data_type": "text"},
-                    {"name": "current", "display_name": "当前", "width": "auto", "horizontal_align": "right", "data_type": "text"},
-                    {"name": "target", "display_name": "目标", "width": "auto", "horizontal_align": "right", "data_type": "text"},
-                    {"name": "status", "display_name": "状态", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                    {"name": "current", "display_name": "当前", "width": "80px", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "target", "display_name": "目标", "width": "80px", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "status", "display_name": "状态", "width": "145px", "horizontal_align": "left", "data_type": "text"},
                 ],
                 rows=track_rows,
+                row_height="middle",
             )
         )
 
@@ -651,12 +657,13 @@ def render_feishu_card(brief: Dict[str, Any]) -> Dict[str, Any]:
             _feishu_table(
                 columns=[
                     {"name": "asset", "display_name": "标的", "width": "auto", "horizontal_align": "left", "data_type": "text"},
-                    {"name": "weight", "display_name": "占比", "width": "auto", "horizontal_align": "right", "data_type": "text"},
-                    {"name": "pnl", "display_name": "盈亏", "width": "auto", "horizontal_align": "right", "data_type": "text"},
-                    {"name": "ma10", "display_name": "距10M", "width": "auto", "horizontal_align": "right", "data_type": "text"},
-                    {"name": "flag", "display_name": "状态", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                    {"name": "weight", "display_name": "占比", "width": "80px", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "pnl", "display_name": "盈亏", "width": "100px", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "ma10", "display_name": "距10M", "width": "85px", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "flag", "display_name": "状态", "width": "105px", "horizontal_align": "left", "data_type": "text"},
                 ],
                 rows=holding_rows,
+                row_height="middle",
             )
         )
     else:
@@ -696,12 +703,13 @@ def render_feishu_card(brief: Dict[str, Any]) -> Dict[str, Any]:
     elements.append(
         _feishu_table(
             columns=[
-                {"name": "asset", "display_name": "标的", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                {"name": "asset", "display_name": "标的", "width": "125px", "horizontal_align": "left", "data_type": "text"},
                 {"name": "metric", "display_name": "现价 / 估值", "width": "auto", "horizontal_align": "left", "data_type": "text"},
                 {"name": "zone", "display_name": "当前位置", "width": "auto", "horizontal_align": "left", "data_type": "text"},
-                {"name": "rule", "display_name": "状态（买点门槛）", "width": "auto", "horizontal_align": "left", "data_type": "text"},
+                {"name": "rule", "display_name": "状态与买点", "width": "auto", "horizontal_align": "left", "data_type": "text"},
             ],
             rows=buy_rows,
+            row_height="middle",
         )
     )
     elements.append(

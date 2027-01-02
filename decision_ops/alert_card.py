@@ -77,11 +77,16 @@ def build_settlement_digest_card(as_of: str, settled_items: List[Dict[str, Any]]
     )
 
 
-def _feishu_table(columns: List[Dict[str, Any]], rows: List[Dict[str, str]]) -> Dict[str, Any]:
+def _feishu_table(
+    columns: List[Dict[str, Any]],
+    rows: List[Dict[str, str]],
+    *,
+    row_height: str = "middle",
+) -> Dict[str, Any]:
     return {
         "tag": "table",
         "page_size": max(len(rows), 5),
-        "row_height": "low",
+        "row_height": row_height,
         "header_style": {
             "text_align": "left",
             "text_size": "normal",
@@ -149,8 +154,8 @@ def build_monthly_kpi_card(
         {"tag": "markdown", "content": "**一、双轨过程与校准总览**"},
         _feishu_table(
             columns=[
-                {"name": "track", "display_name": "轨道", "width": "auto", "horizontal_align": "left", "data_type": "text"},
-                {"name": "counts", "display_name": "建档/在途/结算", "width": "auto", "horizontal_align": "right", "data_type": "text"},
+                {"name": "track", "display_name": "轨道", "width": "80px", "horizontal_align": "left", "data_type": "text"},
+                {"name": "counts", "display_name": "建档/在途/结算", "width": "115px", "horizontal_align": "right", "data_type": "text"},
                 {"name": "process", "display_name": "过程与监控", "width": "auto", "horizontal_align": "left", "data_type": "text"},
                 {"name": "calibration", "display_name": "结算校准", "width": "auto", "horizontal_align": "left", "data_type": "text"},
             ],
@@ -158,6 +163,7 @@ def build_monthly_kpi_card(
                 _track_summary_row("R2 实盘", r2, is_r2=True),
                 _track_summary_row("R1 预测", r1, is_r2=False),
             ],
+            row_height="middle",
         ),
     ]
 
@@ -198,7 +204,7 @@ def build_monthly_kpi_card(
         elements.append(
             {
                 "tag": "markdown",
-                "content": f"**{sec_fnr}、🔍 季度 FNR 踏空审计 Top 5**（{coverage}；防“该买没买”盲区）",
+                "content": f"**{sec_fnr}、🔍 季度 FNR 踏空审计 Top 5**（近季含息涨幅｜{coverage}；防“该买没买”盲区）",
             }
         )
         fnr_rows = [
@@ -214,11 +220,12 @@ def build_monthly_kpi_card(
             _feishu_table(
                 columns=[
                     {"name": "asset", "display_name": "未持有标的", "width": "auto", "horizontal_align": "left", "data_type": "text"},
-                    {"name": "category", "display_name": "大类", "width": "auto", "horizontal_align": "left", "data_type": "text"},
-                    {"name": "ret", "display_name": "近季含息涨幅", "width": "auto", "horizontal_align": "right", "data_type": "text"},
-                    {"name": "date", "display_name": "截至", "width": "auto", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "category", "display_name": "大类", "width": "85px", "horizontal_align": "left", "data_type": "text"},
+                    {"name": "ret", "display_name": "近季涨幅", "width": "90px", "horizontal_align": "right", "data_type": "text"},
+                    {"name": "date", "display_name": "截至", "width": "105px", "horizontal_align": "right", "data_type": "text"},
                 ],
                 rows=fnr_rows,
+                row_height="middle",
             )
         )
 
