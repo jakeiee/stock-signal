@@ -126,6 +126,16 @@ LONG_HORIZON_PURE_EQUITY_ETF_POOL: Tuple[Tuple[str, str], ...] = (
 LONG_HORIZON_CORE_EQUITY_POOL: Tuple[Tuple[str, str], ...] = LONG_HORIZON_PURE_EQUITY_ETF_POOL
 LONG_HORIZON_GOLD_ETF: Tuple[str, str] = ("etf:518880", "黄金ETF")
 
+# 债券 4.3 固收策略替换控制变量：与《有效资产管理》对齐的 5 大跨市场核心权益等权（严格不含黄金）+ 独立 5% 黄金商品对照
+BOND_SWAP_CORE_EQUITY_POOL: Tuple[Tuple[str, str], ...] = (
+    ("etf:510300", "沪深300(510300)"),
+    ("etf:512890", "红利低波(512890)"),
+    ("etf:513500", "标普500(513500)"),
+    ("etf:513030", "德国DAX(513030)"),
+    ("etf:513520", "日经225(513520)"),
+)
+BOND_SWAP_GOLD_ETF: Tuple[str, str] = ("etf:518880", "黄金ETF(518880)")
+
 # 20 年全收益指数层（idxtr:*）：5 市场纯股票篮子（中/港/美/欧/日，严格不含黄金！）
 INDEX_20Y_PURE_EQUITY_POOL: Tuple[Tuple[str, str], ...] = (
     ("idxtr:hs300", "沪深300全收益"),
@@ -4573,6 +4583,7 @@ def _render_bond_duration_chart(
     bond_bear_regimes: Sequence[Mapping[str, Any]],
     rolling_5y_stats: Sequence[Mapping[str, Any]],
     swap_rows: Sequence[Mapping[str, Any]],
+    swap_equity_base: Optional[Mapping[str, Any]] = None,
     cn10y_pct: float,
     as_of: str,
     png_path: Path,
@@ -4581,7 +4592,7 @@ def _render_bond_duration_chart(
     - 左上（Panel 1）：价格–收益率凸性曲线（短融/5Y子弹/10Y/30Y + 等久期哑铃 45/55 凸性优势标注）；
     - 右上（Panel 2）：收益率曲线 4 种形态分组柱状图（子弹 vs 等久期哑铃 vs 低息阶梯）；
     - 左下（Panel 3）：24 年中国债市全收益净值（H11001/H11006）+ 6 轮债熊阴影 + 滚动 5Y 摘要框；
-    - 右下（Panel 4）：固定 55% 权益底仓下，仅替换 45% 固收策略的收益 vs 利率冲击风险对比。
+    - 右下（Panel 4）：固定 55% 跨市场核心权益底仓下，仅替换 45% 固收策略（含独立 5% 黄金对照）的风险收益对比。
     """
     configure_matplotlib_cjk_font()
     png_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4809,28 +4820,36 @@ def _render_bond_duration_chart(
             ax3.set_title("③ 24 年中国债市全收益净值", fontsize=10.5, fontweight="bold", pad=8)
             ax3.axis("off")
 
-        # ── Panel 4（右下）：固定 55% 权益底仓下，仅替换 45% 真固收策略的风险收益对比 ──
+        # ── Panel 4（右下）：固定 55% 跨市场核心权益底仓下，仅替换 45% 真固收策略（+独立5%黄金对照）──
         ok_swaps = [r for r in swap_rows if r.get("status") == "OK"]
+        eq_base_info = swap_equity_base if isinstance(swap_equity_base, Mapping) else {}
+        eq_base_label = str(eq_base_info.get("short_label") or "5大跨市场核心权益")
+        has_gold_ctrl = any(bool(r.get("is_gold_control") or r.get("contains_commodity")) for r in ok_swaps)
         if ok_swaps:
             y_pos = np.arange(len(ok_swaps))
             labels4 = [str(r["short_name"]) for r in ok_swaps]
             cagrs = [float(r["band_cagr_pct"]) for r in ok_swaps]
             shocks100 = [float(r["bond_shock_p100_pct"]) for r in ok_swaps]  # 负值
+            bar_h = 0.48 if len(ok_swaps) >= 6 else 0.52
+            right_colors = [
+                "#B7950B" if (r.get("is_gold_control") or r.get("contains_commodity")) else "#1F618D"
+                for r in ok_swaps
+            ]
 
             right_bars = ax4.barh(
                 y_pos,
                 cagrs,
-                height=0.52,
-                color="#1F618D",
-                alpha=0.88,
+                height=bar_h,
+                color=right_colors,
+                alpha=0.90,
                 edgecolor="white",
-                label="45/55 组合实盘年化 CAGR (%)",
+                label="组合实盘年化 CAGR (%)",
                 zorder=3,
             )
             left_bars = ax4.barh(
                 y_pos,
                 shocks100,
-                height=0.52,
+                height=bar_h,
                 color="#C0392B",
                 alpha=0.80,
                 edgecolor="white",
@@ -4838,33 +4857,43 @@ def _render_bond_duration_chart(
                 zorder=3,
             )
 
-            x_left_lim = min(-6.8, min(shocks100) * 1.65)
-            x_right_lim = max(9.6, max(cagrs) * 1.72)
+            # 在 5 组纯权益基准与独立 5% 黄金对照行之间绘制轻微虚线分隔，视觉直观隔离商品分桶
+            if has_gold_ctrl and len(ok_swaps) >= 2:
+                first_gold_idx = next(
+                    (i for i, r in enumerate(ok_swaps) if r.get("is_gold_control") or r.get("contains_commodity")),
+                    None,
+                )
+                if first_gold_idx is not None and first_gold_idx > 0:
+                    ax4.axhline(first_gold_idx - 0.5, color="#B7950B", linewidth=0.9, linestyle="--", alpha=0.65, zorder=2)
+
+            x_left_lim = min(-7.0, min(shocks100) * 1.78)
+            x_right_lim = max(10.8, max(cagrs) * 1.82)
             ax4.set_xlim(x_left_lim, x_right_lim)
             ax4.axvline(0.0, color="#2C3E50", linewidth=1.1, zorder=4)
 
             for bar, r in zip(right_bars, ok_swaps):
                 val = float(bar.get_width())
+                is_g = bool(r.get("is_gold_control") or r.get("contains_commodity"))
                 ax4.text(
-                    val + 0.16,
+                    val + 0.18,
                     bar.get_y() + bar.get_height() / 2.0,
                     f"+{val:.2f}% (MDD {r['band_mdd_pct']:.1f}%)",
                     va="center",
                     ha="left",
-                    fontsize=7.9,
+                    fontsize=7.6 if len(ok_swaps) >= 6 else 7.9,
                     fontweight="bold",
-                    color="#1B4F72",
+                    color="#7D6608" if is_g else "#1B4F72",
                     zorder=5,
                 )
             for bar, r in zip(left_bars, ok_swaps):
                 val = float(bar.get_width())
                 ax4.text(
-                    val - 0.15,
+                    val - 0.16,
                     bar.get_y() + bar.get_height() / 2.0,
                     f"{val:.2f}% (D={r['bond_duration']:.1f})",
                     va="center",
                     ha="right",
-                    fontsize=7.8,
+                    fontsize=7.5 if len(ok_swaps) >= 6 else 7.8,
                     color="#922B21",
                     zorder=5,
                 )
@@ -4873,21 +4902,29 @@ def _render_bond_duration_chart(
             win_e = ok_swaps[0]["sample_end"]
             win_m = ok_swaps[0]["months"]
             ax4.set_yticks(y_pos)
-            ax4.set_yticklabels(labels4, fontsize=8.4)
-            ax4.set_ylim(len(ok_swaps) + 0.45, -0.62)
+            ax4.set_yticklabels(labels4, fontsize=8.0 if len(ok_swaps) >= 6 else 8.4)
+            ax4.set_ylim(len(ok_swaps) + 0.65, -0.62)
+            gold_suffix = "（含独立5%黄金对照）" if has_gold_ctrl else ""
             ax4.set_title(
-                f"④ 同 55% 权益底仓下替换 45% 固收策略（{win_s} 至 {win_e}，{win_m}月）",
-                fontsize=10.3,
+                f"④ {eq_base_label}底仓下替换 45% 固收{gold_suffix}（{win_s} 至 {win_e}，{win_m}月）",
+                fontsize=9.8,
                 fontweight="bold",
                 pad=8,
             )
-            ax4.set_xlabel("左：固收腿 +100bp 利率跌幅 (%)  |  右：45/55 组合实盘年化 CAGR (%)", fontsize=8.4)
+            ax4.set_xlabel("左：固收腿 +100bp 利率跌幅 (%)  |  右：45/55 组合（金条为+5%黄金分桶）实盘年化 (%)", fontsize=8.1)
             ax4.grid(True, axis="x", linestyle="--", alpha=0.32, zorder=1)
+            legend_handles = [
+                mpatches.Patch(color="#1F618D", alpha=0.90, label="45/55 纯权益组合年化 (%)"),
+                mpatches.Patch(color="#C0392B", alpha=0.80, label="45% 固收腿 +100bp 冲击 (%)"),
+            ]
+            if has_gold_ctrl:
+                legend_handles.insert(1, mpatches.Patch(color="#B7950B", alpha=0.90, label="独立5%黄金分桶对照年化 (%)"))
             ax4.legend(
+                handles=legend_handles,
                 loc="lower center",
                 bbox_to_anchor=(0.5, 0.01),
-                ncol=2,
-                fontsize=7.6,
+                ncol=len(legend_handles),
+                fontsize=7.2 if has_gold_ctrl else 7.6,
                 frameon=True,
                 facecolor="white",
                 framealpha=0.94,
@@ -4896,7 +4933,7 @@ def _render_bond_duration_chart(
             ax4.spines["right"].set_visible(False)
         else:
             ax4.text(0.5, 0.5, "45/55 固收替换组合实盘数据暂缺\n(DATA_UNAVAILABLE)", ha="center", va="center", fontsize=10, color="#7F8C8D")
-            ax4.set_title("④ 同 55% 权益底仓下替换 45% 固收策略对比", fontsize=10.3, fontweight="bold", pad=8)
+            ax4.set_title(f"④ {eq_base_label}底仓下替换 45% 固收策略对比", fontsize=10.0, fontweight="bold", pad=8)
             ax4.axis("off")
 
         fig.suptitle(
@@ -4909,9 +4946,9 @@ def _render_bond_duration_chart(
         fig.text(
             0.5,
             0.015,
-            "注：数据 100% 源自 SettlementSeriesProvider (hfq 全收益，零未来函数)；Panel 4 固定 55% 权益仅作固收策略对比，不代表当前高溢价买入 513500。",
+            f"注：数据 100% 源自 SettlementSeriesProvider (hfq 全收益，零未来函数)；Panel 4 权益底仓锁定{eq_base_label}（仅作固收策略对比，不代表高溢价买入 513500），黄金独立分桶。",
             ha="center",
-            fontsize=8.2,
+            fontsize=8.1,
             color="#566573",
         )
         fig.subplots_adjust(left=0.06, right=0.97, top=0.90, bottom=0.075, wspace=0.25, hspace=0.38)
@@ -5122,10 +5159,13 @@ def _run_bond_duration_study(
                 }
             )
 
-    # ── (C) 固定 55% 权益底仓下，仅替换 45% 真固收策略的实盘组合对比 ─────────
+    # ── (C) 固定 55% 跨市场核心权益底仓下，仅替换 45% 真固收策略（+独立 5% 黄金分桶对照）──
     etf_monthly: Dict[str, Tuple[pd.Series, pd.Series]] = {}
     etf_daily: Dict[str, pd.DataFrame] = {}
-    for esid in ("etf:511360", "etf:511010", "etf:511260", "etf:511090", "etf:510300", "etf:513500"):
+    bond_fetch_sids = ("etf:511360", "etf:511010", "etf:511260", "etf:511090")
+    eq_candidate_sids = tuple(sid for sid, _ in BOND_SWAP_CORE_EQUITY_POOL)
+    gold_sid, gold_nm = BOND_SWAP_GOLD_ETF
+    for esid in bond_fetch_sids + eq_candidate_sids + (gold_sid,):
         df_e, _ = _load_hfq_frame_as_of(provider, esid, as_of, cache=raw_cache)
         if df_e is not None and len(df_e) >= 12:
             etf_daily[esid] = df_e
@@ -5142,28 +5182,56 @@ def _run_bond_duration_study(
         ("swap_barbell_def", "偏防哑铃 (70%短融+30%10Y)", "偏防哑铃 70/30", "barbell_def", [("etf:511360", 0.70), ("etf:511260", 0.30)]),
         ("swap_ladder_low", "低息阶梯 (60%短融+30%5Y+10%10Y)", "低息阶梯 60/30/10", "ladder_low_yield", [("etf:511360", 0.60), ("etf:511010", 0.30), ("etf:511260", 0.10)]),
     ]
-    core_swap_sids = ("etf:511360", "etf:511010", "etf:511260", "etf:510300", "etf:513500")
+    core_bond_sids = ("etf:511360", "etf:511010", "etf:511260")
+    active_eq_pool: List[Tuple[str, str]] = [
+        (sid, ASSET_SHORT_NAMES.get(sid, nm))
+        for sid, nm in BOND_SWAP_CORE_EQUITY_POOL
+        if sid in etf_monthly
+    ]
+    n_eq = len(active_eq_pool)
+    is_full_5_market = n_eq == len(BOND_SWAP_CORE_EQUITY_POOL)
+    eq_w_55 = 0.55 / float(n_eq) if n_eq > 0 else 0.0
+    eq_w_50 = 0.50 / float(n_eq) if n_eq > 0 else 0.0
+
+    def _fmt_eq_desc(weight_each: float) -> str:
+        parts: List[str] = []
+        for sid, nm in active_eq_pool:
+            code = sid.split(":", 1)[1] if ":" in sid else sid
+            clean_nm = nm.split("(")[0]
+            parts.append(f"{_fmt_pct_compact(weight_each * 100.0)} {code} {clean_nm}")
+        return " + ".join(parts)
+
+    bond_swap_equity_base: Dict[str, Any] = {
+        "count": n_eq,
+        "is_full_5_market": is_full_5_market,
+        "short_label": "5大跨市场核心权益" if is_full_5_market else f"{n_eq}大核心权益",
+        "desc_55": _fmt_eq_desc(eq_w_55) if n_eq > 0 else "",
+        "desc_50": _fmt_eq_desc(eq_w_50) if n_eq > 0 else "",
+        "assets": [sid for sid, _ in active_eq_pool],
+        "gold_control_included": False,
+    }
+
     bond_swap_portfolio_rows: List[Dict[str, Any]] = []
     bond_standalone_rows: List[Dict[str, Any]] = []
     common_swap_periods: Optional[List[Any]] = None
 
-    if all(sid in etf_monthly for sid in core_swap_sids):
+    if all(sid in etf_monthly for sid in core_bond_sids) and n_eq >= 1:
         inter_p: Optional[Set[Any]] = None
-        for sid in core_swap_sids:
+        for sid in list(core_bond_sids) + [s for s, _ in active_eq_pool]:
             idx_s = set(etf_monthly[sid][0].index)
             inter_p = idx_s if inter_p is None else (inter_p & idx_s)
         if inter_p and len(inter_p) >= 7:
             common_swap_periods = sorted(inter_p)
 
     if common_swap_periods is not None:
+        eq_legs_55: List[Tuple[str, str, float]] = [
+            (esid, enm, round(eq_w_55, 6)) for esid, enm in active_eq_pool
+        ]
         for pid, nm, snm, dur_id, bond_legs in bond_swap_specs:
-            # 1) 45% 真固收 + 55% 固定纯权益（27.5% 510300 + 27.5% 513500）
+            # 1) 45% 真固收 + 55% 固定纯权益（默认 5 大跨市场核心权益各 11%；离线缺标的时优雅回退至可用核心权益等权 55%）
             full_legs: List[Tuple[str, str, float]] = [
                 (bsid, ASSET_SHORT_NAMES.get(bsid, bsid), round(0.45 * bw, 6)) for bsid, bw in bond_legs
-            ] + [
-                ("etf:510300", ASSET_SHORT_NAMES.get("etf:510300", "沪深300(510300)"), 0.275),
-                ("etf:513500", ASSET_SHORT_NAMES.get("etf:513500", "标普500(513500)"), 0.275),
-            ]
+            ] + list(eq_legs_55)
             trans = _build_portfolio_transparency(full_legs)
             ac = trans["asset_class_breakdown"]
             slist = [(sid, etf_monthly[sid][0], etf_monthly[sid][1]) for sid, _, _ in full_legs]
@@ -5182,6 +5250,7 @@ def _run_bond_duration_study(
                         "portfolio_id": pid,
                         "name": nm,
                         "short_name": snm,
+                        "is_gold_control": False,
                         "sample_start": sim["sample_start"],
                         "sample_end": sim["sample_end"],
                         "months": m_cnt,
@@ -5232,13 +5301,65 @@ def _run_bond_duration_study(
                     }
                 )
 
+        # 3) 文末独立商品/黄金分桶对照行（严守 R-011 / LINT-07：真固收 45% + 纯权益 50% + 商品/黄金 5% = 100%）
+        if gold_sid in etf_monthly and set(common_swap_periods).issubset(set(etf_monthly[gold_sid][0].index)):
+            ladder_bond_legs = [("etf:511360", 0.60), ("etf:511010", 0.30), ("etf:511260", 0.10)]
+            gold_full_legs: List[Tuple[str, str, float]] = (
+                [(bsid, ASSET_SHORT_NAMES.get(bsid, bsid), round(0.45 * bw, 6)) for bsid, bw in ladder_bond_legs]
+                + [(esid, enm, round(eq_w_50, 6)) for esid, enm in active_eq_pool]
+                + [(gold_sid, ASSET_SHORT_NAMES.get(gold_sid, gold_nm), 0.05)]
+            )
+            trans_g = _build_portfolio_transparency(gold_full_legs)
+            ac_g = trans_g["asset_class_breakdown"]
+            slist_g = [(sid, etf_monthly[sid][0], etf_monthly[sid][1]) for sid, _, _ in gold_full_legs]
+            ws_g = [w for _, _, w in gold_full_legs]
+            sim_g = _simulate_rebalance_portfolio(slist_g, ws_g, band=rebalance_band, periods=common_swap_periods)
+            d_lad = dur_by_id.get("ladder_low_yield", {})
+            if sim_g is not None:
+                bh_g = sim_g["buy_hold"]
+                ann_g = sim_g["annual"]
+                bnd_g = sim_g["threshold_5pct"]
+                m_cnt_g = int(sim_g["months"])
+                bond_swap_equity_base["gold_control_included"] = True
+                bond_swap_portfolio_rows.append(
+                    {
+                        "status": "OK",
+                        "portfolio_id": "swap_ladder_low_gold5",
+                        "name": "对照：低息阶梯 + 5%黄金独立分桶",
+                        "short_name": "对照：低息阶梯+5%黄金",
+                        "is_gold_control": True,
+                        "sample_start": sim_g["sample_start"],
+                        "sample_end": sim_g["sample_end"],
+                        "months": m_cnt_g,
+                        "short_sample_warn": m_cnt_g < MIN_LONG_HORIZON_MONTHS,
+                        "asset_class_breakdown": ac_g,
+                        "holdings_breakdown": trans_g["holdings_breakdown"],
+                        "holdings_summary": trans_g["holdings_summary"],
+                        "contains_commodity": trans_g["contains_commodity"],
+                        "bond_duration": d_lad.get("duration"),
+                        "bond_convexity": d_lad.get("convexity"),
+                        "bond_shock_p100_pct": d_lad.get("shock_p100_pct"),
+                        "bond_be_p100_years": d_lad.get("be_p100_years"),
+                        "bh_cagr_pct": bh_g["cagr_pct"],
+                        "bh_mdd_pct": bh_g["mdd_pct"],
+                        "ann_cagr_pct": ann_g["cagr_pct"],
+                        "ann_mdd_pct": ann_g["mdd_pct"],
+                        "band_cagr_pct": bnd_g["cagr_pct"],
+                        "band_mdd_pct": bnd_g["mdd_pct"],
+                        "band_vol_pct": bnd_g["ann_vol_pct"],
+                        "band_calmar": bnd_g["calmar"],
+                        "band_sharpe": bnd_g["sharpe"],
+                        "band_reb_count": bnd_g["rebalance_count"],
+                    }
+                )
+
     base_short_row = next((r for r in bond_swap_portfolio_rows if r.get("portfolio_id") == "swap_pure_short"), None)
     if base_short_row is not None:
         for r in bond_swap_portfolio_rows:
             r["delta_vs_short_cagr_pct"] = round(float(r["band_cagr_pct"]) - float(base_short_row["band_cagr_pct"]), 2)
             r["delta_vs_short_mdd_pp"] = round(float(r["band_mdd_pct"]) - float(base_short_row["band_mdd_pct"]), 2)
 
-    # 单独隔离 42M 短窗对比 30Y 国债 511090（严格标注 SHORT_SAMPLE_WARN，绝不混入 75M 排序）
+    # 单独隔离 42M 短窗对比 30Y 国债 511090（同步锁定同一份 55% 跨市场纯权益底仓，严格标注 SHORT_SAMPLE_WARN）
     bond_swap_30y_short_rows: List[Dict[str, Any]] = []
     if common_swap_periods is not None and "etf:511090" in etf_monthly:
         p42 = sorted(set(common_swap_periods) & set(etf_monthly["etf:511090"][0].index))
@@ -5262,13 +5383,13 @@ def _run_bond_duration_study(
                     else "42M 短窗受债牛顺风美化，+100bp 跌 -15.95% 严禁充当真固收",
                 ),
             ]
+            eq_legs_42: List[Tuple[str, str, float]] = [
+                (esid, enm, round(eq_w_55, 6)) for esid, enm in active_eq_pool
+            ]
             for pid, nm, dur_id, blegs, note in short_30y_specs:
                 flegs: List[Tuple[str, str, float]] = [
                     (bsid, ASSET_SHORT_NAMES.get(bsid, bsid), round(0.45 * bw, 6)) for bsid, bw in blegs
-                ] + [
-                    ("etf:510300", ASSET_SHORT_NAMES.get("etf:510300", "沪深300(510300)"), 0.275),
-                    ("etf:513500", ASSET_SHORT_NAMES.get("etf:513500", "标普500(513500)"), 0.275),
-                ]
+                ] + list(eq_legs_42)
                 tr42 = _build_portfolio_transparency(flegs)
                 slist42 = [(sid, etf_monthly[sid][0], etf_monthly[sid][1]) for sid, _, _ in flegs]
                 ws42 = [w for _, _, w in flegs]
@@ -5417,6 +5538,7 @@ def _run_bond_duration_study(
             bond_bear_regimes=bond_bear_regimes,
             rolling_5y_stats=rolling_5y_stats,
             swap_rows=bond_swap_portfolio_rows,
+            swap_equity_base=bond_swap_equity_base,
             cn10y_pct=cn10y_val,
             as_of=as_of,
             png_path=png_path,
@@ -5463,21 +5585,35 @@ def _run_bond_duration_study(
         )
 
     swap_by_id = {r["portfolio_id"]: r for r in bond_swap_portfolio_rows if r.get("status") == "OK"}
+    eq_base_lbl = bond_swap_equity_base["short_label"]
     if "swap_ladder_low" in swap_by_id and "swap_barbell_eq" in swap_by_id and "swap_pure_short" in swap_by_id:
         r_lad = swap_by_id["swap_ladder_low"]
         r_bb = swap_by_id["swap_barbell_eq"]
         r_sh = swap_by_id["swap_pure_short"]
         cagr_diff = float(r_bb["band_cagr_pct"]) - float(r_lad["band_cagr_pct"])
+        if cagr_diff <= 0:
+            diff_phrase = f"不仅未增厚收益（反略差 {cagr_diff:+.2f}pp/年，纯短融亦有 {r_sh['band_cagr_pct']:+.2f}%）"
+        else:
+            diff_phrase = f"仅增厚 {cagr_diff:+.2f}pp/年（纯短融亦有 {r_sh['band_cagr_pct']:+.2f}%）"
+        gold_clause = ""
+        if "swap_ladder_low_gold5" in swap_by_id:
+            r_g = swap_by_id["swap_ladder_low_gold5"]
+            g_cagr_diff = float(r_g["band_cagr_pct"]) - float(r_lad["band_cagr_pct"])
+            g_mdd_diff = float(r_g["band_mdd_pct"]) - float(r_lad["band_mdd_pct"])
+            gold_clause = (
+                f"；同期若按 R-011 独立划出 5% 黄金商品分桶（真固收 45% + 纯权益 50% + 商品/黄金 5%），"
+                f"低息阶梯组合年化升至 {r_g['band_cagr_pct']:+.2f}%（较纯权益底仓 {g_cagr_diff:+.2f}pp）/ MDD 收窄至 {r_g['band_mdd_pct']:.2f}%（{g_mdd_diff:+.2f}pp，Calmar {r_g['band_calmar']:.2f}）"
+            )
         bond_swap_takeaway = (
-            f"在同一份 55% 权益底仓下，极低息期拉长固收久期对总组合收益贡献极小，却成倍放大利率冲击风险——"
-            f"同窗 {r_lad['months']} 月内，将 45% 固收从低息阶梯(60/30/10，组合年化 {r_lad['band_cagr_pct']:+.2f}% / MDD {r_lad['band_mdd_pct']:.2f}%) 拉长至等久期哑铃(45/55，{r_bb['band_cagr_pct']:+.2f}% / {r_bb['band_mdd_pct']:.2f}%) 仅增厚 {cagr_diff:+.2f}pp/年（纯短融亦有 {r_sh['band_cagr_pct']:+.2f}%），"
-            f"但固收腿 +100bp 理论跌幅几乎翻倍（{r_lad['bond_shock_p100_pct']:.2f}% 恶化至 {r_bb['bond_shock_p100_pct']:.2f}%）；"
-            f"**决策含义**：组合收益引擎应交由权益与再平衡承担，45% 真固收必须守住短端主导低息阶梯或偏防哑铃，放弃在债底里博高久期收益。"
+            f"在同一份 55% {eq_base_lbl}底仓下，极低息期拉长固收久期对总组合收益贡献极小，却成倍放大利率冲击风险——"
+            f"同窗 {r_lad['months']} 月内，将 45% 固收从低息阶梯(60/30/10，组合年化 {r_lad['band_cagr_pct']:+.2f}% / MDD {r_lad['band_mdd_pct']:.2f}%) 拉长至等久期哑铃(45/55，{r_bb['band_cagr_pct']:+.2f}% / {r_bb['band_mdd_pct']:.2f}%) {diff_phrase}，"
+            f"但固收腿 +100bp 理论跌幅几乎翻倍（{r_lad['bond_shock_p100_pct']:.2f}% 恶化至 {r_bb['bond_shock_p100_pct']:.2f}%）{gold_clause}；"
+            f"**决策含义**：组合收益引擎应交由跨市场权益与再平衡承担，45% 真固收必须守住短端主导低息阶梯或偏防哑铃，若配黄金须严守独立商品分桶而不挤占真固收。"
         )
     else:
         bond_swap_takeaway = (
-            "固定 55% 权益底仓下，固收腿久期拉长对总组合边际收益有限却显著放大利率熊市回撤；"
-            "**决策含义**：必须坚持短端主导的低久期真固收配置，严禁以 30Y 超长债替代防守压舱石。"
+            f"固定 55% {eq_base_lbl}底仓下，固收腿久期拉长对总组合边际收益有限却显著放大利率熊市回撤；"
+            f"**决策含义**：必须坚持短端主导的低久期真固收配置，严禁以 30Y 超长债替代防守压舱石。"
         )
 
     us_by_code = {r["code"]: r for r in us_bond_comparison_rows if r.get("status") == "OK"}
@@ -5504,17 +5640,23 @@ def _run_bond_duration_study(
 
     primary_months = max([int(r.get("months") or 0) for r in ok_cn_long] + [0])
 
+    swap_rule_eq_s = (
+        f"固定 55% {bond_swap_equity_base['short_label']}底仓（{bond_swap_equity_base['desc_55']}，仅作对照变量"
+        + ("，另附独立 5% 黄金商品分桶对照" if bond_swap_equity_base["gold_control_included"] else "")
+        + "）"
+    )
     return {
         "status": "OK",
         "mode": "bond_duration",
         "as_of": as_of,
         "primary_window_months": primary_months,
         "macro_rates": macro_rates,
+        "bond_swap_equity_base": bond_swap_equity_base,
         "rule_description": (
             f"债券专属四层实证（截至 {as_of}，零未来函数）："
             f"① 锚定实时 CN10Y={cn10y_val:.2f}% 测算修正久期/凸性、回本年数与收益率曲线 4 种形态模拟；"
             f"② 24 年中国债市全收益（H11001/H11006）+ 6 轮债熊切片 + 滚动 5Y 分布；"
-            f"③ 固定 55% 权益底仓（27.5%沪深300 + 27.5%标普500，仅作对照变量）下仅替换 45% 真固收策略实盘对比（严格同窗对齐，30Y 42M 独立隔离）；"
+            f"③ {swap_rule_eq_s}下仅替换 45% 真固收策略实盘对比（严格同窗对齐，30Y 42M 独立隔离）；"
             f"④ 中债 vs 美债 QDII（SHY/IEF/TLT + USD/CNY）四重现实约束实证。"
         ),
         "rows": cn_bond_long_cycle_summary,

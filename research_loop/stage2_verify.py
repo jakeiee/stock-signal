@@ -1722,11 +1722,32 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                 if cf.get("cn_bond_cycle_takeaway"):
                     lines.extend(["", f"> **核心结论（24 年中债周期与滚动 5Y）**：{cf['cn_bond_cycle_takeaway']}"])
 
-            # ── 4.3 同权益底仓下「仅替换 45% 真固收策略」实盘组合对比 ─────────
+            # ── 4.3 同跨市场核心权益底仓下「仅替换 45% 真固收策略」实盘组合对比 ─────────
             if swap_rows:
-                lines.extend(["", "### 4.3 固定 55% 权益底仓下，仅替换 45% 真固收策略的实盘组合对比", ""])
+                eq_base = cf.get("bond_swap_equity_base") if isinstance(cf.get("bond_swap_equity_base"), Mapping) else {}
+                eq_base_lbl = str(eq_base.get("short_label") or "5大跨市场核心权益")
+                eq_desc_55 = str(
+                    eq_base.get("desc_55")
+                    or "11% 510300 沪深300 + 11% 512890 红利低波 + 11% 513500 标普500 + 11% 513030 德国DAX + 11% 513520 日经225"
+                )
+                eq_desc_50 = str(
+                    eq_base.get("desc_50")
+                    or "10% 510300 沪深300 + 10% 512890 红利低波 + 10% 513500 标普500 + 10% 513030 德国DAX + 10% 513520 日经225"
+                )
+                has_gold_ctrl = any(
+                    bool(sr.get("is_gold_control") or sr.get("contains_commodity"))
+                    for sr in swap_rows
+                    if isinstance(sr, Mapping) and sr.get("status") == "OK"
+                )
+                gold_ctrl_note = (
+                    f"；表末另附 1 行显式独立商品分桶对照（`真固收 45% + 纯权益 50%（{eq_desc_50}）+ 商品/黄金 5%（518880）= 100%`），"
+                    "严守 `R-011` 绝不将黄金混入纯权益或真固收"
+                    if has_gold_ctrl
+                    else ""
+                )
+                lines.extend(["", f"### 4.3 固定 55% {eq_base_lbl}底仓下，仅替换 45% 真固收策略的实盘组合对比", ""])
                 lines.append(
-                    "- **控制变量与大类透明声明**：以下 5 组全部锁定同一份 **55% 纯权益底仓**（`27.5% 510300 沪深300 + 27.5% 513500 标普500`），严格满足 **`真固收 45% + 纯权益 55% + 商品/黄金 0% = 100%`**，仅替换 45% 真固收内部结构并在共同起止月严格对齐（历史权益底仓仅作策略控制变量，绝不代表当前高溢价买入 513500）。"
+                    f"- **控制变量与大类透明声明**：以下 5 组固收替换全部锁定与上一篇《有效资产管理》一致的 **55% {eq_base_lbl}底仓**（`{eq_desc_55}`），严格满足 **`真固收 45% + 纯权益 55% + 商品/黄金 0% = 100%`**，仅替换 45% 真固收内部结构并在共同起止月严格对齐{gold_ctrl_note}（历史权益底仓仅作策略控制变量，绝不代表当前高溢价买入 513500）。"
                 )
                 lines.append("")
                 lines.append(
@@ -1753,7 +1774,7 @@ def render_research_brief_markdown(brief: ResearchBrief, thesis: ThesisCard) -> 
                     )
 
                 if swap_30y_rows:
-                    lines.extend(["", "**30Y 超长国债（511090）独立短窗隔离对照（严格 `SHORT_SAMPLE_WARN`，绝不与上方 75 月主表混排）**：", ""])
+                    lines.extend(["", f"**30Y 超长国债（511090）独立短窗隔离对照（同步锁定同一份 55% {eq_base_lbl}底仓，严格 `SHORT_SAMPLE_WARN`，绝不与上方 75 月主表混排）**：", ""])
                     lines.append(
                         "| 45% 固收替换方案 (42M 隔离窗) | 大类配比 | 隔离窗口 | 固收腿久期 / +100bp | ±5%再平衡 年化 / MDD | 波动率 / Calmar | 风险揭示 |"
                     )

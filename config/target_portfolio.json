@@ -1,8 +1,22 @@
 {
   "schema_version": 1,
   "spec_id": "dual-track-75-25-v1.0",
+  "blueprint_revision": "dual-book-v1.1-2027-01-02",
   "status": "observation_phase_no_immediate_trades",
   "locked_at": "2026-12-27",
+  "updated_at": "2027-01-02",
+  "revision_history": [
+    {
+      "version": "v1.0",
+      "date": "2026-12-27",
+      "summary": "锁定 75% 核心底仓 + 25% 月频 10M 趋势卫星双轨终态与 1 个月静默观察期（2026-12-27 至 2027-01-31）"
+    },
+    {
+      "version": "v1.1",
+      "date": "2027-01-02",
+      "summary": "双书合一观察期满后行动蓝图：融合《有效资产管理》（R-011/R-012：真固收痛感锚定、独立黄金商品分桶、美股高溢价时低溢价欧日备选池、高波单边深熊禁入核心再平衡）与《债券市场：分析与策略》（R-013：CN10Y 三档久期阶梯、30Y 超长债与美债 QDII 禁入压舱石）；保持实盘观察期锁定"
+    }
+  ],
   "observation_window": {
     "start": "2026-12-27",
     "end": "2027-01-31",
@@ -38,10 +52,34 @@
         "562500_5.0y": "CAGR +4.9% vs B&H +5.4%; MDD -29.0% vs -38.3%",
         "560860_3.8y": "CAGR +17.1% vs B&H +8.2%; MDD -29.3% vs -50.1%"
       }
+    },
+    "classic_book_dual_integration": {
+      "intelligent_asset_allocator_r011_r012": {
+        "book": "《有效资产管理》（威廉·伯恩斯坦）",
+        "rules": ["R-011", "R-012"],
+        "key_findings": "22年全收益跨周期验证（2004-12 至 2026-12，穿越 2008 全球危机）确认 45% 真固收为 -30% 痛感线下硬底座；黄金须独立商品分桶；美股 QDII 溢价 >5% 触发 R-002 一票否决时资金先泊短融 511360 并启用低溢价欧日备选池（513030/513520）；恒生科技(513180)等高波单边深熊禁入核心机械再平衡"
+      },
+      "bond_markets_analysis_strategies_r013": {
+        "book": "《债券市场：分析与策略》（弗兰克·法博齐）",
+        "rules": ["R-013"],
+        "key_findings": "24年中债全收益（2002-12 至 2026-12，229个滚动5Y胜率100%）+ 22年美债跨币种实证（SHY 未锁汇 CNY 回撤 -14.49%、CIP 锁汇成本 2.5%–3.5%、TLT 回撤 -48.35%）+ 久期凸性压测：在 CN10Y < 2.0% 极低息区须以短融 511360 主导控久期，按 CN10Y 三档阶梯调节久期，严禁 30Y 超长国债(511090) 与美债 QDII 替代 45% 人民币真固收"
+      }
     }
   },
   "target_architecture": {
     "name": "75%核心压舱底仓 + 25%月频10M趋势波段卫星（双轨终态）",
+    "optional_commodity_gold_bucket": {
+      "name": "独立商品/黄金分散分桶（严格独立于 45% 真固收与纯权益之外，执行 R-008/R-011）",
+      "asset": {
+        "code": "518880",
+        "name": "黄金ETF",
+        "asset_class": "commodity"
+      },
+      "optional_weight_range": [0.0, 0.10],
+      "reference_weight": 0.05,
+      "funding_source_rule": "若启用（如 5%），须从纯权益/风险预算中划出（如 真固收 45% + 纯权益 50% + 商品/黄金 5% = 100%），绝不挤占 45% 真固收底仓，严禁将黄金归类为真固收或纯权益",
+      "activation_rule": "2027-01-31 观察期满且真固收站稳后，结合实际利率（DFII10）与分批纪律按需启用，不追高"
+    },
     "tracks": {
       "track_1_core_fixed_income": {
         "name": "真固收与现金底仓（唯一零/低回撤防守垫，严禁把红利股票混入此桶）",
@@ -59,6 +97,61 @@
             "name": "国债ETF(5年)",
             "target_weight": 0.20,
             "role": "中久期利率防守垫；当前利率偏低时资金暂全停 511360，待 CN10Y 回升至 >=2.0% 再分批建仓"
+          }
+        ],
+        "cn10y_duration_ladder": [
+          {
+            "tier": "tier_1_ultra_low_yield",
+            "cn10y_condition": "CN10Y < 2.0%",
+            "internal_allocation": "80%–100% 511360 短融ETF（可留 0%–20% 机动观察；绝不盲目拉长久期）",
+            "target_duration_years_max": 1.2,
+            "hard_duration_cap_years": 2.6,
+            "action_note": "极低利率区票息垫极薄，默认以短融主导锁定零久期风险；若提前建少量中债，固收腿整体久期亦严守 <= 2.6 年硬上限"
+          },
+          {
+            "tier": "tier_2_low_yield_ladder",
+            "cn10y_condition": "2.0% <= CN10Y < 2.5%",
+            "internal_allocation": "60% 511360 短融ETF + 30% 511010 5年国债ETF + 10% 511260 10年国债ETF",
+            "target_duration_years": 2.33,
+            "hard_duration_cap_years": 2.6,
+            "action_note": "切入低息稳健阶梯（D=2.33年，+100bp 理论仅跌 -2.26%），在熊陡与平坦化情景下锁定全情景下限"
+          },
+          {
+            "tier": "tier_3_normal_yield_terminal",
+            "cn10y_condition": "CN10Y >= 2.5%",
+            "internal_allocation": "分批向 55% 511360 短融ETF + 45% 511010 5年国债ETF 终态靠拢（对应全组合 25% + 20%）",
+            "target_duration_years_max": 2.6,
+            "hard_duration_cap_years": 2.6,
+            "action_note": "利率回归正常中枢且期限利差走阔后，再分批加码中债 511010 至终态配比"
+          }
+        ],
+        "prohibited_as_core_ballast": [
+          {
+            "code": "511090",
+            "name": "30年国债ETF",
+            "reason": "修正久期 D=18.0，+100bp 理论跌幅 -15.95%（需 8.65–10.20 年票息回本），2025 单年实盘回撤 -8.79%，属高波利率博弈工具，严禁混入 45% 真固收防守垫（R-013）"
+          },
+          {
+            "code": "US_BOND_QDII",
+            "name": "美债QDII（SHY/IEF/TLT代理及场内外美债QDII）",
+            "reason": "短美债 SHY 未锁汇 CNY 22年日频回撤 -14.49%（USD/CNY 年化波动 3.70% 吞噬票息）；锁汇受 CIP 2.5%–3.5% 利差吞噬并叠加限购与 0.5%–0.8% 费率/T+3至T+5赎回摩擦；TLT 2020–2023 最大回撤 -48.35%，严禁替代 45% 人民币真固收压舱石（R-013）"
+          },
+          {
+            "code": "518880",
+            "name": "黄金ETF",
+            "reason": "商品风险资产，须独立核算于 optional_commodity_gold_bucket，严禁冒充真固收或纯权益（R-008/R-011）"
+          }
+        ],
+        "monitoring_triggers": [
+          {
+            "id": "cn10y_enter_tier2_ladder",
+            "condition": "CN10Y >= 2.0%",
+            "action": "触发中债建仓提醒：观察期满后启动 60% 511360 + 30% 511010 + 10% 511260 低息阶梯分批切换"
+          },
+          {
+            "id": "cn10y_enter_tier3_terminal",
+            "condition": "CN10Y >= 2.5%",
+            "action": "触发阶梯加码提醒：分批向 55% 511360 + 45% 511010 终态结构靠拢，组合久期守 <= 2.6 年"
           }
         ]
       },
@@ -88,7 +181,37 @@
             "entry_rule": "满足 R-002 场内QDII溢价 <= 2.0%（>5%一票否决）且 Shiller CAPE <= 28 或 Real ECY >= 2.5% 分批建仓；未达标前 10% 资金停 511360",
             "trim_rule": "溢价 > 8% 或 CAPE > 38 时减仓回 511360"
           }
-        ]
+        ],
+        "overseas_low_premium_backup_pool": {
+          "rule": "当美股 QDII（513500/513100）场内溢价 > 5.0% 触发 R-002 一票否决时，严禁高溢价追买，资金先停泊 511360 短融ETF；2027-01-31 观察期满后，如需补齐海外发达市场权益分散，优先评估以下低溢价备选池（R-012）",
+          "parking_etf": "511360",
+          "entry_requirements": {
+            "max_qdii_premium_pct": 2.0,
+            "veto_qdii_premium_pct": 5.0,
+            "liquidity_check_required": true,
+            "post_observation_only": true
+          },
+          "candidates": [
+            {
+              "code": "513030",
+              "name": "德国DAX ETF",
+              "market": "欧洲发达市场",
+              "max_premium_pct": 2.0,
+              "role": "美股 QDII 高溢价时的低溢价欧洲核心权益备选（须满足溢价 <= 2% + 流动性核验）"
+            },
+            {
+              "code": "513520",
+              "name": "日经225 ETF",
+              "market": "日本发达市场",
+              "max_premium_pct": 2.0,
+              "role": "美股 QDII 高溢价时的低溢价日本核心权益备选（须满足溢价 <= 2% + 流动性核验）"
+            }
+          ]
+        },
+        "core_rebalance_exclusions": {
+          "rule": "高波单边深熊标的（如 513180 恒生科技及高波主题行业 ETF）严禁进入本核心永续权益桶做无保护机械再平衡，仅限置于 track_2_satellite_trend 并强制挂月频 10M 均线执行（R-011）",
+          "excluded_examples": ["513180", "562500", "560860", "159217", "513090"]
+        }
       },
       "track_2_satellite_trend": {
         "name": "高弹性趋势波段卫星（硬上限25%，强制挂月频10月均线机械安全带）",
@@ -96,6 +219,7 @@
         "max_weight": 0.25,
         "single_etf_max": 0.10,
         "hk_cluster_max": 0.15,
+        "core_isolation_rule": "高波单边深熊标的（如 513180 恒生科技）仅限本轨严格挂月频 10M 均线机械安全带运行，严禁转入 track_1_core_perpetual_equity 核心再平衡桶（R-011）",
         "trend_rule": {
           "cadence": "每月末最后1个交易日收盘确认",
           "hold_condition": "收盘价 > 10个月均线",
@@ -122,7 +246,8 @@
         "清仓 159915 创业板（现占7.28%，仅浮亏-2.3%）→ 转入 511360",
         "将 562500 机器人（现占22.75%）减仓至 <=15%（释放~7.75%）→ 转入 511360",
         "将 5.44% 闲置现金转入 511360（合计真固收达到 ~20.5%）"
-      ]
+      ],
+      "fixed_income_allocation_rule": "首批回笼出的 ~20.5% 真固收资金在 CN10Y < 2.0% 时全部先进 511360 短融ETF（零久期风险），暂不急于配置长债（R-013）"
     },
     "step_2_rebound_trim_overweights": {
       "goal": "深套超配仓仅在触发飞书表2预设反弹线/10M均线时分批减至单标上限(<=10%)内，把真固收推向 45%",
@@ -132,10 +257,17 @@
         "513180": {"rebound_trim": 0.552, "risk_guard": 0.411, "target_cap": 0.10},
         "159217": {"ma10m": 1.136, "rebound_trim": 1.220, "target_cap": 0.08},
         "513090": {"ma10m": 1.719, "target_cap": 0.00}
-      }
+      },
+      "fixed_income_cn10y_allocation_rule": "真固收从 ~20.5% 推向 45% 过程中严格按 CN10Y 三档阶梯落地：CN10Y < 2.0% 维持 80%–100% 短融(511360) 控久期 <= 1.2年（硬上限 <= 2.6年）；2.0% <= CN10Y < 2.5% 切入低息阶梯（60% 511360 + 30% 511010 + 10% 511260，D=2.33年）；CN10Y >= 2.5% 再分批向 55% 511360 + 45% 511010 靠拢；全程严禁 511090 超长债与美债 QDII 混入（R-013）"
     },
     "step_3_deploy_core_equity_on_signal": {
-      "goal": "真固收站稳后，按飞书表2估值触发器从 511360 分批建 510300 / 512890 / 低溢价 513500"
+      "goal": "真固收站稳后，按飞书表2估值触发器从 511360 分批建 510300 / 512890 / 低溢价 513500",
+      "actions": [
+        "A股永续核心：待 510300（5Y PB+ERP 贵度 <= 25% 或 PB <= 1.25）与 512890（PE2 <= 7.20 且股息率2 >= 5.1%）触发买点时，从 511360 分批迁出建仓",
+        "海外发达市场与 R-002 防线：513500 标普500 须满足溢价 <= 2.0%（> 5.0% 一票否决）+ 估值达标后分批建仓；若美股 QDII 溢价持续 > 5.0%，资金留在 511360 并启用低溢价海外备选池（513030 德国DAX、513520 日经225，须溢价 <= 2.0% 且通过流动性核验，R-012）",
+        "可选独立黄金商品分桶：若启用 518880 黄金ETF（可选上限 0%–10%，参考 5%），须独立于 45% 真固收与纯权益之外核算，从权益风险预算而非真固收压舱石中划拨（R-008/R-011）",
+        "高波卫星隔离：513180 恒生科技等高波深熊标的严禁迁入核心再平衡桶，继续留在 track_2_satellite_trend 执行月频 10M 均线（R-011）"
+      ]
     }
   }
 }

@@ -4879,12 +4879,19 @@ class ResearchLoopTest(unittest.TestCase):
             "etf:511260": (_make_daily("2017-08-24", "2026-12-31", 0.038, 0.026), "CNY", "mock_etf"),
             "etf:511090": (_make_daily("2023-06-13", "2026-12-31", 0.075, 0.065), "CNY", "mock_etf"),
             "etf:510300": (_make_daily("2012-05-28", "2026-12-31", 0.055, 0.180), "CNY", "mock_etf"),
+            "etf:512890": (_make_daily("2019-01-18", "2026-12-31", 0.085, 0.140), "CNY", "mock_etf"),
             "etf:513500": (_make_daily("2014-01-15", "2026-12-31", 0.105, 0.160), "CNY", "mock_etf"),
+            "etf:513030": (_make_daily("2014-09-05", "2026-12-31", 0.075, 0.175), "CNY", "mock_etf"),
+            "etf:513520": (_make_daily("2019-06-25", "2026-12-31", 0.090, 0.170), "CNY", "mock_etf"),
+            "etf:518880": (_make_daily("2013-07-29", "2026-12-31", 0.080, 0.130), "CNY", "mock_etf"),
         }
 
         class _OfflineBondProvider:
+            def __init__(self, smap: dict):
+                self._smap = smap
+
             def load_series(self, series_id: str, adjust: str = "hfq") -> DataResult:
-                hit = series_map.get(series_id)
+                hit = self._smap.get(series_id)
                 if hit is None:
                     return DataResult.failed("DATA_UNAVAILABLE", source="mock")
                 df, ccy, src = hit
@@ -4936,7 +4943,7 @@ class ResearchLoopTest(unittest.TestCase):
         out_dir = self.tmp_dir / "bond_dur_briefs"
         study = run_counterfactual_backtest_and_chart(
             bond_brief,
-            _OfflineBondProvider(),
+            _OfflineBondProvider(series_map),
             as_of="2027-01-01",
             output_dir=out_dir,
             chart_mode="auto",
@@ -4948,10 +4955,13 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertEqual("bond_duration", study["mode"])
         self.assertEqual(7, len(study["duration_convexity_rows"]))
         self.assertEqual(4, len(study["yield_curve_scenarios"]))
-        self.assertEqual(5, len(study["bond_swap_portfolio_rows"]))
+        # 5 组纯权益 45/55 替换 + 1 行显式独立 5% 黄金商品分桶对照 = 6 行
+        self.assertEqual(6, len(study["bond_swap_portfolio_rows"]))
         self.assertEqual(3, len(study["bond_swap_30y_short_rows"]))
         self.assertEqual(4, len(study["us_bond_comparison_rows"]))
         self.assertEqual("OK", study["fx_usdcny_stats"]["status"])
+        self.assertTrue(study["bond_swap_equity_base"]["is_full_5_market"])
+        self.assertTrue(study["bond_swap_equity_base"]["gold_control_included"])
 
         # 验证曲线形态胜负翻转：平坦化哑铃胜子弹，熊陡哑铃输子弹且低息阶梯最稳
         sc_by_id = {sc["scenario_id"]: sc for sc in study["yield_curve_scenarios"]}
@@ -4959,18 +4969,66 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertLess(sc_by_id["bear_steepening"]["barbell_eq_pct"], sc_by_id["bear_steepening"]["bullet_5y_pct"])
         self.assertGreater(sc_by_id["bear_steepening"]["ladder_low_pct"], sc_by_id["bear_steepening"]["bullet_5y_pct"])
 
-        # 验证 45/55 替换组严格大类透明（真固收 45% + 纯权益 55% + 商品/黄金 0% = 100%）
-        for sr in study["bond_swap_portfolio_rows"]:
+        # 验证前 5 组锁定 5 大跨市场纯权益各 11%（45/55/0），第 6 行锁定 5% 黄金独立分桶（45/50/5）
+        pure_rows = [r for r in study["bond_swap_portfolio_rows"] if not r.get("is_gold_control")]
+        gold_rows = [r for r in study["bond_swap_portfolio_rows"] if r.get("is_gold_control")]
+        self.assertEqual(5, len(pure_rows))
+        self.assertEqual(1, len(gold_rows))
+        for sr in pure_rows:
             ac = sr["asset_class_breakdown"]
             self.assertEqual(45.0, ac["bond_pct"])
             self.assertEqual(55.0, ac["equity_pct"])
             self.assertEqual(0.0, ac["commodity_pct"])
             self.assertGreaterEqual(sr["months"], 72)
+            eq_legs = [h for h in sr["holdings_breakdown"] if h["asset_class"] == "equity"]
+            self.assertEqual(5, len(eq_legs))
+            self.assertTrue(all(abs(h["weight_pct"] - 11.0) < 0.05 for h in eq_legs))
+
+        g_row = gold_rows[0]
+        self.assertEqual("swap_ladder_low_gold5", g_row["portfolio_id"])
+        self.assertEqual(45.0, g_row["asset_class_breakdown"]["bond_pct"])
+        self.assertEqual(50.0, g_row["asset_class_breakdown"]["equity_pct"])
+        self.assertEqual(5.0, g_row["asset_class_breakdown"]["commodity_pct"])
+        self.assertTrue(g_row["contains_commodity"])
+        g_eq_legs = [h for h in g_row["holdings_breakdown"] if h["asset_class"] == "equity"]
+        self.assertEqual(5, len(g_eq_legs))
+        self.assertTrue(all(abs(h["weight_pct"] - 10.0) < 0.05 for h in g_eq_legs))
+
+        # 验证 42M 隔离窗同步锁定 5 大跨市场纯权益各 11%
+        for s30 in study["bond_swap_30y_short_rows"]:
+            eq30 = [h for h in s30["holdings_breakdown"] if h["asset_class"] == "equity"]
+            self.assertEqual(5, len(eq30))
+            self.assertTrue(all(abs(h["weight_pct"] - 11.0) < 0.05 for h in eq30))
 
         # 验证 4 联图真实落盘非空
         png_path = Path(study["chart_abs_path"])
         self.assertTrue(png_path.is_file())
         self.assertGreater(png_path.stat().st_size, 30_000)
+
+        # 离线部分 ETF 缺失时（例如仅 mock 510300+513500、缺 512890/513030/513520/518880）须优雅回退并保持纯权益合计 55%
+        partial_map = {
+            k: v
+            for k, v in series_map.items()
+            if k not in ("etf:512890", "etf:513030", "etf:513520", "etf:518880")
+        }
+        study_fb = run_counterfactual_backtest_and_chart(
+            bond_brief,
+            _OfflineBondProvider(partial_map),
+            as_of="2027-01-01",
+            output_dir=out_dir / "fallback",
+            chart_mode="bond_duration",
+            generate_chart=False,
+            topic="债券",
+        )
+        self.assertEqual("OK", study_fb["status"])
+        self.assertFalse(study_fb["bond_swap_equity_base"]["is_full_5_market"])
+        self.assertFalse(study_fb["bond_swap_equity_base"]["gold_control_included"])
+        self.assertEqual(2, study_fb["bond_swap_equity_base"]["count"])
+        self.assertEqual(5, len(study_fb["bond_swap_portfolio_rows"]))
+        for sr in study_fb["bond_swap_portfolio_rows"]:
+            self.assertEqual(45.0, sr["asset_class_breakdown"]["bond_pct"])
+            self.assertEqual(55.0, sr["asset_class_breakdown"]["equity_pct"])
+            self.assertEqual(0.0, sr["asset_class_breakdown"]["commodity_pct"])
 
         # 渲染并过 9/9 LINT（零 ASCII ~，零伯恩斯坦纯股票前沿串台）
         bond_brief.counterfactual_study = study
@@ -4995,6 +5053,8 @@ class ResearchLoopTest(unittest.TestCase):
         self.assertNotIn("纯股票 5 市场", md)
         self.assertNotIn("原书「胆小鬼组合」", md)
         self.assertIn("### 4.1 修正久期、凸性、回本年数与收益率曲线 4 种形态模拟", md)
+        self.assertIn("5大跨市场核心权益", md)
+        self.assertIn("对照：低息阶梯 + 5%黄金独立分桶", md)
         self.assertIn("### 4.4 中债 vs 美债 QDII 四重现实约束实证", md)
         rep = lint_research_brief(bond_brief, md, require_native_redteam=True, require_chart=True)
         self.assertTrue(rep.passed, msg=rep.to_dict())
